@@ -1720,6 +1720,9 @@ X509Certificate::X509Certificate(
       cert_(std::move(cert)),
       snapshot_(std::move(snapshot)),
       snapshot_index_(snapshot_index) {
+  // Freeing its OpenSSL objects takes ordered locks, which the GC must not
+  // take when recording/replaying, see RecordReplayTrack.
+  RecordReplayTrack("X509Certificate");
   MakeWeak();
 
   if (!issuer_chain.IsEmpty()) {
