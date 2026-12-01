@@ -12,6 +12,7 @@
 #include "src/heap/cppgc/heap.h"
 #include "src/heap/cppgc/liveness-broker.h"
 #include "src/heap/cppgc/stats-collector.h"
+#include "src/replay/gc-poll.h"
 
 namespace cppgc {
 namespace internal {
@@ -68,7 +69,15 @@ void PreFinalizerHandler::InvokePreFinalizers() {
       std::remove_if(ordered_pre_finalizers_.rbegin(),
                      ordered_pre_finalizers_.rend(),
                      [liveness_broker](const PreFinalizer& pf) {
-                       return (pf.callback)(liveness_broker, pf.object);
+                       v8::replayio::ReplayGCCallbackCheck replay_check;
+                       const bool collected =
+                           (pf.callback)(liveness_broker, pf.object);
+                       if (collected) {
+                         replay_check.Collected(
+                             reinterpret_cast<const void*>(pf.callback),
+                             "pre-finalizer");
+                       }
+                       return collected;
                      })
           .base());
 #ifndef CPPGC_ALLOW_ALLOCATIONS_IN_PREFINALIZERS
