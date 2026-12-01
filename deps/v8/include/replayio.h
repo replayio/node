@@ -99,6 +99,47 @@ V8_EXPORT void AddReplayGCPollParticipant(Isolate* isolate,
 V8_EXPORT void RemoveReplayGCPollParticipant(
     Isolate* isolate, ReplayGCPollParticipant* participant);
 
+// What collecting an embedder object does, run at a GC poll instead of by the
+// GC, at the poll where the recording's GC was found to have collected it.
+//
+// - Where the object is made, TrackReplayGCRelease() takes the release and
+//   gives the object an id.
+// - When the GC collects the object, its finalizer or weak callback calls
+//   NoteReplayGCReleaseCollected(), which only notes the id when recording.
+// - At the isolate's next GC poll, the release runs on both sides for every id
+//   the recording noted, and is then deleted.
+//
+// When replaying, the GC must not collect a tracked object before its release
+// runs, or the object's state differs from the recording's there. Keeping it
+// alive is up to the release, e.g. by holding it strongly, and ends when the
+// release is deleted.
+class ReplayGCRelease {
+ public:
+  virtual ~ReplayGCRelease() = default;
+  virtual void Run() = 0;
+};
+
+// Returns the id to pass to the functions below, or 0 when not recording or
+// replaying, or at a point which does not replay. The release is deleted at
+// once in the latter case, and the GC is left to handle the object. The label
+// names the kind of object in the recording's asserts.
+V8_EXPORT int TrackReplayGCRelease(Isolate* isolate,
+                                   std::unique_ptr<ReplayGCRelease> release,
+                                   const char* label);
+// Can be called from any thread, e.g. a sweeper's.
+V8_EXPORT void NoteReplayGCReleaseCollected(Isolate* isolate, int id);
+// Deletes the release without running it, where the object is deleted on a
+// path which replays, e.g. by its owner. Must be called at a point which
+// replays.
+V8_EXPORT void UntrackReplayGCRelease(Isolate* isolate, int id);
+// Deletes every release without running it, when the embedder tears down
+// what the releases refer to.
+V8_EXPORT void ClearReplayGCReleases(Isolate* isolate);
+// Runs the releases the recording's GC collected so far, without waiting for
+// the next GC poll, e.g. before reading state they change. Does nothing while
+// a GC poll runs.
+V8_EXPORT void PollReplayGCReleases(Isolate* isolate);
+
 }  // namespace replayio
 }  // namespace v8
 

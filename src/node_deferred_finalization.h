@@ -3,10 +3,8 @@
 
 #if defined(NODE_WANT_INTERNALS) && NODE_WANT_INTERNALS
 
-#include <unordered_map>
 #include <vector>
 
-#include "node_mutex.h"
 #include "replayio.h"
 #include "v8.h"
 
@@ -29,7 +27,9 @@ class Finalizable {
   virtual ~Finalizable() = default;
 };
 
-// Runs the cleanup for what the GC collects at a deterministic point.
+// Runs the cleanup for what the GC collects at a deterministic point, on top
+// of V8's GC poll and its embedder releases (ReplayGCRelease in
+// deps/v8/include/replayio.h).
 //
 // When recording/replaying, old space GCs run at points the replay does not
 // reproduce, and which embedder objects die in one differs between the two.
@@ -45,7 +45,8 @@ class Finalizable {
 // - The async ids of resources the GC destroyed, see AsyncWrap::EmitDestroy.
 //   A destroy is an event with an integer id, so nothing has to be kept alive
 //   for the replay to deliver it.
-// - Finalizables with a record/replay id, given by Track(): BaseObjects (see
+// - Finalizables with a record/replay id, given by Track(), which tracks a
+//   ReplayGCRelease for each in V8: BaseObjects (see
 //   BaseObject::RecordReplayTrack), N-API references (v8impl::Reference) and
 //   the free callbacks of external Buffers (Buffer::CallbackInfo). When
 //   recording, the GC's callback leaves the C++ object alive until the poll
@@ -76,7 +77,8 @@ class DeferredFinalization : public v8::replayio::ReplayGCPollParticipant {
   bool AddDestroyedAsyncId(double async_id);
 
   // Gives object an id when it is created at a deterministic point, or
-  // returns 0. The label is the subfeature which can switch this off.
+  // returns 0. The label is the subfeature which can switch this off. The
+  // object must call Untrack() when it is deleted.
   int Track(Finalizable* object, const char* label);
   // Called when a tracked object is deleted, from a deterministic point.
   void Untrack(int id);
@@ -85,8 +87,8 @@ class DeferredFinalization : public v8::replayio::ReplayGCPollParticipant {
   // e.g. a backing store's deleter runs on the thread which sweeps it.
   void OnCollected(int id);
 
-  // v8::replayio::ReplayGCPollParticipant. Poll() records/replays what the GC
-  // collected since the last poll and runs the cleanup.
+  // v8::replayio::ReplayGCPollParticipant, for the destroyed async ids. V8
+  // runs the releases of tracked objects itself.
   bool IsActive() const override;
   bool HasPending() const override;
   void Poll() override;
@@ -99,18 +101,6 @@ class DeferredFinalization : public v8::replayio::ReplayGCPollParticipant {
   // While recording, the async ids of resources the GC destroyed which the
   // recording does not describe yet.
   std::vector<double> destroyed_async_ids_;
-
-  int last_object_id_ = 0;
-  // Set by the first tracked object and never cleared. From then on this is
-  // active.
-  bool has_tracked_objects_ = false;
-  // The tracked objects which are alive, by id. The same on both sides at
-  // every poll: a tracked object is only deleted at deterministic points.
-  std::unordered_map<int, Finalizable*> tracked_objects_;
-  // While recording, the ids of tracked objects the GC collected which the
-  // recording does not describe yet.
-  Mutex collected_objects_mutex_;
-  std::vector<int> collected_objects_;
 };
 
 }  // namespace recordreplay

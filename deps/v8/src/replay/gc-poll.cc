@@ -5,6 +5,7 @@
 
 #include "include/replayio.h"
 #include "src/execution/isolate.h"
+#include "src/handles/handles-inl.h"
 #include "src/replay/finalization-registry.h"
 #include "src/replay/replay-isolate-data.h"
 #include "src/replay/replayio.h"
@@ -21,10 +22,30 @@ constexpr uintptr_t kPostCleanupTask = 1 << 0;
 constexpr uintptr_t kCollectedRegistries = 1 << 1;
 constexpr uintptr_t kClearedWeakRefs = 1 << 2;
 constexpr uintptr_t kEmbedderPending = 1 << 3;
+constexpr uintptr_t kCollectedGCReleases = 1 << 4;
 
 void RecordReplayIds(const char* why, std::vector<int>* ids) {
   ids->resize(recordreplay::RecordReplayValue(why, ids->size()));
   recordreplay::RecordReplayBytes(why, ids->data(), ids->size() * sizeof(int));
+}
+
+void TakeCollectedGCReleases(ReplayIsolateData* data, std::vector<int>* ids) {
+  base::MutexGuard lock(&data->collected_gc_releases_mutex());
+  ids->swap(data->collected_gc_releases());
+}
+
+// Runs and deletes the releases with these ids. An id without a release was
+// untracked since the GC collected its object.
+void RunGCReleases(i::Isolate* isolate, const std::vector<int>& ids) {
+  ReplayIsolateData* data = isolate->replay_data();
+  i::HandleScope scope(isolate);
+  for (int id : ids) {
+    auto it = data->gc_releases().find(id);
+    if (it == data->gc_releases().end()) continue;
+    std::unique_ptr<ReplayGCRelease> release = std::move(it->second);
+    data->gc_releases().erase(it);
+    release->Run();
+  }
 }
 
 }  // namespace
@@ -43,13 +64,15 @@ void ReplayGCPoll::Poll(i::Isolate* isolate) {
   for (ReplayGCPollParticipant* participant : data->gc_poll_participants()) {
     if (participant->IsActive()) participants.push_back(participant);
   }
-  if (!v8_active && participants.empty()) return;
+  bool releases_active = data->has_tracked_gc_releases();
+  if (!v8_active && participants.empty() && !releases_active) return;
   if (!AreEventsAvailable()) return;
   data->set_is_gc_polling(true);
 
   uintptr_t flags = 0;
   std::vector<int> collected_registries;
   std::vector<int> cleared_weak_refs;
+  std::vector<int> collected_gc_releases;
   if (recordreplay::IsRecording()) {
     if (v8_active) {
       if (ReplayFinalizationRegistries::ShouldPostCleanupTask(isolate)) {
@@ -66,6 +89,10 @@ void ReplayGCPoll::Poll(i::Isolate* isolate) {
         flags |= kEmbedderPending;
         break;
       }
+    }
+    if (releases_active) {
+      TakeCollectedGCReleases(data, &collected_gc_releases);
+      if (!collected_gc_releases.empty()) flags |= kCollectedGCReleases;
     }
   }
   flags = recordreplay::RecordReplayValue("GC.poll", flags);
@@ -93,6 +120,10 @@ void ReplayGCPoll::Poll(i::Isolate* isolate) {
     for (ReplayGCPollParticipant* participant : participants) {
       participant->Poll();
     }
+  }
+  if (flags & kCollectedGCReleases) {
+    RecordReplayIds("GC.poll collected releases", &collected_gc_releases);
+    RunGCReleases(isolate, collected_gc_releases);
   }
   data->set_is_gc_polling(false);
 }
@@ -128,6 +159,65 @@ void AddReplayGCPollParticipant(Isolate* isolate,
       reinterpret_cast<i::Isolate*>(isolate)->EnsureReplayData();
   CHECK(!data->is_gc_polling());
   data->gc_poll_participants().push_back(participant);
+}
+
+int TrackReplayGCRelease(Isolate* v8_isolate,
+                         std::unique_ptr<ReplayGCRelease> release,
+                         const char* label) {
+  if (!recordreplay::IsRecordingOrReplaying() || !AreEventsAvailable()) {
+    return 0;
+  }
+  i::Isolate* isolate = reinterpret_cast<i::Isolate*>(v8_isolate);
+  ReplayIsolateData* data = isolate->EnsureReplayData();
+  int id = data->NewGCReleaseId();
+  recordreplay::Assert("TrackReplayGCRelease %s %d", label, id);
+  data->gc_releases().emplace(id, std::move(release));
+  return id;
+}
+
+void NoteReplayGCReleaseCollected(Isolate* isolate, int id) {
+  if (!id || !recordreplay::IsRecording()) return;
+  ReplayIsolateData* data =
+      reinterpret_cast<i::Isolate*>(isolate)->replay_data();
+  // Gone once the heap's tear down has started, whose GCs collect everything.
+  if (!data) return;
+  base::MutexGuard lock(&data->collected_gc_releases_mutex());
+  data->collected_gc_releases().push_back(id);
+}
+
+void UntrackReplayGCRelease(Isolate* isolate, int id) {
+  if (!id) return;
+  ReplayIsolateData* data =
+      reinterpret_cast<i::Isolate*>(isolate)->replay_data();
+  // Gone once the heap's tear down has started, along with the releases.
+  if (!data) return;
+  data->gc_releases().erase(id);
+}
+
+void ClearReplayGCReleases(Isolate* isolate) {
+  ReplayIsolateData* data =
+      reinterpret_cast<i::Isolate*>(isolate)->replay_data();
+  if (!data) return;
+  data->gc_releases().clear();
+  base::MutexGuard lock(&data->collected_gc_releases_mutex());
+  data->collected_gc_releases().clear();
+}
+
+void PollReplayGCReleases(Isolate* v8_isolate) {
+  i::Isolate* isolate = reinterpret_cast<i::Isolate*>(v8_isolate);
+  ReplayIsolateData* data = isolate->replay_data();
+  // Unlike the GC poll, this runs inside script too, but not while a poll
+  // runs: a release which reaches it leaves what it collected to the next one.
+  if (!data || data->is_gc_polling() || data->gc_poll_suspended_depth() ||
+      !data->has_tracked_gc_releases() || !AreEventsAvailable()) {
+    return;
+  }
+  data->set_is_gc_polling(true);
+  std::vector<int> ids;
+  if (recordreplay::IsRecording()) TakeCollectedGCReleases(data, &ids);
+  RecordReplayIds("GC releases", &ids);
+  RunGCReleases(isolate, ids);
+  data->set_is_gc_polling(false);
 }
 
 void RemoveReplayGCPollParticipant(Isolate* isolate,
