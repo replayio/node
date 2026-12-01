@@ -53,11 +53,8 @@ class ReplayIsolateData {
 
   // Embedder releases, see ReplayGCRelease in include/replayio.h.
 
-  int NewGCReleaseId() {
-    has_tracked_gc_releases_ = true;
-    return next_gc_release_id_++;
-  }
-  bool has_tracked_gc_releases() const { return has_tracked_gc_releases_; }
+  int NewGCReleaseId() { return next_gc_release_id_++; }
+  bool has_gc_releases() const { return !gc_releases_.empty(); }
   bool are_gc_releases_cleared() const { return gc_releases_cleared_; }
   void set_gc_releases_cleared() { gc_releases_cleared_ = true; }
   // The tracked releases, by id. The same on both sides at every poll: a
@@ -135,10 +132,6 @@ class ReplayIsolateData {
   int gc_poll_suspended_depth_ = 0;
 
   int next_gc_release_id_ = 1;
-  // Set by the first tracked release and never cleared. From then on the GC
-  // poll records a value at every microtask checkpoint, so that untracking a
-  // release at a point which does not replay cannot change which polls do.
-  bool has_tracked_gc_releases_ = false;
   // Set by ClearReplayGCReleases(), after which nothing is tracked.
   bool gc_releases_cleared_ = false;
   std::unordered_map<int, std::unique_ptr<ReplayGCRelease>> gc_releases_;
