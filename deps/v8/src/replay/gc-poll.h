@@ -22,25 +22,6 @@ class ReplayGCPoll {
   static void Poll(internal::Isolate* isolate);
 };
 
-// When replaying, a weak callback or pre-finalizer runs at whichever
-// collection reaches its object, which is not the recording's. That is fine
-// when nothing observes what it does, or when the object's release is tracked
-// (the callback calls NoteReplayGCReleaseCollected). Anything else may make
-// the replay diverge, so this warns once for each callback which collected an
-// object without noting a tracked release. Wrap every such callback in one.
-class ReplayGCCallbackCheck {
- public:
-  ReplayGCCallbackCheck();
-  ~ReplayGCCallbackCheck();
-
-  // Call after the callback when it ran for a collected object.
-  void Collected(const void* callback, const char* kind);
-
- private:
-  const bool active_;
-  bool outer_noted_ = false;
-};
-
 }  // namespace replayio
 }  // namespace v8
 

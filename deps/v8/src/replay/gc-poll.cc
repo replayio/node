@@ -1,10 +1,6 @@
 #include "src/replay/gc-poll.h"
 
 #include <algorithm>
-#include <cstdio>
-#include <cstring>
-#include <string>
-#include <unordered_set>
 #include <vector>
 
 #include "include/replayio.h"
@@ -14,10 +10,6 @@
 #include "src/replay/replay-isolate-data.h"
 #include "src/replay/replayio.h"
 #include "src/replay/weak-refs.h"
-
-#if V8_OS_POSIX
-#include <dlfcn.h>
-#endif
 
 namespace v8 {
 namespace replayio {
@@ -31,28 +23,6 @@ constexpr uintptr_t kCollectedRegistries = 1 << 1;
 constexpr uintptr_t kClearedWeakRefs = 1 << 2;
 constexpr uintptr_t kEmbedderPending = 1 << 3;
 constexpr uintptr_t kCollectedGCReleases = 1 << 4;
-
-// Whether the replay check's innermost callback noted a tracked release.
-thread_local bool noted_gc_release_in_callback = false;
-
-// Names a callback as "<binary>+0x<offset>", which stays the same across runs
-// and resolves with the binary's symbols. When replaying, dladdr only reports
-// the binary the linker mapped, so it is not an event.
-std::string DescribeCallback(const void* callback) {
-  uintptr_t address = reinterpret_cast<uintptr_t>(callback);
-  std::string binary = "unknown";
-#if V8_OS_POSIX
-  Dl_info info;
-  if (dladdr(callback, &info) && info.dli_fname && info.dli_fbase) {
-    const char* slash = strrchr(info.dli_fname, '/');
-    binary = slash ? slash + 1 : info.dli_fname;
-    address -= reinterpret_cast<uintptr_t>(info.dli_fbase);
-  }
-#endif
-  char offset[24];
-  snprintf(offset, sizeof(offset), "+0x%zx", static_cast<size_t>(address));
-  return binary + offset;
-}
 
 void RecordReplayIds(const char* why, std::vector<int>* ids) {
   ids->resize(recordreplay::RecordReplayValue(why, ids->size()));
@@ -210,12 +180,7 @@ int TrackReplayGCRelease(Isolate* v8_isolate,
 }
 
 void NoteReplayGCReleaseCollected(Isolate* isolate, int id) {
-  if (!id) return;
-  if (recordreplay::IsReplaying()) {
-    noted_gc_release_in_callback = true;
-    return;
-  }
-  if (!recordreplay::IsRecording()) return;
+  if (!id || !recordreplay::IsRecording()) return;
   ReplayIsolateData* data =
       reinterpret_cast<i::Isolate*>(isolate)->replay_data();
   // Gone once the heap's tear down has started, whose GCs collect everything.
@@ -272,36 +237,6 @@ void RemoveReplayGCPollParticipant(Isolate* isolate,
   participants.erase(
       std::remove(participants.begin(), participants.end(), participant),
       participants.end());
-}
-
-ReplayGCCallbackCheck::ReplayGCCallbackCheck()
-    : active_(recordreplay::IsReplaying()) {
-  if (active_) {
-    outer_noted_ = noted_gc_release_in_callback;
-    noted_gc_release_in_callback = false;
-  }
-}
-
-ReplayGCCallbackCheck::~ReplayGCCallbackCheck() {
-  if (active_) noted_gc_release_in_callback = outer_noted_;
-}
-
-void ReplayGCCallbackCheck::Collected(const void* callback, const char* kind) {
-  if (!active_ || noted_gc_release_in_callback) return;
-  // Tear down collects everything, after the last point which replays.
-  i::Isolate* isolate = i::Isolate::TryGetCurrent();
-  if (isolate && isolate->heap()->IsTearingDown()) return;
-
-  // Callbacks run on each heap's own thread.
-  static base::Mutex* mutex = new base::Mutex();
-  static auto* warned = new std::unordered_set<const void*>();
-  {
-    base::MutexGuard lock(mutex);
-    if (!warned->insert(callback).second) return;
-  }
-  recordreplay::Warning(
-      "UntrackedGCCallback",
-      {{"kind", kind}, {"callback", DescribeCallback(callback)}});
 }
 
 }  // namespace replayio

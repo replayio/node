@@ -28,7 +28,6 @@
 #include "src/objects/objects-inl.h"
 #include "src/objects/slots.h"
 #include "src/objects/visitors.h"
-#include "src/replay/gc-poll.h"
 #include "src/sandbox/isolate.h"
 #include "src/tasks/cancelable-task.h"
 #include "src/tasks/task-utils.h"
@@ -839,11 +838,7 @@ size_t GlobalHandles::InvokeFirstPassWeakCallbacks() {
   for (auto& pair : pending_phantom_callbacks) {
     Node* node = pair.first;
     DCHECK_EQ(Node::NEAR_DEATH, node->state());
-    v8::replayio::ReplayGCCallbackCheck replay_check;
-    const void* replay_callback =
-        reinterpret_cast<const void*>(pair.second.callback());
     pair.second.Invoke(isolate(), PendingPhantomCallback::kFirstPass);
-    replay_check.Collected(replay_callback, "weak callback");
 
     // Transition to second pass. It is required that the first pass callback
     // resets the handle using |v8::PersistentBase::Reset|. Also see comments
