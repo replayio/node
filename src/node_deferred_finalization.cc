@@ -13,11 +13,20 @@ namespace {
 // both sides.
 class FinalizableRelease : public v8::replayio::ReplayGCRelease {
  public:
-  explicit FinalizableRelease(Finalizable* object) : object_(object) {}
-  void Run() override { object_->RecordReplayFinalize(); }
+  FinalizableRelease(Finalizable* object, std::weak_ptr<void> environment)
+      : object_(object), environment_(std::move(environment)) {}
+  void Run() override {
+    // V8 keeps the release as long as the isolate. When the Environment was
+    // freed first, its cleanup already finalized the object, and some objects
+    // (e.g. N-API references their module owns) stay allocated without
+    // untracking.
+    if (environment_.expired()) return;
+    object_->RecordReplayFinalize();
+  }
 
  private:
   Finalizable* object_;
+  std::weak_ptr<void> environment_;
 };
 
 }  // anonymous namespace
@@ -35,7 +44,7 @@ DeferredFinalization::~DeferredFinalization() {
 
 bool DeferredFinalization::Enabled(const char* label) {
   return v8::recordreplay::IsRecordingOrReplaying("deferred-finalization",
-                                                   label);
+                                                  label);
 }
 
 bool DeferredFinalization::AddDestroyedAsyncId(double async_id) {
@@ -51,7 +60,9 @@ bool DeferredFinalization::AddDestroyedAsyncId(double async_id) {
 int DeferredFinalization::Track(Finalizable* object, const char* label) {
   if (!Enabled(label) || !AreEventsRecorded()) return 0;
   return v8::replayio::TrackReplayGCRelease(
-      env_->isolate(), std::make_unique<FinalizableRelease>(object), label);
+      env_->isolate(),
+      std::make_unique<FinalizableRelease>(object, alive_),
+      label);
 }
 
 void DeferredFinalization::Untrack(int id) {
@@ -64,10 +75,10 @@ void DeferredFinalization::OnCollected(int id) {
 }
 
 bool DeferredFinalization::IsActive() const {
-  // Destroys are only noted while destroy hooks are enabled, which is JS state
-  // and so the same on both sides.
-  return env_->async_hooks()->fields()[AsyncHooks::kDestroy] != 0 &&
-         Enabled("AsyncWrap::EmitDestroy");
+  // Also while no destroy hook is enabled: ids noted while one was must still
+  // be drained, which drops them (see AsyncWrap::EmitDestroy), or a hook
+  // enabled later would receive them.
+  return Enabled("AsyncWrap::EmitDestroy");
 }
 
 bool DeferredFinalization::HasPending() const {

@@ -3,6 +3,7 @@
 
 #if defined(NODE_WANT_INTERNALS) && NODE_WANT_INTERNALS
 
+#include <memory>
 #include <vector>
 
 #include "replayio.h"
@@ -97,6 +98,8 @@ class DeferredFinalization : public v8::replayio::ReplayGCPollParticipant {
   Environment* env_;
   // Whether this was added to V8's GC poll.
   bool registered_ = false;
+  // Expires with this, i.e. the Environment, which tracked releases outlive.
+  std::shared_ptr<void> alive_ = std::make_shared<char>();
 
   // While recording, the async ids of resources the GC destroyed which the
   // recording does not describe yet.
