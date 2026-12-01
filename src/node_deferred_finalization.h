@@ -88,7 +88,7 @@ class DeferredFinalization : public v8::replayio::ReplayGCPollParticipant {
   void OnCollected(int id);
 
   // v8::replayio::ReplayGCPollParticipant, for the destroyed async ids. V8
-  // runs the releases of tracked objects itself.
+  // runs the releases of tracked objects itself, before the participants.
   bool IsActive() const override;
   bool HasPending() const override;
   void Poll() override;

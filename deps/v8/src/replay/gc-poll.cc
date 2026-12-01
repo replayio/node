@@ -113,6 +113,12 @@ void ReplayGCPoll::Poll(i::Isolate* isolate) {
   if (flags & kPostCleanupTask) {
     ReplayFinalizationRegistries::PostCleanupTask(isolate);
   }
+  // Before the participants, whose own cleanup can depend on it: node delivers
+  // the GC's performance entries after the cleanup of what it collected.
+  if (flags & kCollectedGCReleases) {
+    RecordReplayIds("GC.poll collected releases", &collected_gc_releases);
+    RunGCReleases(isolate, collected_gc_releases);
+  }
   if (flags & kEmbedderPending) {
     CHECK_WITH_MSG(!participants.empty(),
                    "Recorded GC poll for embedder objects without an active "
@@ -120,10 +126,6 @@ void ReplayGCPoll::Poll(i::Isolate* isolate) {
     for (ReplayGCPollParticipant* participant : participants) {
       participant->Poll();
     }
-  }
-  if (flags & kCollectedGCReleases) {
-    RecordReplayIds("GC.poll collected releases", &collected_gc_releases);
-    RunGCReleases(isolate, collected_gc_releases);
   }
   data->set_is_gc_polling(false);
 }
@@ -169,6 +171,8 @@ int TrackReplayGCRelease(Isolate* v8_isolate,
   }
   i::Isolate* isolate = reinterpret_cast<i::Isolate*>(v8_isolate);
   ReplayIsolateData* data = isolate->EnsureReplayData();
+  // The embedder tore down what releases refer to.
+  if (data->are_gc_releases_cleared()) return 0;
   int id = data->NewGCReleaseId();
   recordreplay::Assert("TrackReplayGCRelease %s %d", label, id);
   data->gc_releases().emplace(id, std::move(release));
@@ -198,6 +202,7 @@ void ClearReplayGCReleases(Isolate* isolate) {
   ReplayIsolateData* data =
       reinterpret_cast<i::Isolate*>(isolate)->replay_data();
   if (!data) return;
+  data->set_gc_releases_cleared();
   data->gc_releases().clear();
   base::MutexGuard lock(&data->collected_gc_releases_mutex());
   data->collected_gc_releases().clear();

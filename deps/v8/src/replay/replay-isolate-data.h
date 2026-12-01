@@ -58,6 +58,8 @@ class ReplayIsolateData {
     return next_gc_release_id_++;
   }
   bool has_tracked_gc_releases() const { return has_tracked_gc_releases_; }
+  bool are_gc_releases_cleared() const { return gc_releases_cleared_; }
+  void set_gc_releases_cleared() { gc_releases_cleared_ = true; }
   // The tracked releases, by id. The same on both sides at every poll: a
   // release is only added or removed at points which replay.
   std::unordered_map<int, std::unique_ptr<ReplayGCRelease>>& gc_releases() {
@@ -137,6 +139,8 @@ class ReplayIsolateData {
   // poll records a value at every microtask checkpoint, so that untracking a
   // release at a point which does not replay cannot change which polls do.
   bool has_tracked_gc_releases_ = false;
+  // Set by ClearReplayGCReleases(), after which nothing is tracked.
+  bool gc_releases_cleared_ = false;
   std::unordered_map<int, std::unique_ptr<ReplayGCRelease>> gc_releases_;
   base::Mutex collected_gc_releases_mutex_;
   std::vector<int> collected_gc_releases_;

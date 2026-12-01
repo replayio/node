@@ -107,7 +107,8 @@ V8_EXPORT void RemoveReplayGCPollParticipant(
 // - When the GC collects the object, its finalizer or weak callback calls
 //   NoteReplayGCReleaseCollected(), which only notes the id when recording.
 // - At the isolate's next GC poll, the release runs on both sides for every id
-//   the recording noted, and is then deleted.
+//   the recording noted, and is then deleted. Releases run after V8's own work
+//   and before the participants'.
 //
 // When replaying, the GC must not collect a tracked object before its release
 // runs, or the object's state differs from the recording's there. Keeping it
@@ -133,7 +134,7 @@ V8_EXPORT void NoteReplayGCReleaseCollected(Isolate* isolate, int id);
 // replays.
 V8_EXPORT void UntrackReplayGCRelease(Isolate* isolate, int id);
 // Deletes every release without running it, when the embedder tears down
-// what the releases refer to.
+// what the releases refer to. Nothing is tracked afterwards.
 V8_EXPORT void ClearReplayGCReleases(Isolate* isolate);
 // Runs the releases the recording's GC collected so far, without waiting for
 // the next GC poll, e.g. before reading state they change. Does nothing while
