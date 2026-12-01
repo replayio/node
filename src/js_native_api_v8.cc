@@ -860,6 +860,12 @@ void Reference::Finalize() {
   // Unconditionally reset the persistent handle so that no weak callback will
   // be invoked again.
   persistent_.Reset();
+  // Also when the module owns this and it outlives the environment, which
+  // finalizes it at teardown.
+  if (_record_replay_finalize_id) {
+    _record_replay_finalization->Untrack(_record_replay_finalize_id);
+    _record_replay_finalize_id = 0;
+  }
 
   // If the Reference is not ReferenceOwnership::kRuntime, userland code should
   // delete it. Delete it if it is ReferenceOwnership::kRuntime.

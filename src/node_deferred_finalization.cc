@@ -13,20 +13,11 @@ namespace {
 // both sides.
 class FinalizableRelease : public v8::replayio::ReplayGCRelease {
  public:
-  FinalizableRelease(Finalizable* object, std::weak_ptr<void> environment)
-      : object_(object), environment_(std::move(environment)) {}
-  void Run() override {
-    // V8 keeps the release as long as the isolate. When the Environment was
-    // freed first, its cleanup already finalized the object, and some objects
-    // (e.g. N-API references their module owns) stay allocated without
-    // untracking.
-    if (environment_.expired()) return;
-    object_->RecordReplayFinalize();
-  }
+  explicit FinalizableRelease(Finalizable* object) : object_(object) {}
+  void Run() override { object_->RecordReplayFinalize(); }
 
  private:
   Finalizable* object_;
-  std::weak_ptr<void> environment_;
 };
 
 }  // anonymous namespace
@@ -60,9 +51,7 @@ bool DeferredFinalization::AddDestroyedAsyncId(double async_id) {
 int DeferredFinalization::Track(Finalizable* object, const char* label) {
   if (!Enabled(label) || !AreEventsRecorded()) return 0;
   return v8::replayio::TrackReplayGCRelease(
-      env_->isolate(),
-      std::make_unique<FinalizableRelease>(object, alive_),
-      label);
+      env_->isolate(), std::make_unique<FinalizableRelease>(object), label);
 }
 
 void DeferredFinalization::Untrack(int id) {
@@ -75,10 +64,16 @@ void DeferredFinalization::OnCollected(int id) {
 }
 
 bool DeferredFinalization::IsActive() const {
-  // Also while no destroy hook is enabled: ids noted while one was must still
-  // be drained, which drops them (see AsyncWrap::EmitDestroy), or a hook
-  // enabled later would receive them.
-  return Enabled("AsyncWrap::EmitDestroy");
+  if (!Enabled("AsyncWrap::EmitDestroy")) return false;
+  // Destroy hooks being enabled is JS state, and so the same on both sides.
+  if (env_->async_hooks()->fields()[AsyncHooks::kDestroy] != 0) return true;
+  // None is: node would drop these from its next destroy immediate (see
+  // AsyncWrap::DestroyAsyncIdsCallback), not keep them for a hook enabled
+  // later. Only the recording has them. This drops them a little earlier, at
+  // the poll instead of the immediate, so a hook enabled in between misses
+  // them where node delivers them.
+  destroyed_async_ids_.clear();
+  return false;
 }
 
 bool DeferredFinalization::HasPending() const {
