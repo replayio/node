@@ -129,9 +129,8 @@ V8_EXPORT int TrackReplayGCRelease(Isolate* isolate,
                                    const char* label);
 // Can be called from any thread, e.g. a sweeper's.
 V8_EXPORT void NoteReplayGCReleaseCollected(Isolate* isolate, int id);
-// Deletes the release without running it, where the object is deleted on a
-// path which replays, e.g. by its owner. Must be called at a point which
-// replays.
+// Deletes the release without running it, where the object is deleted, e.g.
+// by its owner.
 V8_EXPORT void UntrackReplayGCRelease(Isolate* isolate, int id);
 // Deletes every release without running it, when the embedder tears down
 // what the releases refer to. Nothing is tracked afterwards.

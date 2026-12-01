@@ -44,7 +44,8 @@ void RunGCReleases(i::Isolate* isolate, const std::vector<int>& ids) {
     if (it == data->gc_releases().end()) continue;
     std::unique_ptr<ReplayGCRelease> release = std::move(it->second);
     data->gc_releases().erase(it);
-    release->Run();
+    // Untracked at a point which does not replay.
+    if (release) release->Run();
   }
 }
 
@@ -195,9 +196,16 @@ void UntrackReplayGCRelease(Isolate* isolate, int id) {
       reinterpret_cast<i::Isolate*>(isolate)->replay_data();
   // Gone once the heap's tear down has started, along with the releases.
   if (!data) return;
-  // Which polls record anything depends on whether releases are left.
-  recordreplay::Assert("UntrackReplayGCRelease %d", id);
-  data->gc_releases().erase(id);
+  auto it = data->gc_releases().find(id);
+  if (it == data->gc_releases().end()) return;
+  // Which polls record anything depends on whether ids are left, so only a
+  // point which replays removes one. Elsewhere only the release goes, and the
+  // id stays until a poll names it or the releases are cleared.
+  if (!AreEventsAvailable()) {
+    it->second.reset();
+    return;
+  }
+  data->gc_releases().erase(it);
 }
 
 void ClearReplayGCReleases(Isolate* isolate) {

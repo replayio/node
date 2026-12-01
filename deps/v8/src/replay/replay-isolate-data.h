@@ -57,8 +57,9 @@ class ReplayIsolateData {
   bool has_gc_releases() const { return !gc_releases_.empty(); }
   bool are_gc_releases_cleared() const { return gc_releases_cleared_; }
   void set_gc_releases_cleared() { gc_releases_cleared_ = true; }
-  // The tracked releases, by id. The same on both sides at every poll: a
-  // release is only added or removed at points which replay.
+  // The tracked releases, by id. Its ids are the same on both sides at every
+  // poll: an id is only added or removed at points which replay. A release
+  // untracked elsewhere is null.
   std::unordered_map<int, std::unique_ptr<ReplayGCRelease>>& gc_releases() {
     return gc_releases_;
   }
