@@ -849,7 +849,7 @@ void ChannelWrap::OnGCCollect() {
   // between the two, and destroying the channel closes the file its random
   // state reads from (see ares__destroy_rand_state), a recorded call. A
   // tracked channel (see RecordReplayTrack) gets here from
-  // DeferredFinalization::Poll instead, at a deterministic point, and is
+  // the GC poll instead, at a deterministic point, and is
   // destroyed. One created where it could not be tracked is leaked.
   if (!IsRecordReplayTracked() &&
       recordreplay::EnterLeakMemory("ChannelWrap")) {

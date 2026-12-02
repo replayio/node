@@ -29,7 +29,6 @@
 #include "memory_tracker.h"
 #include "node_v8_embedder.h"
 #include "util.h"
-#include "node_deferred_finalization.h"
 #include "v8.h"
 
 namespace node {
@@ -44,7 +43,7 @@ namespace worker {
 class TransferData;
 }
 
-class BaseObject : public MemoryRetainer, public recordreplay::Finalizable {
+class BaseObject : public MemoryRetainer {
  public:
   enum InternalFields { kEmbedderType, kSlot, kInternalFieldCount };
 
@@ -104,7 +103,7 @@ class BaseObject : public MemoryRetainer, public recordreplay::Finalizable {
 
   // When recording/replaying, runs the cleanup which collecting this object
   // causes (OnGCCollect()) at a deterministic point instead of from the weak
-  // callback, see recordreplay::DeferredFinalization. Call before MakeWeak().
+  // callback, see recordreplay::TrackGCRelease. Call before MakeWeak().
   // Only an object created at a deterministic point can be tracked; for the
   // others OnGCCollect() runs from the weak callback as usual, and subclasses
   // fall back to leaking (recordreplay::EnterLeakMemory).
@@ -208,9 +207,9 @@ class BaseObject : public MemoryRetainer, public recordreplay::Finalizable {
   template <typename T, bool kIsWeak>
   friend class BaseObjectPtrImpl;
 
-  // Called by DeferredFinalization::Poll for a tracked object the recording's
-  // GC collected: runs OnGCCollect() as the weak callback would have.
-  void RecordReplayFinalize() override;
+  // Called from the GC poll for a tracked object the recording's GC collected:
+  // runs OnGCCollect() as the weak callback would have.
+  void RecordReplayFinalize();
 
   v8::Global<v8::Object> persistent_handle_;
 
@@ -246,7 +245,7 @@ class BaseObject : public MemoryRetainer, public recordreplay::Finalizable {
   Realm* realm_;
   PointerData* pointer_data_ = nullptr;
   ListNode<BaseObject> base_object_list_node_;
-  // The id DeferredFinalization tracks this object by, or 0.
+  // The id the GC poll tracks this object by, or 0.
   int record_replay_id_ = 0;
 
   friend class BaseObjectList;

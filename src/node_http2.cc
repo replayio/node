@@ -644,7 +644,7 @@ void Http2Session::OnGCCollect() {
   // between the two, and destroying the session detaches it from the socket it
   // consumes, after which the socket's data goes to its JS listener instead,
   // which the program observes. A tracked session (see RecordReplayTrack) gets
-  // here from DeferredFinalization::Poll instead, at a deterministic point, and
+  // here from the GC poll instead, at a deterministic point, and
   // is destroyed. One created where it could not be tracked is leaked.
   if (!IsRecordReplayTracked() &&
       recordreplay::EnterLeakMemory("Http2Session")) {

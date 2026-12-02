@@ -25,9 +25,11 @@
 #if defined(NODE_WANT_INTERNALS) && NODE_WANT_INTERNALS
 
 #include "base_object.h"
+#include "replayio.h"
 #include "v8.h"
 
 #include <cstdint>
+#include <vector>
 
 namespace node {
 
@@ -246,6 +248,40 @@ class AsyncWrap : public BaseObject {
   // Because the values may be Reset(), cannot be made const.
   double async_id_ = kInvalidAsyncId;
   double trigger_async_id_ = kInvalidAsyncId;
+};
+
+// When recording/replaying, a destroy which comes from the GC happens at points
+// which differ between the two. The recording notes its async id instead, and
+// V8's GC poll delivers the ids the recording names on both sides. A destroy is
+// an event with an integer id, so nothing has to be kept alive for the replay
+// to deliver it. Switched off by the "deferred-finalization" feature's
+// "AsyncWrap::EmitDestroy", which leaves these destroys dropped.
+class GCDestroyedAsyncIds : public v8::replayio::ReplayGCPollParticipant {
+ public:
+  explicit GCDestroyedAsyncIds(Environment* env);
+  ~GCDestroyedAsyncIds() override;
+
+  GCDestroyedAsyncIds(const GCDestroyedAsyncIds&) = delete;
+  GCDestroyedAsyncIds& operator=(const GCDestroyedAsyncIds&) = delete;
+
+  // Called by AsyncWrap::EmitDestroy for a destroy which comes from the GC:
+  // when recording, notes the id. When replaying, the recording names the ids
+  // to deliver and the replay's own GC destroys are dropped.
+  void Add(double async_id);
+
+  // v8::replayio::ReplayGCPollParticipant.
+  bool IsActive() const override;
+  bool HasPending() const override;
+  void Poll() override;
+
+ private:
+  static bool Enabled();
+
+  Environment* env_;
+  // Whether this was added to V8's GC poll.
+  bool registered_ = false;
+  // While recording, the ids which the recording does not describe yet.
+  mutable std::vector<double> ids_;
 };
 
 }  // namespace node

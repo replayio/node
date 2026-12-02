@@ -1,8 +1,8 @@
 #include "base_object.h"
 #include "env-inl.h"
 #include "memory_tracker-inl.h"
+#include "node_internals.h"
 #include "node_messaging.h"
-#include "node_deferred_finalization.h"
 #include "node_realm-inl.h"
 
 namespace node {
@@ -32,7 +32,7 @@ BaseObject::BaseObject(Realm* realm, Local<Object> object)
 BaseObject::~BaseObject() {
   realm()->UntrackBaseObject(this);
   if (record_replay_id_ != 0) {
-    env()->deferred_finalization()->Untrack(record_replay_id_);
+    v8::replayio::UntrackReplayGCRelease(env()->isolate(), record_replay_id_);
   }
 
   if (has_pointer_data()) [[unlikely]] {
@@ -81,9 +81,9 @@ void BaseObject::MakeWeak() {
                       obj->pointer_data()->strong_ptr_count == 0);
         if (obj->record_replay_id_ != 0) {
           // The GC runs at a non-deterministic point, so the cleanup runs
-          // from the next DeferredFinalization::Poll instead.
-          obj->env()->deferred_finalization()->OnCollected(
-              obj->record_replay_id_);
+          // from the next GC poll instead.
+          v8::replayio::NoteReplayGCReleaseCollected(obj->env()->isolate(),
+                                                     obj->record_replay_id_);
           return;
         }
         obj->OnGCCollect();
@@ -94,7 +94,8 @@ void BaseObject::MakeWeak() {
 void BaseObject::RecordReplayTrack(const char* label) {
   CHECK_EQ(record_replay_id_, 0);
   CHECK(!persistent_handle_.IsWeak());
-  record_replay_id_ = env()->deferred_finalization()->Track(this, label);
+  record_replay_id_ = recordreplay::TrackGCRelease(
+      env()->isolate(), label, [this] { RecordReplayFinalize(); });
 }
 
 bool BaseObject::IsRecordReplayTracked() const {

@@ -124,9 +124,8 @@ class ModuleWrap;
 class Environment;
 class Realm;
 
-namespace recordreplay {
-class DeferredFinalization;
-}  // namespace recordreplay
+class GCDestroyedAsyncIds;
+
 struct IsolateDataSerializeInfo {
   std::vector<SnapshotIndex> primitive_values;
   std::vector<PropInfo> template_values;
@@ -892,9 +891,9 @@ class Environment final : public MemoryRetainer {
   // List of id's that have been destroyed and need the destroy() cb called.
   inline std::vector<double>* destroy_async_id_list();
 
-  // Cleanup for what the GC collected, run at deterministic points when
+  // Delivery of the destroys the GC causes at deterministic points when
   // recording/replaying.
-  inline recordreplay::DeferredFinalization* deferred_finalization();
+  inline GCDestroyedAsyncIds* gc_destroyed_async_ids();
 
   // Delivery of 'gc' performance entries at a deterministic point when
   // recording/replaying.
@@ -1297,7 +1296,7 @@ class Environment final : public MemoryRetainer {
   size_t async_callback_scope_depth_ = 0;
   std::vector<double> destroy_async_id_list_;
   std::unordered_set<shadow_realm::ShadowRealm*> shadow_realms_;
-  std::unique_ptr<recordreplay::DeferredFinalization> deferred_finalization_;
+  std::unique_ptr<GCDestroyedAsyncIds> gc_destroyed_async_ids_;
 
 #if HAVE_INSPECTOR
   std::unique_ptr<profiler::V8CoverageConnection> coverage_connection_;
