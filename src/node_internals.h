@@ -29,6 +29,7 @@
 #include "node_binding.h"
 #include "node_file_utils.h"
 #include "node_mutex.h"
+#include "replayio.h"
 #include "tracing/trace_event.h"
 #include "util.h"
 #include "uv.h"
@@ -527,6 +528,39 @@ inline bool EnterLeakMemory(const char* label) {
   }
   v8::recordreplay::Diagnostic("LeakMemory %s", label);
   return true;
+}
+
+// When recording/replaying, old space GCs run at points the replay does not
+// reproduce, and which embedder objects die in one differs between the two, so
+// the cleanup a weak callback runs is deferred to V8's GC poll, see
+// ReplayGCRelease in deps/v8/include/replayio.h. This tracks an object whose
+// cleanup is run(), and returns the id the object passes to
+// v8::replayio::NoteReplayGCReleaseCollected() from its weak callback and to
+// v8::replayio::UntrackReplayGCRelease() when it is deleted, or 0.
+//
+// When recording, the weak callback leaves the C++ object alive until the poll
+// runs it. When replaying, what the GC would collect is kept alive too (e.g.
+// MakeWeak() has no effect) until the poll names the id, so that the object is
+// in the same state on both sides when its cleanup runs. Only objects created
+// at a deterministic point get an id. For the others the weak callback runs
+// as usual and the users fall back to EnterLeakMemory(). The label is the
+// "deferred-finalization" subfeature which switches this off.
+template <typename F>
+int TrackGCRelease(v8::Isolate* isolate, const char* label, F run) {
+  if (!v8::recordreplay::IsRecordingOrReplaying("deferred-finalization",
+                                                label)) {
+    return 0;
+  }
+  class Release final : public v8::replayio::ReplayGCRelease {
+   public:
+    explicit Release(F run) : run_(std::move(run)) {}
+    void Run() override { run_(); }
+
+   private:
+    F run_;
+  };
+  return v8::replayio::TrackReplayGCRelease(
+      isolate, std::make_unique<Release>(std::move(run)), label);
 }
 
 }  // namespace recordreplay

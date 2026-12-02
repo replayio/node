@@ -709,7 +709,8 @@ Reference::~Reference() {
     _record_replay_env->record_replay_cleared_refs.erase(_record_replay_id);
   }
   if (_record_replay_finalize_id) {
-    _record_replay_finalization->Untrack(_record_replay_finalize_id);
+    v8::replayio::UntrackReplayGCRelease(_record_replay_env->isolate,
+                                         _record_replay_finalize_id);
   }
   // Reset the handle. And no weak callback will be invoked.
   persistent_.Reset();
@@ -739,7 +740,7 @@ Reference* Reference::New(napi_env env,
 //
 // The finalizer of a collected reference, and its deletion when it deletes
 // itself, are deferred the same way: the weak callback only notes the
-// reference, and node::recordreplay::DeferredFinalization finalizes it at the
+// reference, and node::recordreplay::TrackGCRelease finalizes it at the
 // next GC poll on both sides (see RecordReplayFinalize). The poll does not run
 // the finalizer itself: it hands the reference to N-API's own deferral
 // (napi_env__::InvokeFinalizerFromGC), which is what the weak callback would
@@ -760,11 +761,10 @@ void Reference::RecordReplayTrack() {
       persistent_.ClearWeak();
     }
   }
-  _record_replay_finalization =
-      node::Environment::GetCurrent(_record_replay_env->context())
-          ->deferred_finalization();
-  _record_replay_finalize_id =
-      _record_replay_finalization->Track(this, "napi_ref");
+  _record_replay_finalize_id = node::recordreplay::TrackGCRelease(
+      _record_replay_env->isolate, "napi_ref", [this] {
+        RecordReplayFinalize();
+      });
   if (_record_replay_finalize_id) {
     // Whether the recording's module gave a finalizer, which the replayed call
     // may not have. Stand in for it from here, where the reference is created:
@@ -860,6 +860,13 @@ void Reference::Finalize() {
   // Unconditionally reset the persistent handle so that no weak callback will
   // be invoked again.
   persistent_.Reset();
+  // Also when the module owns this and it outlives the environment, which
+  // finalizes it at teardown.
+  if (_record_replay_finalize_id) {
+    v8::replayio::UntrackReplayGCRelease(_record_replay_env->isolate,
+                                         _record_replay_finalize_id);
+    _record_replay_finalize_id = 0;
+  }
 
   // If the Reference is not ReferenceOwnership::kRuntime, userland code should
   // delete it. Delete it if it is ReferenceOwnership::kRuntime.
@@ -910,14 +917,15 @@ void Reference::WeakCallback(const v8::WeakCallbackInfo<Reference>& data) {
   // When recording/replaying, the GC collects the value at points which differ
   // between the two, and InvokeFinalizerFromGC would schedule the finalizer
   // from an immediate at one of them. A tracked reference (see
-  // RecordReplayTrack) is finalized from the next DeferredFinalization::Poll
-  // instead; when replaying, its value is never weak, so this only runs when
-  // recording. One created where it could not be tracked is left unfinalized:
-  // it stays on the env's list, so napi_env__::DeleteMe finalizes it at
-  // environment teardown like any other live reference.
+  // RecordReplayTrack) is finalized from the next GC poll instead; when
+  // replaying, its value is never weak, so this only runs when recording. One
+  // created where it could not be tracked is left unfinalized: it stays on the
+  // env's list, so napi_env__::DeleteMe finalizes it at environment teardown
+  // like any other live reference.
   if (v8::recordreplay::IsRecordingOrReplaying()) {
     if (reference->_record_replay_finalize_id) {
-      reference->_record_replay_finalization->OnCollected(
+      v8::replayio::NoteReplayGCReleaseCollected(
+          reference->_record_replay_env->isolate,
           reference->_record_replay_finalize_id);
     } else {
       node::recordreplay::EnterLeakMemory("napi_ref");

@@ -7,11 +7,13 @@
 
 #include "include/v8-internal.h"
 #include "include/v8.h"
+#include "src/base/platform/mutex.h"
 
 namespace v8 {
 namespace replayio {
 
 class ReplayGCPollParticipant;
+class ReplayGCRelease;
 
 // General-purpose per-Isolate data for recording and replaying.
 class ReplayIsolateData {
@@ -48,6 +50,25 @@ class ReplayIsolateData {
   void set_gc_poll_suspended_depth(int depth) {
     gc_poll_suspended_depth_ = depth;
   }
+
+  // Embedder releases, see ReplayGCRelease in include/replayio.h.
+
+  int NewGCReleaseId() { return next_gc_release_id_++; }
+  bool has_gc_releases() const { return !gc_releases_.empty(); }
+  bool are_gc_releases_cleared() const { return gc_releases_cleared_; }
+  void set_gc_releases_cleared() { gc_releases_cleared_ = true; }
+  // The tracked releases, by id. Its ids are the same on both sides at every
+  // poll: an id is only added or removed at points which replay. A release
+  // untracked elsewhere is null.
+  std::unordered_map<int, std::unique_ptr<ReplayGCRelease>>& gc_releases() {
+    return gc_releases_;
+  }
+  // While recording, the ids the GC collected which the recording does not
+  // describe yet. Guarded by the mutex, as a sweeper thread can add one.
+  base::Mutex& collected_gc_releases_mutex() {
+    return collected_gc_releases_mutex_;
+  }
+  std::vector<int>& collected_gc_releases() { return collected_gc_releases_; }
 
   // FinalizationRegistry state, see src/replay/finalization-registry.h.
 
@@ -110,6 +131,13 @@ class ReplayIsolateData {
   std::vector<ReplayGCPollParticipant*> active_gc_poll_participants_;
   bool is_gc_polling_ = false;
   int gc_poll_suspended_depth_ = 0;
+
+  int next_gc_release_id_ = 1;
+  // Set by ClearReplayGCReleases(), after which nothing is tracked.
+  bool gc_releases_cleared_ = false;
+  std::unordered_map<int, std::unique_ptr<ReplayGCRelease>> gc_releases_;
+  base::Mutex collected_gc_releases_mutex_;
+  std::vector<int> collected_gc_releases_;
 
   int next_finalization_registry_id_ = 1;
   int next_weak_cell_id_ = 1;

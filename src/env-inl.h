@@ -418,9 +418,8 @@ inline std::vector<double>* Environment::destroy_async_id_list() {
   return &destroy_async_id_list_;
 }
 
-inline recordreplay::DeferredFinalization*
-Environment::deferred_finalization() {
-  return deferred_finalization_.get();
+inline GCDestroyedAsyncIds* Environment::gc_destroyed_async_ids() {
+  return gc_destroyed_async_ids_.get();
 }
 
 inline performance::GCPerformanceEntries*

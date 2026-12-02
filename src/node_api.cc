@@ -104,7 +104,7 @@ bool node_napi_env__::can_call_into_js() const {
 // when replaying: like a callback's (see napi_module_register_by_symbol), the
 // N-API calls a finalizer makes are recorded in a callback region and replayed
 // at the same point, which the finalizer reaches on both sides as it runs from
-// the GC poll node::recordreplay::DeferredFinalization drives. The calls made
+// the GC poll (see node::recordreplay::TrackGCRelease). The calls made
 // at environment teardown, after the recording finished, are not replayed.
 static void CallModuleFinalizer(napi_env env,
                                 napi_finalize cb,
@@ -176,7 +176,7 @@ void node_napi_env__::DequeueFinalizer(v8impl::RefTracker* finalizer) {
 //
 // Take them in the order they were enqueued instead, which is the recording's
 // on both sides. The GC poll hands the collected references over in the order
-// the recording names them in (see recordreplay::DeferredFinalization), and
+// the recording names them in (see recordreplay::TrackGCRelease), and
 // node 16 gave each finalizer an immediate of its own, so they ran in that
 // order there as well.
 v8impl::RefTracker* node_napi_env__::NextPendingFinalizer() {
