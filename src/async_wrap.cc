@@ -23,7 +23,6 @@
 #include "async_context_frame.h"
 #include "async_wrap-inl.h"
 #include "env-inl.h"
-#include "node_deferred_finalization.h"
 #include "node_errors.h"
 #include "node_external_reference.h"
 #include "tracing/traced_value.h"
@@ -593,12 +592,12 @@ void AsyncWrap::EmitDestroy(Environment* env, double async_id) {
   // When recording/replaying, a destroy which comes from the GC (a weak
   // callback, or a wrap deleted by one) happens at points which differ between
   // the two. Those run with events disallowed. The recording notes the id and
-  // both sides deliver it from the next poll, see DeferredFinalization; with
-  // that switched off, it is dropped. Other destroys, e.g. from emitDestroy()
-  // or an explicit close, happen at the same points and are delivered.
+  // both sides deliver it from the next poll, see GCDestroyedAsyncIds. Other
+  // destroys, e.g. from emitDestroy() or an explicit close, happen at the same
+  // points and are delivered.
   if (v8::recordreplay::IsRecordingOrReplaying() &&
       v8::recordreplay::AreEventsDisallowed("AsyncWrap::EmitDestroy")) {
-    env->deferred_finalization()->AddDestroyedAsyncId(async_id);
+    env->gc_destroyed_async_ids()->Add(async_id);
     return;
   }
 
@@ -748,6 +747,59 @@ Local<Object> AsyncWrap::GetOwner(Environment* env, Local<Object> obj) {
     }
 
     obj = owner.As<Object>();
+  }
+}
+
+GCDestroyedAsyncIds::GCDestroyedAsyncIds(Environment* env) : env_(env) {
+  if (!v8::recordreplay::IsRecordingOrReplaying()) return;
+  registered_ = true;
+  v8::replayio::AddReplayGCPollParticipant(env_->isolate(), this);
+}
+
+GCDestroyedAsyncIds::~GCDestroyedAsyncIds() {
+  if (!registered_) return;
+  v8::replayio::RemoveReplayGCPollParticipant(env_->isolate(), this);
+}
+
+bool GCDestroyedAsyncIds::Enabled() {
+  return v8::recordreplay::IsRecordingOrReplaying("deferred-finalization",
+                                                  "AsyncWrap::EmitDestroy");
+}
+
+void GCDestroyedAsyncIds::Add(double async_id) {
+  if (Enabled() && v8::recordreplay::IsRecording()) {
+    ids_.push_back(async_id);
+  }
+}
+
+bool GCDestroyedAsyncIds::IsActive() const {
+  if (!Enabled()) return false;
+  // Destroy hooks being enabled is JS state, and so the same on both sides.
+  if (env_->async_hooks()->fields()[AsyncHooks::kDestroy] != 0) return true;
+  // None is: node would drop these from its next destroy immediate (see
+  // AsyncWrap::DestroyAsyncIdsCallback), not keep them for a hook enabled
+  // later. Only the recording has them. This drops them a little earlier, at
+  // the poll instead of the immediate, so a hook enabled in between misses
+  // them where node delivers them.
+  ids_.clear();
+  return false;
+}
+
+bool GCDestroyedAsyncIds::HasPending() const {
+  return !ids_.empty();
+}
+
+void GCDestroyedAsyncIds::Poll() {
+  std::vector<double> ids;
+  ids.swap(ids_);
+  ids.resize(v8::recordreplay::RecordReplayValue("GCDestroyedAsyncIds.poll",
+                                                 ids.size()));
+  v8::recordreplay::RecordReplayBytes(
+      "GCDestroyedAsyncIds.poll", ids.data(), ids.size() * sizeof(double));
+  // Events are allowed here, so these take the regular path: onto the destroy
+  // list, delivered from an immediate.
+  for (double async_id : ids) {
+    AsyncWrap::EmitDestroy(env_, async_id);
   }
 }
 

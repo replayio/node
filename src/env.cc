@@ -6,7 +6,6 @@
 #include "memory_tracker-inl.h"
 #include "module_wrap.h"
 #include "node_buffer.h"
-#include "node_deferred_finalization.h"
 #include "node_perf.h"
 #include "node_context_data.h"
 #include "node_contextify.h"
@@ -1088,8 +1087,7 @@ Environment::Environment(IsolateData* isolate_data,
   }
 
   destroy_async_id_list_.reserve(512);
-  deferred_finalization_ =
-      std::make_unique<recordreplay::DeferredFinalization>(this);
+  gc_destroyed_async_ids_ = std::make_unique<GCDestroyedAsyncIds>(this);
 
   performance_state_ = std::make_unique<performance::PerformanceState>(
       isolate,
@@ -1097,8 +1095,8 @@ Environment::Environment(IsolateData* isolate_data,
       time_origin_timestamp_,
       MAYBE_FIELD_PTR(env_info, performance_state));
 
-  // Added to the GC poll after deferred_finalization_, so that an entry is
-  // delivered after the cleanup of what the same collection collected.
+  // Added to the GC poll after gc_destroyed_async_ids_, so that an entry is
+  // delivered after the destroys of what the same collection collected.
   gc_performance_entries_ =
       std::make_unique<performance::GCPerformanceEntries>(
           this, performance_state_.get());

@@ -6,7 +6,6 @@
 #include <vector>
 #include "js_native_api_types.h"
 #include "js_native_api_v8_internals.h"
-#include "node_deferred_finalization.h"
 #include "replayio.h"
 
 inline napi_status napi_clear_last_error(node_api_basic_env env);
@@ -420,7 +419,7 @@ enum class ReferenceOwnership : uint8_t {
 };
 
 // Wrapper around v8impl::Persistent.
-class Reference : public RefTracker, public node::recordreplay::Finalizable {
+class Reference : public RefTracker {
  public:
   static Reference* New(napi_env env,
                         v8::Local<v8::Value> value,
@@ -446,7 +445,7 @@ class Reference : public RefTracker, public node::recordreplay::Finalizable {
   virtual bool RecordReplayHasUserFinalizer() const { return false; }
   virtual void RecordReplaySetFinalizerStub() {}
   static void RecordReplayFlushClearedRefs(napi_env env);
-  void RecordReplayFinalize() override;
+  void RecordReplayFinalize();
 
  protected:
   Reference(napi_env env,
@@ -472,8 +471,6 @@ class Reference : public RefTracker, public node::recordreplay::Finalizable {
   int _record_replay_id = 0;
   // The finalization of a tracked reference is deferred to a point which
   // replays, see RecordReplayTrack.
-  node::recordreplay::DeferredFinalization* _record_replay_finalization =
-      nullptr;
   int _record_replay_finalize_id = 0;
 };
 
