@@ -5412,6 +5412,10 @@ void Builtins::Generate_InterpreterOnStackReplacement_ToBaseline(
   __ LoadCodeInstructionStart(code_obj, code_obj, kJSEntrypointTag);
   __ addq(code_obj, kReturnRegister0);
   __ popq(kInterpreterAccumulatorRegister);
+  // The interpreter's JumpLoop leaves a raw value in the accumulator, which is
+  // dead at the loop header this enters. Record/replay breakpoint sites in
+  // baseline code pass the accumulator to the runtime, where a GC visits it.
+  __ LoadRoot(kInterpreterAccumulatorRegister, RootIndex::kUndefinedValue);
 
   Generate_OSREntry(masm, code_obj);
   __ Trap();  // Unreachable.
