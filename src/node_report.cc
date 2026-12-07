@@ -639,7 +639,6 @@ static void PrintNetworkInterfaceInfo(JSONWriter* writer) {
 static void PrintJavaScriptErrorProperties(JSONWriter* writer,
                                            Isolate* isolate,
                                            Local<Value> error) {
-  RecordReplayRecordedSection recorded_section;
   writer->json_objectstart("errorProperties");
   if (!error.IsEmpty() && error->IsObject()) {
     TryCatch try_catch(isolate);
@@ -769,10 +768,8 @@ static void PrintJavaScriptErrorStack(JSONWriter* writer,
   Local<Context> context = isolate->GetCurrentContext();
   std::string ss = "";
   if (!ErrorToString(isolate, context, error).To(&ss)) {
-    // Only the message and the stack are unavailable: fall through so that the
-    // error's own properties are still reported. Upstream returns here, which
-    // would skip PrintJavaScriptErrorProperties() below.
-    ss = "No stack.\nUnavailable.\n";
+    PrintEmptyJavaScriptStack(writer);
+    return;
   }
 
   int line = ss.find('\n');
