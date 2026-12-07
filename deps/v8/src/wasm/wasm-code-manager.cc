@@ -9,6 +9,7 @@
 #include <numeric>
 #include <optional>
 
+#include "include/replayio.h"
 #include "src/base/atomicops.h"
 #include "src/base/build_config.h"
 #include "src/base/iterator.h"
@@ -2541,6 +2542,9 @@ std::shared_ptr<NativeModule> WasmCodeManager::NewNativeModule(
 
   if (total_committed_code_space_.load() >
       critical_committed_code_space_.load()) {
+    // The committed size depends on what the code GC freed, which isn't the
+    // same when replaying.
+    replayio::AutoDisallowEvents disallow("WasmCodeManager::NewNativeModule");
     // Flush Liftoff code and record the flushed code size.
     if (v8_flags.flush_liftoff_code) {
       wasm::GetWasmEngine()->FlushLiftoffCode();

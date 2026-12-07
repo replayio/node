@@ -6,6 +6,7 @@
 
 #include <optional>
 
+#include "include/replayio.h"
 #include "src/base/hashing.h"
 #include "src/base/platform/time.h"
 #include "src/base/small-vector.h"
@@ -167,6 +168,10 @@ class WasmEngine::LogCodesTask : public CancelableTask {
     GetWasmEngine()->LogOutstandingCodesForIsolate(isolate_);
   }
 
+  // Compiling code to log posts this task, and that doesn't happen at the
+  // same points when replaying (see CompileLazy).
+  bool IsRecordReplayNonDeterministic() const override { return true; }
+
  private:
   Isolate* const isolate_;
 };
@@ -194,6 +199,9 @@ class WasmGCForegroundTask : public CancelableTask {
     // during a pause or a breakpoint.
     GetWasmEngine()->ReportLiveCodeFromStackForGC(isolate_);
   }
+
+  // Posted by the code GC (see TriggerGC).
+  bool IsRecordReplayNonDeterministic() const override { return true; }
 
  private:
   Isolate* isolate_;
@@ -1873,6 +1881,9 @@ void ReportLiveCodeFromFrameForGC(
 }  // namespace
 
 void WasmEngine::ReportLiveCodeFromStackForGC(Isolate* isolate) {
+  // Reached from the code GC's task or interrupt (see TriggerGC).
+  replayio::AutoDisallowEvents disallow(
+      "WasmEngine::ReportLiveCodeFromStackForGC");
   wasm::WasmCodeRefScope code_ref_scope;
   std::unordered_set<wasm::WasmCode*> live_wasm_code;
 
@@ -1969,6 +1980,8 @@ void WasmEngine::FreeDeadCodeLocked(
     std::vector<WasmCode*>& dead_stack_wrappers) {
   TRACE_EVENT0("v8.wasm", "wasm.FreeDeadCode");
   mutex_.AssertHeld();
+  // Code dies when the code GC finds it unused (see TriggerGC).
+  replayio::AutoDisallowEvents disallow("WasmEngine::FreeDeadCode");
   for (auto& dead_code_entry : dead_code) {
     NativeModule* native_module = dead_code_entry.first;
     const std::vector<WasmCode*>& code_vec = dead_code_entry.second;
@@ -2025,6 +2038,11 @@ WasmEngine::GetBarrierForBackgroundCompile() {
 
 void WasmEngine::TriggerGC(int8_t gc_sequence_index) {
   mutex_.AssertHeld();
+  // Code becomes potentially dead when it is replaced or flushed, which
+  // doesn't happen at the same points when replaying, so the code GC runs
+  // with events disallowed throughout: its tasks run unordered, and its
+  // interrupt and the freeing it leads to record nothing.
+  replayio::AutoDisallowEvents disallow("WasmEngine::TriggerGC");
   DCHECK_NULL(current_gc_info_);
   DCHECK(v8_flags.wasm_code_gc);
   new_potentially_dead_code_size_ = 0;
