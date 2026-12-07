@@ -315,8 +315,20 @@ Tagged<Object> StackGuard::HandleInterrupts(InterruptLevel level) {
 
   // Interrupts must happen at deterministic points, ignore them when code is running
   // while events are disallowed, such as during command callbacks.
-  if (recordreplay::AreEventsDisallowed())
+  if (recordreplay::AreEventsDisallowed()) {
+#if V8_ENABLE_WEBASSEMBLY
+    // The wasm code GC waits for every isolate to report its live code, and
+    // reporting records nothing, as the GC already runs at points which don't
+    // replay (see WasmEngine::TriggerGC). A thread blocked with events
+    // disallowed, as in Atomics.wait, reports here rather than stall the GC
+    // until it wakes.
+    if (CheckInterrupt(WASM_CODE_GC)) {
+      ClearInterrupt(WASM_CODE_GC);
+      wasm::GetWasmEngine()->ReportLiveCodeFromStackForGC(isolate_);
+    }
+#endif  // V8_ENABLE_WEBASSEMBLY
     return ReadOnlyRoots(isolate_).undefined_value();
+  }
 
   if (v8_flags.verify_predictable) {
     // Advance synthetic time by making a time request.
