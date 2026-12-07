@@ -2222,8 +2222,13 @@ void WasmCodeManager::Commit(base::AddressRegion region) {
   // {total_committed_code_space_}.
   size_t old_value = total_committed_code_space_.load();
   while (true) {
-    DCHECK_GE(max_committed_code_space_, old_value);
-    if (region.size() > max_committed_code_space_ - old_value) {
+    // A replay can't always free code as early as the recording did. The code
+    // GC waits for every isolate to report its live code, and one idle in its
+    // event loop wakes only where it did when recording. The recording kept to
+    // the limit, so the replay doesn't enforce it.
+    bool replaying = recordreplay::IsReplaying();
+    DCHECK(replaying || max_committed_code_space_ >= old_value);
+    if (!replaying && region.size() > max_committed_code_space_ - old_value) {
       auto oom_detail = base::FormattedString{}
                         << "trying to commit " << region.size()
                         << ", already committed " << old_value;
@@ -2554,9 +2559,9 @@ std::shared_ptr<NativeModule> WasmCodeManager::NewNativeModule(
           MemoryPressureLevel::kCritical, true);
     }
     size_t committed = total_committed_code_space_.load();
-    DCHECK_GE(max_committed_code_space_, committed);
-    critical_committed_code_space_.store(
-        committed + (max_committed_code_space_ - committed) / 2);
+    // A replay can be past the limit (see Commit).
+    size_t limit = std::max(max_committed_code_space_, committed);
+    critical_committed_code_space_.store(committed + (limit - committed) / 2);
   }
 
   // On 32-bit platforms where no far jumps are needed between code spaces, use
