@@ -821,7 +821,17 @@ class NodeInspectorClient : public V8InspectorClient {
   }
 
   bool IsActive() {
-    return !channels_.empty();
+    // Replay's own session only connects to handle the replay's commands, and
+    // must not make the program act as if a debugger were attached, e.g. run
+    // V8's console methods from consoleCall.
+    for (const auto& id_channel : channels_) {
+      if (id_channel.first != record_replay_session_id_) return true;
+    }
+    return false;
+  }
+
+  void RecordReplaySetSessionId(int session_id) {
+    record_replay_session_id_ = session_id;
   }
 
  private:
@@ -896,6 +906,8 @@ class NodeInspectorClient : public V8InspectorClient {
   std::unordered_map<void*, TimerWrapHandle> timers_;
   std::unordered_map<int, std::unique_ptr<ChannelImpl>> channels_;
   int next_session_id_ = 1;
+  // Replay's own session (Agent::RecordReplayConnect), 0 when not connected.
+  int record_replay_session_id_ = 0;
   bool waiting_for_resume_ = false;
   bool waiting_for_frontend_ = false;
   bool waiting_for_sessions_disconnect_ = false;
@@ -1023,8 +1035,7 @@ std::unique_ptr<InspectorSession> Agent::Connect(
       new SameThreadInspectorSession(session_id, client_));
 }
 
-std::unique_ptr<InspectorSession> Agent::RecordReplayConnect(
-    std::unique_ptr<InspectorSessionDelegate> delegate) {
+void Agent::RecordReplayCreateClient() {
   CHECK(v8::recordreplay::IsRecordingOrReplaying());
   CHECK(parent_env_->is_main_thread());
   // Created with events allowed, like Start() does: the client's thread handle
@@ -1038,11 +1049,17 @@ std::unique_ptr<InspectorSession> Agent::RecordReplayConnect(
                                                     /* is_main */ true);
     record_replay_owns_client_ = true;
   }
+}
 
+std::unique_ptr<InspectorSession> Agent::RecordReplayConnect(
+    std::unique_ptr<InspectorSessionDelegate> delegate) {
+  CHECK(v8::recordreplay::IsRecordingOrReplaying());
+  CHECK_NOT_NULL(client_);
   v8::replayio::AutoMarkReplayCode mark;
   v8::replayio::AutoDisallowEvents disallow("Agent::RecordReplayConnect");
   int session_id = client_->connectFrontend(std::move(delegate),
                                             /* prevent_shutdown */ false);
+  client_->RecordReplaySetSessionId(session_id);
   return std::unique_ptr<InspectorSession>(
       new SameThreadInspectorSession(session_id, client_));
 }

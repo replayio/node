@@ -401,15 +401,33 @@ static void RecordReplayAreEventsUnavailable(
 // Function to invoke on CDP responses and events.
 static v8::Eternal<v8::Function>* gCDPMessageCallback;
 
+static std::unique_ptr<inspector::InspectorSession> gRecordReplayInspectorSession;
+
 static void RecordReplaySetCDPMessageCallback(const FunctionCallbackInfo<Value>& args) {
   CHECK(!gCDPMessageCallback);
   Isolate* isolate = args.GetIsolate();
   CHECK(args[0]->IsFunction());
   Local<v8::Function> callback = args[0].As<v8::Function>();
   gCDPMessageCallback = new v8::Eternal<v8::Function>(isolate, callback);
-}
 
-static std::unique_ptr<inspector::InspectorSession> gRecordReplayInspectorSession;
+  // Replay's session connects only when a command needs it (see
+  // RecordReplaySendCDPMessage), which normally happens only when replaying,
+  // as in Chromium.
+  // What has to happen at the same point on both sides happens here.
+  Environment* env = Environment::GetCurrent(args);
+  env->inspector_agent()->RecordReplayCreateClient();
+  // process.exit() skips Environment destruction, so the process-owned Replay
+  // session would otherwise survive until static destruction, after V8's
+  // platform has been disposed. Reset it from AtExit, where Node normally
+  // waits for external debugger frontends to disconnect.
+  AtExit(env, [](void*) {
+    if (gRecordReplayInspectorSession) {
+      v8::replayio::AutoMarkReplayCode mark;
+      v8::replayio::AutoDisallowEvents disallow("RecordReplaySessionAtExit");
+      gRecordReplayInspectorSession.reset();
+    }
+  }, nullptr);
+}
 
 class RecordReplaySessionDelegate : public inspector::InspectorSessionDelegate {
  public:
@@ -446,18 +464,8 @@ static void RecordReplaySendCDPMessage(const FunctionCallbackInfo<Value>& args) 
 
   if (!gRecordReplayInspectorSession) {
     Environment* env = Environment::GetCurrent(args);
-    inspector::Agent* agent = env->inspector_agent();
-
-    gRecordReplayInspectorSession = agent->RecordReplayConnect(
+    gRecordReplayInspectorSession = env->inspector_agent()->RecordReplayConnect(
         std::make_unique<RecordReplaySessionDelegate>());
-    // process.exit() skips Environment destruction, so the process-owned Replay
-    // session would otherwise survive until static destruction, after V8's platform
-    // has been disposed. Reset it from AtExit, where Node normally waits for external
-    // debugger frontends to disconnect. This safely disables the debugger, which
-    // leaves WebAssembly modules tiered down (see V8Debugger::disable).
-    AtExit(env, [](void*) {
-      gRecordReplayInspectorSession.reset();
-    }, nullptr);
   }
 
   std::string nmessage(message.ToString());

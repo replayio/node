@@ -104,10 +104,15 @@ class Agent {
       std::unique_ptr<InspectorSessionDelegate> delegate,
       bool prevent_shutdown);
 
-  // Connects Replay's own session (see RecordReplaySendCDPMessage). It belongs
-  // to the recorder rather than to a debugger the user attached, so it doesn't
-  // go through Connect(): the permission model denies the inspector, and
-  // neither it nor --test or --watch create client_ for the main thread.
+  // Creates client_ for Replay's own session (see RecordReplaySendCDPMessage)
+  // where the environment didn't, at the same point when recording and
+  // replaying. The session belongs to the recorder rather than to a debugger
+  // the user attached, so it doesn't go through Connect(): the permission
+  // model denies the inspector, and neither it nor --test or --watch create
+  // client_ for the main thread.
+  void RecordReplayCreateClient();
+  // Connects Replay's own session, once it handles a command. The program
+  // can't observe it: it isn't counted by IsActive().
   std::unique_ptr<InspectorSession> RecordReplayConnect(
       std::unique_ptr<InspectorSessionDelegate> delegate);
 
