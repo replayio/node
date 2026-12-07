@@ -824,10 +824,10 @@ class NodeInspectorClient : public V8InspectorClient {
     // Replay's own session only connects to handle the replay's commands, and
     // must not make the program act as if a debugger were attached, e.g. run
     // V8's console methods from consoleCall.
-    for (const auto& id_channel : channels_) {
-      if (id_channel.first != record_replay_session_id_) return true;
+    if (record_replay_session_id_) {
+      return channels_.size() > 1;
     }
-    return false;
+    return !channels_.empty();
   }
 
   void RecordReplaySetSessionId(int session_id) {

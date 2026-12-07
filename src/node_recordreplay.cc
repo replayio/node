@@ -418,14 +418,12 @@ static void RecordReplaySetCDPMessageCallback(const FunctionCallbackInfo<Value>&
   env->inspector_agent()->RecordReplayCreateClient();
   // process.exit() skips Environment destruction, so the process-owned Replay
   // session would otherwise survive until static destruction, after V8's
-  // platform has been disposed. Reset it from AtExit, where Node normally
-  // waits for external debugger frontends to disconnect.
+  // platform has been disposed. Let go of it at exit without destroying it:
+  // disconnecting a session runs node's own inspector teardown (e.g. turning
+  // network tracking off), which the recording, where the session normally
+  // never connects, doesn't do.
   AtExit(env, [](void*) {
-    if (gRecordReplayInspectorSession) {
-      v8::replayio::AutoMarkReplayCode mark;
-      v8::replayio::AutoDisallowEvents disallow("RecordReplaySessionAtExit");
-      gRecordReplayInspectorSession.reset();
-    }
+    USE(gRecordReplayInspectorSession.release());
   }, nullptr);
 }
 
