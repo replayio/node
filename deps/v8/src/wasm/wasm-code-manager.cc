@@ -2570,8 +2570,10 @@ std::shared_ptr<NativeModule> WasmCodeManager::NewNativeModule(
     size_t committed = total_committed_code_space_.load();
     // Past the configured limit, which only a replay can be (see
     // CommitLimit), the next flush is halfway to the ceiling, so that the
-    // replay doesn't flush for every module. Until then it flushes as the
-    // recording did.
+    // replay doesn't flush for every module. Until then it flushes by the same
+    // rule as the recording. The threshold stays that high once the code GC
+    // catches up, so after one excursion past the limit the replay flushes far
+    // less often than the recording, which costs only memory.
     size_t limit = committed < max_committed_code_space_
                        ? max_committed_code_space_
                        : CommitLimit();
