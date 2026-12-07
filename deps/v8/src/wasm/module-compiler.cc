@@ -1227,6 +1227,9 @@ bool CompileLazy(Isolate* isolate, NativeModule* native_module,
   DCHECK_EQ(func_index, code->index());
 
   if (V8_UNLIKELY(native_module->log_code())) {
+    // When recording, this logs at points which don't replay, so loggers
+    // which write to a file (--log-code, --prof, --perf-basic-prof) don't
+    // work with wasm.
     GetWasmEngine()->LogCode(base::VectorOf(&code, 1));
     // Log the code immediately in the current isolate.
     GetWasmEngine()->LogOutstandingCodesForIsolate(isolate);
