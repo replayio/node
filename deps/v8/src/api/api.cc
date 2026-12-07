@@ -12060,10 +12060,10 @@ void RecordReplayApplyWasmFlagOverrides() {
     v8_flags.wasm_lazy_validation = false;
   }
 
-  // Without compilation tasks, nothing compiles top tier code: the jobs'
-  // workers aren't told of work (RecordReplayNotifyConcurrencyIncrease in
-  // wasm/module-compiler.cc). Wasm then stays in Liftoff, so don't count calls
-  // towards a tier-up that never comes.
+  // Which tier runs a function is observable (NaN bits differ between Liftoff
+  // and TurboFan code), and when a function tiers up depends on how its budget
+  // was spent by whichever isolates share its module, and on when the top tier
+  // compile finishes. Keep wasm in Liftoff.
   v8_flags.wasm_tier_up = false;
   v8_flags.wasm_dynamic_tiering = false;
 }
