@@ -66,9 +66,14 @@ namespace {
 // joining thread does all of a job's work instead. That takes more than
 // --wasm-num-compilation-tasks=0 alone: the compile jobs always allow one
 // worker (BackgroundCompileJob::GetMaxConcurrency).
+//
+// Tier-up's work is queued with events disallowed (TriggerTierUp), and nobody
+// joins it: its workers record nothing (see InitCompileJob), and the
+// tiered-up code is used whenever it is published, as in upstream.
 void RecordReplayNotifyConcurrencyIncrease(JobHandle* job) {
   if (recordreplay::IsRecordingOrReplaying() &&
-      v8_flags.wasm_num_compilation_tasks == 0) {
+      v8_flags.wasm_num_compilation_tasks == 0 &&
+      !recordreplay::AreEventsDisallowed()) {
     return;
   }
   job->NotifyConcurrencyIncrease();
@@ -3466,6 +3471,14 @@ void CompilationStateImpl::InitCompileJob() {
       TaskPriority::kUserVisible,
       std::make_unique<BackgroundCompileJob>(native_module_weak_,
                                              CompilationTier::kBaseline));
+  // Replay: tier-up queues its work with events disallowed (TriggerTierUp),
+  // at points that differ between recording and replaying, so the job's
+  // workers have to be ones that record nothing. A job created with events
+  // disallowed gets those.
+  std::optional<replayio::AutoDisallowEvents> disallow;
+  if (recordreplay::IsRecordingOrReplaying()) {
+    disallow.emplace("wasm::CompilationStateImpl::InitCompileJob");
+  }
   top_tier_compile_job_ = V8::GetCurrentPlatform()->CreateJob(
       TaskPriority::kUserVisible,
       std::make_unique<BackgroundCompileJob>(native_module_weak_,
@@ -4220,8 +4233,11 @@ void CompilationStateImpl::SchedulePublishCompilationResults(
 size_t CompilationStateImpl::NumOutstandingCompilations(
     CompilationTier tier) const {
   size_t outstanding = compilation_unit_queues_.GetSizeForTier(tier);
-  recordreplay::Assert("CompilationStateImpl::NumOutstandingCompilations %d %lu",
-                       static_cast<int>(tier), outstanding);
+  // Top tier work is queued and compiled by threads that record nothing.
+  if (tier == CompilationTier::kBaseline) {
+    recordreplay::Assert("CompilationStateImpl::NumOutstandingCompilations %lu",
+                         outstanding);
+  }
   return outstanding;
 }
 

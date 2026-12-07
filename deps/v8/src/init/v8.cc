@@ -186,8 +186,7 @@ void V8::Initialize() {
   FlagList::EnforceFlagImplications();
 
 #if V8_ENABLE_WEBASSEMBLY
-  // This has to follow EnforceFlagImplications: other flags imply
-  // --wasm-lazy-compilation, and this assignment doesn't count as setting it.
+  // Node applies its command line after the driver's flag overrides.
   RecordReplayApplyWasmFlagOverrides();
 #endif  // V8_ENABLE_WEBASSEMBLY
 

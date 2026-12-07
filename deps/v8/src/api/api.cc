@@ -12047,25 +12047,6 @@ void RecordReplayApplyWasmFlagOverrides() {
   // the presence of multiple threads isn't worth the hassle.
   v8_flags.wasm_num_compilation_tasks = 0;
   v8_flags.wasm_async_compilation = false;
-
-  // A lazily compiled wasm function is compiled by whichever thread calls it
-  // first, and other threads sharing its native module then call the published
-  // code directly, so which thread compiles it depends on timing between them.
-  // asm.js is never compiled as wasm while recording or replaying (see
-  // UseAsmWasm), so this only concerns wasm modules. Lazy validation relies on
-  // lazy compilation.
-  if (recordreplay::IsRecordingOrReplaying(
-          "disable-v8-flags-wasm-lazy-compilation")) {
-    v8_flags.wasm_lazy_compilation = false;
-    v8_flags.wasm_lazy_validation = false;
-  }
-
-  // Which tier runs a function is observable (NaN bits differ between Liftoff
-  // and TurboFan code), and when a function tiers up depends on how its budget
-  // was spent by whichever isolates share its module, and on when the top tier
-  // compile finishes. Keep wasm in Liftoff.
-  v8_flags.wasm_tier_up = false;
-  v8_flags.wasm_dynamic_tiering = false;
 }
 #endif  // V8_ENABLE_WEBASSEMBLY
 }  // namespace internal
