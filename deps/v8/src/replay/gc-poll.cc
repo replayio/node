@@ -41,6 +41,10 @@ void RunGCReleases(i::Isolate* isolate, const std::vector<int>& ids) {
   i::HandleScope scope(isolate);
   for (int id : ids) {
     auto it = data->gc_releases().find(id);
+    if (it != data->gc_releases().end() && it->second) it->second->Unlink();
+  }
+  for (int id : ids) {
+    auto it = data->gc_releases().find(id);
     if (it == data->gc_releases().end()) continue;
     std::unique_ptr<ReplayGCRelease> release = std::move(it->second);
     data->gc_releases().erase(it);

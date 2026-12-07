@@ -551,6 +551,11 @@ int TrackGCRelease(v8::Isolate* isolate, const char* label, F run) {
                                                 label)) {
     return 0;
   }
+  // There is no Unlink() step (see ReplayGCRelease). When recording, a weak
+  // callback leaves nothing behind but the collected object's own reset handle
+  // and the noted id, and no cleanup reads another object's handle. The JS and
+  // module code a cleanup leads to runs from immediates it schedules, after
+  // the poll has run every release.
   class Release final : public v8::replayio::ReplayGCRelease {
    public:
     explicit Release(F run) : run_(std::move(run)) {}
