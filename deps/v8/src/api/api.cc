@@ -12035,20 +12035,6 @@ bool gRecordReplayIsRecordingOrReplaying;
 // This is on by default and controlled by the v8-flags-gc feature.
 bool gRecordReplayEnableGCFeatures;
 
-#if V8_ENABLE_WEBASSEMBLY
-// Applied with the other flag overrides, and again in V8::Initialize, after
-// node has applied its command line and V8 its flag implications, so that
-// neither turns these back on.
-void RecordReplayApplyWasmFlagOverrides() {
-  if (!recordreplay::IsRecordingOrReplaying()) return;
-
-  // Disable wasm background compilation. The wasm module compiler is extremely
-  // complicated and getting this it to behave consistently when replaying in
-  // the presence of multiple threads isn't worth the hassle.
-  v8_flags.wasm_num_compilation_tasks = 0;
-  v8_flags.wasm_async_compilation = false;
-}
-#endif  // V8_ENABLE_WEBASSEMBLY
 }  // namespace internal
 static bool gHasDisabledFeatures;
 static bool gAssertsDisabled;
@@ -13018,10 +13004,6 @@ static void RecordReplayApplyFlagOverrides() {
   // RecordedCallStackMismatch for OrderedLock UVMutex.
   internal::v8_flags.concurrent_sparkplug = false;
 
-#if V8_ENABLE_WEBASSEMBLY
-  internal::RecordReplayApplyWasmFlagOverrides();
-#endif  // V8_ENABLE_WEBASSEMBLY
-
   // Don't reuse scope infos from previous compiles while replaying. A replay
   // forces every variable to be context-allocated so that a debugger can read
   // it (RUN-2604), but only on the paths a full parse takes:
@@ -13217,8 +13199,6 @@ void recordreplay::SetRecordingOrReplaying(void* handle) {
   RecordReplayApplyFlagOverrides();
 
 #if V8_ENABLE_WEBASSEMBLY
-  // After the flag overrides: the cache's mode depends on
-  // wasm_async_compilation, which they are what turns off.
   internal::wasm::NativeModuleCache::RecordReplayInitialize();
 #endif  // V8_ENABLE_WEBASSEMBLY
 }

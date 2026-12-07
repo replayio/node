@@ -313,12 +313,11 @@ int NativeModuleCache::record_replay_ordered_lock_ = 0;
 void NativeModuleCache::RecordReplayInitialize() {
   // Called from the driver attach, with the flag overrides already applied and
   // before any isolate exists, so the ordered lock is created at the same point
-  // when recording and when replaying. The mode relies on wasm compiling
-  // synchronously, so that no compile job holds a module the cache doesn't know
-  // about and the streaming entry points are never used, and on {Managed}
-  // destructors only running with events allowed, so that nothing frees a
-  // cached module at a GC's point.
-  if (v8_flags.wasm_async_compilation) return;
+  // when recording and when replaying. The mode relies on the cache only being
+  // used on isolates' threads with events allowed (async compile jobs look
+  // modules up and update the cache in their foreground steps), and on
+  // {Managed} destructors only running with events allowed, so that nothing
+  // frees a cached module at a GC's point.
   if (!recordreplay::IsRecordingOrReplaying("wasm-native-module-sharing",
                                             "NativeModuleCache")) {
     return;
@@ -411,6 +410,9 @@ std::shared_ptr<NativeModule> NativeModuleCache::MaybeGetNativeModule(
 bool NativeModuleCache::GetStreamingCompilationOwnership(
     size_t prefix_hash, const CompileTimeImports& compile_imports) {
   if (!v8_flags.wasm_native_module_cache) return true;
+  // Streaming compiles don't wait for each other in this mode: each compiles
+  // its own module, and {Update} keeps whichever comes first.
+  if (record_replay_mode()) return true;
   base::MutexGuard lock(&mutex_);
   auto it = map_.lower_bound(Key{prefix_hash, compile_imports, {}});
   if (it != map_.end() && it->first.prefix_hash == prefix_hash) {
@@ -427,6 +429,7 @@ bool NativeModuleCache::GetStreamingCompilationOwnership(
 void NativeModuleCache::StreamingCompilationFailed(
     size_t prefix_hash, const CompileTimeImports& compile_imports) {
   if (!v8_flags.wasm_native_module_cache) return;
+  if (record_replay_mode()) return;
   base::MutexGuard lock(&mutex_);
   Key key{prefix_hash, compile_imports, {}};
   map_.erase(key);
@@ -581,6 +584,9 @@ struct WasmEngine::IsolateInfo {
       script_handle.Clear();
     }
   }
+
+  // The last id given out by {NextRecordReplayOrderedTaskId}.
+  uint64_t last_record_replay_ordered_task_id = 0;
 
   // All native modules that are being used by this Isolate.
   std::unordered_set<NativeModule*> native_modules;
@@ -1253,6 +1259,11 @@ AsyncCompileJob* WasmEngine::CreateAsyncCompileJob(
   base::MutexGuard guard(&mutex_);
   async_compile_jobs_[job] = std::unique_ptr<AsyncCompileJob>(job);
   return job;
+}
+
+uint64_t WasmEngine::NextRecordReplayOrderedTaskId(Isolate* isolate) {
+  base::MutexGuard guard(&mutex_);
+  return ++isolates_[isolate]->last_record_replay_ordered_task_id;
 }
 
 std::unique_ptr<AsyncCompileJob> WasmEngine::RemoveCompileJob(
@@ -2241,6 +2252,26 @@ void WasmEngine::GlobalTearDown() {
   global_wasm_state = nullptr;
 
   GetProcessWideWasmCodePointerTable()->TearDown();
+}
+
+std::unique_ptr<JobHandle> CreateWasmJob(TaskPriority priority,
+                                         std::unique_ptr<JobTask> job_task) {
+  // A job created with events disallowed keeps its workers on the threads
+  // which record nothing (see DefaultJobState).
+  std::optional<replayio::AutoDisallowEvents> disallow;
+  if (recordreplay::IsRecordingOrReplaying()) {
+    disallow.emplace("CreateWasmJob");
+  }
+  return V8::GetCurrentPlatform()->CreateJob(priority, std::move(job_task));
+}
+
+void PostWasmTaskOnWorkerThread(std::unique_ptr<Task> task) {
+  std::optional<replayio::AutoDisallowEvents> disallow;
+  if (recordreplay::IsRecordingOrReplaying()) {
+    disallow.emplace("PostWasmTaskOnWorkerThread");
+  }
+  V8::GetCurrentPlatform()->PostTaskOnWorkerThread(TaskPriority::kUserBlocking,
+                                                   std::move(task));
 }
 
 WasmEngine* GetWasmEngine() {

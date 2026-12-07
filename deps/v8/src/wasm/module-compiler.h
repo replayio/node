@@ -222,6 +222,19 @@ class AsyncCompileJob {
   template <typename Step, typename... Args>
   void NextStep(Args&&... args);
 
+  // Switches to the {PrepareNativeModule} step, starting compilation.
+  void DoPrepareNativeModule(std::shared_ptr<const WasmModule> module,
+                             bool lazy_functions_are_validated,
+                             size_t code_size_estimate);
+
+  // Whether a step still has to update the native module cache with the
+  // job's module, which the compile callback leaves to the isolate's thread
+  // when recording/replaying.
+  enum UpdateNativeModuleCache : bool {
+    kUpdateNativeModuleCache = true,
+    kNativeModuleCacheUpdated = false
+  };
+
   // Some information is only provided late (after assigning an isolate). Store
   // that in a separate late-initialized field to avoid accidentally using a
   // field too early.
@@ -287,6 +300,11 @@ class AsyncCompileJob {
 
   // The compilation id to identify trace events linked to this compilation.
   const int compilation_id_;
+
+  // When recording/replaying, the {Task::RecordReplayOrderedId} of this job's
+  // foreground tasks. It is shared by all of them, since the job has at most
+  // one pending at a time.
+  uint64_t record_replay_ordered_id_ = 0;
 };
 
 // The main purpose of this class is to copy the feedback vectors that live in
