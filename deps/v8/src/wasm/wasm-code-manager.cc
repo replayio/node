@@ -2568,7 +2568,13 @@ std::shared_ptr<NativeModule> WasmCodeManager::NewNativeModule(
           MemoryPressureLevel::kCritical, true);
     }
     size_t committed = total_committed_code_space_.load();
-    size_t limit = CommitLimit();
+    // Past the configured limit, which only a replay can be (see
+    // CommitLimit), the next flush is halfway to the ceiling, so that the
+    // replay doesn't flush for every module. Until then it flushes as the
+    // recording did.
+    size_t limit = committed < max_committed_code_space_
+                       ? max_committed_code_space_
+                       : CommitLimit();
     DCHECK_GE(limit, committed);
     critical_committed_code_space_.store(committed + (limit - committed) / 2);
   }
