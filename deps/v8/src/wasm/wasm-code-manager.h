@@ -1254,6 +1254,7 @@ class V8_EXPORT_PRIVATE WasmCodeManager final {
       std::shared_ptr<const WasmModule> module);
 
   V8_WARN_UNUSED_RESULT VirtualMemory TryAllocate(size_t size);
+  size_t CommitLimit() const;
   void Commit(base::AddressRegion);
   void Decommit(base::AddressRegion);
 

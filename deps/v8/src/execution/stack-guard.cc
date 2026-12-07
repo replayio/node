@@ -322,7 +322,8 @@ Tagged<Object> StackGuard::HandleInterrupts(InterruptLevel level) {
     // replay (see WasmEngine::TriggerGC). A thread blocked with events
     // disallowed, as in Atomics.wait, reports here rather than stall the GC
     // until it wakes.
-    if (CheckInterrupt(WASM_CODE_GC)) {
+    if ((InterruptLevelMask(level) & WASM_CODE_GC) &&
+        CheckInterrupt(WASM_CODE_GC)) {
       ClearInterrupt(WASM_CODE_GC);
       wasm::GetWasmEngine()->ReportLiveCodeFromStackForGC(isolate_);
     }

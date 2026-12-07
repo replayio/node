@@ -159,7 +159,8 @@ class PerIsolatePlatformData
 
   static void FlushTasks(uv_async_t* handle);
   static void RunRecordReplayUnorderedTasks(uv_check_t* handle);
-  void PostRecordReplayUnorderedTask(std::unique_ptr<v8::Task> task);
+  void PostRecordReplayUnorderedTask(std::unique_ptr<v8::Task> task,
+                                     bool wake);
   void RunForegroundTask(std::unique_ptr<v8::Task> task);
   static void RunForegroundTask(uv_timer_t* timer);
 

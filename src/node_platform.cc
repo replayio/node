@@ -348,8 +348,9 @@ PerIsolatePlatformData::PerIsolatePlatformData(
     uv_handle_count_++;
     // An idle loop only runs the check handle once something wakes it, which
     // can be never: V8's wasm code GC waits for every isolate to run its task.
-    // The wake is posted from points which don't replay, so its sends aren't
-    // recorded, and the loop records whether it found one instead (see
+    // Tasks posted without a delay wake the loop, as they do when not
+    // recording. They are posted at points which don't replay, so the sends
+    // aren't recorded, and the loop records whether it found one instead (see
     // uv_async_set_record_pending).
     record_replay_wake_ = new uv_async_t();
     CHECK_EQ(0, uv_async_init(loop, record_replay_wake_, nullptr));
@@ -387,11 +388,11 @@ void PerIsolatePlatformData::RunRecordReplayUnorderedTasks(
 }
 
 void PerIsolatePlatformData::PostRecordReplayUnorderedTask(
-    std::unique_ptr<Task> task) {
+    std::unique_ptr<Task> task, bool wake) {
   auto locked = record_replay_unordered_tasks_.Lock();
   if (record_replay_wake_ == nullptr) return;
   locked.Push(std::move(task));
-  uv_async_send(record_replay_wake_);
+  if (wake) uv_async_send(record_replay_wake_);
 }
 
 void PerIsolatePlatformData::PostTaskImpl(std::unique_ptr<Task> task,
@@ -411,7 +412,7 @@ void PerIsolatePlatformData::PostTaskImpl(std::unique_ptr<Task> task,
 
   if (task->IsRecordReplayNonDeterministic() &&
       v8::recordreplay::IsRecordingOrReplaying()) {
-    PostRecordReplayUnorderedTask(std::move(task));
+    PostRecordReplayUnorderedTask(std::move(task), /* wake */ true);
     return;
   }
   v8::recordreplay::Assert("PerIsolatePlatformData::PostTask");
@@ -444,7 +445,7 @@ void PerIsolatePlatformData::PostDelayedTaskImpl(
   // keeps V8's tasks from running too often.
   if (task->IsRecordReplayNonDeterministic() &&
       v8::recordreplay::IsRecordingOrReplaying()) {
-    PostRecordReplayUnorderedTask(std::move(task));
+    PostRecordReplayUnorderedTask(std::move(task), /* wake */ false);
     return;
   }
   v8::recordreplay::Assert("PerIsolatePlatformData::PostDelayedTask");
