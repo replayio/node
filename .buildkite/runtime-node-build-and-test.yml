@@ -99,6 +99,15 @@ steps:
       BUILDKITE_AGENT_BIN="$$(command -v buildkite-agent)"
       REPLAYIO_NODE_REF="$$BUILDKITE_COMMIT" ./scripts/docker/build_node_builder
       mkdir -p "$$NODE_REPO"
+      # Build containers carry the checkout they build in, so a job can stop
+      # any that still use it. One left behind by a job the agent killed (a
+      # cancel past its grace period, a lost agent) keeps building into the
+      # same out/Release, and two ninjas there corrupt its state.
+      BUILD_LABEL="replay.node-repo=$$NODE_REPO"
+      stop_node_builds() {
+        docker ps -q --filter "label=$$BUILD_LABEL" | xargs -r docker rm -f
+      }
+      stop_node_builds
       reclaim_node_repo() {
         docker run --rm \
           -v "$$NODE_REPO:/repo" \
@@ -112,7 +121,7 @@ steps:
         cp -r "$$NODE_REPO/out/Release/.reproxy_tmp/logs" "$$ENGFLOW/rbe-logs/" 2>/dev/null || true
         cp "$$NODE_REPO/out/Release/.ninja_log" "$$ENGFLOW/rbe-logs/" 2>/dev/null || true
       }
-      trap 'rm -f "$$ENGFLOW/engflow.crt" "$$ENGFLOW/engflow.key"; reclaim_node_repo; collect_logs; rm -rf "$$WORKDIR"' EXIT
+      trap 'rm -f "$$ENGFLOW/engflow.crt" "$$ENGFLOW/engflow.key"; stop_node_builds; reclaim_node_repo; collect_logs; rm -rf "$$WORKDIR"' EXIT
       if [ ! -d "$$NODE_REPO/.git" ]; then
         git clone git@github.com:replayio/node.git "$$NODE_REPO"
       elif [ -f "$$NODE_REPO/.git/shallow" ]; then
@@ -139,7 +148,11 @@ steps:
       rm -rf "$$NODE_REPO/out/Release/.reproxy_tmp/logs"
       # REPLAY_RBE_REQUIRE_REMOTE: fail instead of silently compiling locally when
       # remote execution doesn't work (e.g. EngFlow can't pull the worker image).
-      docker run --rm \
+      # --init: the image's command would otherwise be the container's PID 1,
+      # which ignores the SIGTERM docker forwards when the job is cancelled, so
+      # the build would run on after the job.
+      docker run --rm --init \
+        --label "$$BUILD_LABEL" \
         $$BUILDKITE_DOCKER_ENVS \
         -v "$$BUILDKITE_AGENT_BIN:/usr/local/bin/buildkite-agent:ro" \
         -e RBE_service=simpsonite.cluster.engflow.com:443 \
