@@ -125,7 +125,9 @@ void WasmWrapperCache<CacheKey>::LogForIsolate(Isolate* isolate) {
 
 template <typename CacheKey>
 void WasmWrapperCache<CacheKey>::Free(std::vector<WasmCode*>& wrappers) {
-  WasmWrapperCacheOrderedScope ordered(record_replay_ordered_lock_);
+  // Not ordered: the code GC frees at points that don't replay (see
+  // WasmEngine::TriggerGC). It only drops entries whose handles have died, and
+  // the ordered lookups compile a wrapper for a dead entry as for a missing one.
   base::MutexGuard lock(&mutex_);
   if (codes_.empty() || wrappers.empty()) return;
   // {WasmCodeAllocator::FreeCode()} wants code objects to be sorted.

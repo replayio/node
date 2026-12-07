@@ -453,13 +453,6 @@ class V8_EXPORT_PRIVATE WasmCode final {
     DCHECK_LE(code_comments_offset, unpadded_binary_size);
     DCHECK_LE(constant_pool_offset, unpadded_binary_size);
     DCHECK_LE(jump_table_info_offset, unpadded_binary_size);
-    // Keep wrappers around forever: freeing one takes its cache's ordered
-    // lock, at a point the code GC picks. A module's own code is freed by the
-    // code GC with events disallowed (see WasmEngine::TriggerGC).
-    if (!native_module &&
-        recordreplay::IsRecordingOrReplaying("leak-references", "WasmCode")) {
-      IncRef();
-    }
   }
 
   std::unique_ptr<const uint8_t[]> ConcatenateBytes(
