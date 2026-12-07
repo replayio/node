@@ -68,9 +68,7 @@ static void WriteNodeReport(Isolate* isolate,
                             Local<Value> error,
                             bool compact,
                             bool exclude_network = false,
-                            bool exclude_env = false,
-                            const std::vector<std::string>* worker_reports =
-                                nullptr);
+                            bool exclude_env = false);
 static std::vector<std::string> CollectWorkerReports(
     Environment* env, std::string_view trigger);
 static std::string RecordedNodeReport(Isolate* isolate,
@@ -131,14 +129,15 @@ static void PrintNetworkInterfaceInfo(JSONWriter* writer);
 // recorded and runs the same way when replaying. When replaying, only the
 // error is read, and the recorded text is used instead of a report.
 //
-// The worker threads' subreports are the exception: each worker makes its
-// subreport on its own thread, as a recorded report of its own, so the
-// workers are asked for them with events recorded, when recording and when
-// replaying, for their threads to run the same way (see CollectWorkerReports).
+// The worker threads' subreports are the other exception: each worker makes
+// its subreport on its own thread, as a recorded report of its own, so the
+// workers are asked for them in a recorded section too. When replaying, they
+// are asked after the error is read, where the recording's report asked them,
+// for their threads to run the same way.
 static thread_local bool generating_unrecorded_report = false;
 
-// Records the program's code that reading the error runs within a report
-// generated outside the recording.
+// Records what runs within it in a report generated outside the recording:
+// the program's code that reading the error runs, and the workers' subreports.
 class RecordReplayRecordedSection {
  public:
   RecordReplayRecordedSection()
@@ -168,14 +167,6 @@ static std::string RecordedNodeReport(Isolate* isolate,
                                       bool compact,
                                       bool exclude_network,
                                       bool exclude_env) {
-  // Asked for before the report is generated, so that the replay asks the
-  // workers at the same point as the recording; the recording's report stands
-  // in for them when replaying.
-  std::vector<std::string> worker_reports;
-  if (env != nullptr) {
-    worker_reports = CollectWorkerReports(env, trigger);
-  }
-
   std::string text;
   if (v8::recordreplay::IsRecording()) {
     std::ostringstream report;
@@ -184,16 +175,20 @@ static std::string RecordedNodeReport(Isolate* isolate,
     {
       v8::replayio::AutoPassThroughEvents pass_through;
       WriteNodeReport(isolate, env, message, trigger, filename, report, error,
-                      compact, exclude_network, exclude_env,
-                      &worker_reports);
+                      compact, exclude_network, exclude_env);
     }
     generating_unrecorded_report = was_generating;
     text = report.str();
-  } else if (isolate != nullptr) {
-    // Run the program's code as the recording's report did.
-    std::ostringstream unused;
-    JSONWriter writer(unused, compact);
-    PrintJavaScriptErrorStack(&writer, isolate, error, trigger);
+  } else {
+    // Make the recorded calls the recording's report made, in its order.
+    if (isolate != nullptr) {
+      std::ostringstream unused;
+      JSONWriter writer(unused, compact);
+      PrintJavaScriptErrorStack(&writer, isolate, error, trigger);
+    }
+    if (env != nullptr) {
+      CollectWorkerReports(env, trigger);
+    }
   }
   size_t length =
       v8::recordreplay::RecordReplayValue("NodeReport length", text.length());
@@ -293,8 +288,8 @@ static constexpr uint64_t kWorkerReportTimeoutMs = 5000;
 
 // Asks each of env's worker threads for a report of its own, through an
 // interrupt on the worker thread, and waits for them. This is upstream's code
-// from WriteNodeReport(), which a recorded report runs with events passed
-// through, so it runs on its own before such a report is generated.
+// from WriteNodeReport(), in a function of its own because a replaying report
+// asks the workers without generating a report.
 static std::vector<std::string> CollectWorkerReports(
     Environment* env, std::string_view trigger) {
   // Shared with the callbacks, which can outlive this function if a Worker
@@ -326,38 +321,37 @@ static std::vector<std::string> CollectWorkerReports(
   // --process-timeout forces the process to exit shortly after it triggers
   // the report, so do not wait for Worker threads that are blocked, e.g. in
   // a synchronous native call. They are left out of the report.
-  //
-  // The replay leaves out the same Worker threads: uv_hrtime() returns the
-  // recorded times, and each wait ends where the recording's did.
-  const bool wait_forever = trigger != kProcessTimeoutReportTrigger;
-  const uint64_t deadline =
-      uv_hrtime() + kProcessTimeoutResponseGraceMs * 1000 * 1000;
+  bool wait_forever = trigger != kProcessTimeoutReportTrigger;
+  uint64_t grace_ms = kProcessTimeoutResponseGraceMs;
+  // When recording, a worker only answers from its event loop
+  // (Environment::RequestInterruptFromV8), which one blocked in Atomics.wait()
+  // or in a loop that never yields never gets to, so waiting forever could
+  // hang. The replay stops waiting where the recording did, as uv_hrtime()
+  // returns the recorded times.
+  const bool capped =
+      wait_forever && v8::recordreplay::IsRecordingOrReplaying();
+  if (capped) {
+    wait_forever = false;
+    grace_ms = kWorkerReportTimeoutMs;
+  }
+  const uint64_t deadline = uv_hrtime() + grace_ms * 1000 * 1000;
   Mutex::ScopedLock lock(shared->mutex);
   shared->infos.reserve(expected_results);
   while (shared->infos.size() < expected_results) {
     const uint64_t now = uv_hrtime();
-    if (wait_forever && v8::recordreplay::IsRecordingOrReplaying()) {
-      // When recording, a worker only answers from its event loop
-      // (Environment::RequestInterruptFromV8), which one blocked in
-      // Atomics.wait() or in a loop that never yields never gets to. Give up
-      // on the recording, and on the subreports still missing, rather than
-      // wait forever. The replay makes the same timed wait, which reads the
-      // clock as the recording's did, and never times out.
-      if (shared->notify.TimedWait(lock, kWorkerReportTimeoutMs * 1000000) !=
-          0) {
-        v8::recordreplay::InvalidateRecording(
-            node::SPrintF("A worker did not answer a report request within %ds",
-                          kWorkerReportTimeoutMs / 1000)
-                .c_str());
-        break;
-      }
-    } else if (wait_forever) {
+    if (wait_forever) {
       shared->notify.Wait(lock);
     } else if (now < deadline) {
       shared->notify.TimedWait(lock, deadline - now);
     } else {
       break;
     }
+  }
+  if (capped && shared->infos.size() < expected_results) {
+    v8::recordreplay::InvalidateRecording(
+        node::SPrintF("A worker did not answer a report request within %ds",
+                      kWorkerReportTimeoutMs / 1000)
+            .c_str());
   }
   return shared->infos;
 }
@@ -373,8 +367,7 @@ static void WriteNodeReport(Isolate* isolate,
                             Local<Value> error,
                             bool compact,
                             bool exclude_network,
-                            bool exclude_env,
-                            const std::vector<std::string>* worker_reports) {
+                            bool exclude_env) {
   // Obtain the current time and the pid.
   TIME_TYPE tm_struct;
   DiagnosticFilename::LocalTime(&tm_struct);
@@ -502,13 +495,12 @@ static void WriteNodeReport(Isolate* isolate,
 
   writer.json_arraystart("workers");
   if (env != nullptr) {
-    // The subreports were collected already when the report is recorded.
-    std::vector<std::string> collected;
-    if (worker_reports == nullptr) {
-      collected = CollectWorkerReports(env, trigger);
-      worker_reports = &collected;
+    std::vector<std::string> infos;
+    {
+      RecordReplayRecordedSection recorded_section;
+      infos = CollectWorkerReports(env, trigger);
     }
-    for (const std::string& worker_info : *worker_reports)
+    for (const std::string& worker_info : infos)
       writer.json_element(JSONWriter::ForeignJSON { worker_info });
   }
   writer.json_arrayend();
