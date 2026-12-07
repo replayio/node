@@ -58,49 +58,21 @@
 
 namespace v8::internal::wasm {
 
-template <typename T>
-class OrderedAtomic {
- public:
-  OrderedAtomic() {
-    ordered_lock_id_ = (int)recordreplay::CreateOrderedLock("atomic");
-  }
-
-  OrderedAtomic(T initial) : value_(initial) {
-    ordered_lock_id_ = (int)recordreplay::CreateOrderedLock("atomic");
-  }
-
-  T load(std::memory_order memory_order = std::memory_order_seq_cst) const {
-    recordreplay::AutoOrderedLock ordered(ordered_lock_id_);
-    return value_.load(memory_order);
-  }
-
-  void store(T v, std::memory_order memory_order = std::memory_order_seq_cst) {
-    recordreplay::AutoOrderedLock ordered(ordered_lock_id_);
-    value_.store(v, memory_order);
-  }
-
-  T fetch_add(T v, std::memory_order memory_order = std::memory_order_seq_cst) {
-    recordreplay::AutoOrderedLock ordered(ordered_lock_id_);
-    return value_.fetch_add(v, memory_order);
-  }
-
-  T fetch_sub(T v, std::memory_order memory_order = std::memory_order_seq_cst) {
-    recordreplay::AutoOrderedLock ordered(ordered_lock_id_);
-    return value_.fetch_sub(v, memory_order);
-  }
-
-  bool compare_exchange_weak(T& a, T b,
-                             std::memory_order memory_order = std::memory_order_seq_cst) {
-    recordreplay::AutoOrderedLock ordered(ordered_lock_id_);
-    return value_.compare_exchange_weak(a, b, memory_order);
-  }
-
- private:
-  int ordered_lock_id_;
-  std::atomic<T> value_;
-};
-
 namespace {
+
+// A job's workers are told of new work by NotifyConcurrencyIncrease, and then
+// they and the thread that joins the job share that work in an order that
+// differs each run. When recording or replaying without compilation tasks, the
+// joining thread does all of a job's work instead. That takes more than
+// --wasm-num-compilation-tasks=0 alone: the compile jobs always allow one
+// worker (BackgroundCompileJob::GetMaxConcurrency).
+void RecordReplayNotifyConcurrencyIncrease(JobHandle* job) {
+  if (recordreplay::IsRecordingOrReplaying() &&
+      v8_flags.wasm_num_compilation_tasks == 0) {
+    return;
+  }
+  job->NotifyConcurrencyIncrease();
+}
 
 enum class CompileStrategy : uint8_t {
   // Compiles functions on first use. In this case, execution will block until
@@ -159,7 +131,7 @@ class CompilationUnitQueues {
 #if !defined(__cpp_lib_atomic_value_initialization) || \
     __cpp_lib_atomic_value_initialization < 201911L
     for (auto& atomic_counter : num_units_) {
-      atomic_counter.store(0);
+      std::atomic_init(&atomic_counter, size_t{0});
     }
 #endif
 
@@ -3879,15 +3851,13 @@ void CompilationStateImpl::CommitCompilationUnits(
     compilation_unit_queues_.AddUnits(baseline_units, top_tier_units,
                                       native_module_->module());
   }
-  if (v8_flags.wasm_num_compilation_tasks > 0) {
-    if (!baseline_units.empty()) {
-      DCHECK(baseline_compile_job_->IsValid());
-      baseline_compile_job_->NotifyConcurrencyIncrease();
-    }
-    if (!top_tier_units.empty()) {
-      DCHECK(top_tier_compile_job_->IsValid());
-      top_tier_compile_job_->NotifyConcurrencyIncrease();
-    }
+  if (!baseline_units.empty()) {
+    DCHECK(baseline_compile_job_->IsValid());
+    RecordReplayNotifyConcurrencyIncrease(baseline_compile_job_.get());
+  }
+  if (!top_tier_units.empty()) {
+    DCHECK(top_tier_compile_job_->IsValid());
+    RecordReplayNotifyConcurrencyIncrease(top_tier_compile_job_.get());
   }
 }
 
@@ -3902,9 +3872,7 @@ void CompilationStateImpl::AddTopTierPriorityCompilationUnit(
   // We should not have a {CodeSpaceWriteScope} open at this point, as
   // {NotifyConcurrencyIncrease} can spawn new threads which could inherit PKU
   // permissions (which would be a security issue).
-  if (v8_flags.wasm_num_compilation_tasks > 0) {
-    top_tier_compile_job_->NotifyConcurrencyIncrease();
-  }
+  RecordReplayNotifyConcurrencyIncrease(top_tier_compile_job_.get());
 }
 
 CompilationUnitQueues::Queue* CompilationStateImpl::GetQueueForCompileTask(
