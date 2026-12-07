@@ -159,11 +159,12 @@ struct SourceMappedScript {
   Local<String> source_mapping_url;
 };
 
-// Every such script registered so far, by increasing id. Scripts are
-// registered at the same points when recording and replaying, whether or not
-// V8's debugger is active, so both sides see the same list.
+// Every such script registered so far, by increasing id, or only the one with
+// the given id. Scripts are registered at the same points when recording and
+// replaying, whether or not V8's debugger is active, so both sides see the
+// same list.
 V8_EXPORT std::vector<SourceMappedScript> GetSourceMappedScripts(
-    Isolate* isolate);
+    Isolate* isolate, int only_id = -1);
 
 }  // namespace replayio
 }  // namespace v8

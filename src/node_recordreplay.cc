@@ -603,8 +603,10 @@ static void RecordReplayGetSourceMappedScripts(
     const FunctionCallbackInfo<Value>& args) {
   Isolate* isolate = args.GetIsolate();
   Local<Context> context = isolate->GetCurrentContext();
+  // Given a script id, only that script, if it has a source map.
+  int only_id = args[0]->IsInt32() ? args[0].As<v8::Int32>()->Value() : -1;
   std::vector<v8::replayio::SourceMappedScript> scripts =
-      v8::replayio::GetSourceMappedScripts(isolate);
+      v8::replayio::GetSourceMappedScripts(isolate, only_id);
   v8::LocalVector<Value> result(isolate);
   for (const v8::replayio::SourceMappedScript& script : scripts) {
     Local<Value> url = script.source_url;

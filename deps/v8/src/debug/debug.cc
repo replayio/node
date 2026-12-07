@@ -4698,7 +4698,8 @@ void FunctionCallbackRecordReplayIgnoreScript(const FunctionCallbackInfo<Value>&
 
 namespace replayio {
 
-std::vector<SourceMappedScript> GetSourceMappedScripts(Isolate* v8isolate) {
+std::vector<SourceMappedScript> GetSourceMappedScripts(Isolate* v8isolate,
+                                                       int only_id) {
   CHECK(IsMainThread());
   std::vector<SourceMappedScript> scripts;
   if (!i::gRecordReplaySourceMappedScripts) {
@@ -4711,11 +4712,20 @@ std::vector<SourceMappedScript> GetSourceMappedScripts(Isolate* v8isolate) {
                         : i::ReadOnlyRoots(isolate).empty_string(),
         isolate));
   };
-  for (int id : *i::gRecordReplaySourceMappedScripts) {
+  auto add = [&](int id) {
     i::DirectHandle<i::Script> script = i::GetScript(isolate, id);
     scripts.push_back({id, string_or_empty(script->name()),
                        string_or_empty(script->source_url()),
                        string_or_empty(script->source_mapping_url())});
+  };
+  if (only_id >= 0) {
+    if (i::gRecordReplaySourceMappedScripts->count(only_id)) {
+      add(only_id);
+    }
+    return scripts;
+  }
+  for (int id : *i::gRecordReplaySourceMappedScripts) {
+    add(id);
   }
   return scripts;
 }
