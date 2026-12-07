@@ -114,9 +114,15 @@ V8_EXPORT void RemoveReplayGCPollParticipant(
 // runs, or the object's state differs from the recording's there. Keeping it
 // alive is up to the release, e.g. by holding it strongly, and ends when the
 // release is deleted.
+//
+// A poll runs Unlink() for every release it runs before any Run(). When
+// recording, the GC already removed every collected object from the weak
+// collections it was in. A release which does that when replaying does it in
+// Unlink(), so that every Run() finds the same collections on both sides.
 class ReplayGCRelease {
  public:
   virtual ~ReplayGCRelease() = default;
+  virtual void Unlink() {}
   virtual void Run() = 0;
 };
 
