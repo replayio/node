@@ -13063,10 +13063,6 @@ static void RecordReplayApplyFlagOverrides() {
   // pooled pages are still released on teardown and before memory pressure
   // GCs, which is what node 24's page pool did with no timer at all.
   internal::v8_flags.memory_pool_timeout = 0;
-
-  // Async stack traces can vary when recording vs. replaying, apparently depending
-  // on how the code has been compiled.
-  internal::v8_flags.async_stack_traces = false;
 }
 
 void recordreplay::SetRecordingOrReplaying(void* handle) {
