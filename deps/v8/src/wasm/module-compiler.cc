@@ -4029,7 +4029,11 @@ void CompilationStateImpl::TriggerOutstandingCallbacks() {
 
   // For dynamic tiering, trigger "compilation chunk finished" after a new chunk
   // of size {v8_flags.wasm_caching_threshold}.
-  if (v8_flags.wasm_dynamic_tiering &&
+  // Replay: not when recording or replaying. Top tier code is compiled on
+  // threads that record nothing, whose delayed tasks run right away, so the
+  // timeout task would keep rescheduling itself, holding the module, until the
+  // process is torn down around it.
+  if (v8_flags.wasm_dynamic_tiering && !recordreplay::IsRecordingOrReplaying() &&
       static_cast<size_t>(v8_flags.wasm_caching_threshold) <=
           bytes_since_last_chunk_) {
     // Trigger caching immediately if
