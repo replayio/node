@@ -288,62 +288,78 @@ static std::string WriteRecordedReportFile(Isolate* isolate,
   return filename;
 }
 
+// How long a recording waits for a worker to answer a report request.
 static constexpr uint64_t kWorkerReportTimeoutMs = 5000;
 
-// The worker subreports being collected, shared with the workers' interrupt
-// callbacks, which may run after the collection gave up waiting for them.
-struct WorkerReports {
-  // Ordered: the replay doesn't wait on an ordered mutex's condition variable
-  // but wakes the thread at the recorded point, so it never times out there.
-  Mutex mutex{/* ordered */ true};
-  ConditionVariable notify;
-  std::string trigger;
-  std::vector<std::string> infos;
-};
-
 // Asks each of env's worker threads for a report of its own, through an
-// interrupt on the worker thread, and waits for them.
+// interrupt on the worker thread, and waits for them. This is upstream's code
+// from WriteNodeReport(), which a recorded report runs with events passed
+// through, so it runs on its own before such a report is generated.
 static std::vector<std::string> CollectWorkerReports(
     Environment* env, std::string_view trigger) {
-  auto reports = std::make_shared<WorkerReports>();
-  reports->trigger = std::string(trigger);
+  // Shared with the callbacks, which can outlive this function if a Worker
+  // thread does not respond in time.
+  struct WorkerInfos {
+    // Ordered, so the replay takes it in the recorded thread order and wakes
+    // the waits below where the recording's woke.
+    Mutex mutex{/* ordered */ true};
+    ConditionVariable notify;
+    std::vector<std::string> infos;
+  };
+  auto shared = std::make_shared<WorkerInfos>();
   size_t expected_results = 0;
 
   env->ForEachWorker([&](Worker* w) {
-    expected_results += w->RequestInterrupt([reports](Environment* env) {
-      std::ostringstream os;
+    expected_results += w->RequestInterrupt(
+        [shared, w, trigger = std::string(trigger)](Environment* env) {
+          std::ostringstream os;
+          std::string name =
+              "Worker thread subreport [" + std::string(w->name()) + "]";
+          GetNodeReport(env, name, trigger, Local<Value>(), os);
 
-      GetNodeReport(env,
-                    "Worker thread subreport",
-                    reports->trigger.c_str(),
-                    Local<Object>(),
-                    os);
-
-      Mutex::ScopedLock lock(reports->mutex);
-      reports->infos.emplace_back(os.str());
-      reports->notify.Signal(lock);
-    });
+          Mutex::ScopedLock lock(shared->mutex);
+          shared->infos.emplace_back(os.str());
+          shared->notify.Signal(lock);
+        });
   });
 
-  Mutex::ScopedLock lock(reports->mutex);
-  reports->infos.reserve(expected_results);
-  while (reports->infos.size() < expected_results) {
-    if (reports->notify.TimedWait(lock, kWorkerReportTimeoutMs * 1000000) ==
-            0 ||
-        !v8::recordreplay::IsRecording()) {
-      continue;
+  // --process-timeout forces the process to exit shortly after it triggers
+  // the report, so do not wait for Worker threads that are blocked, e.g. in
+  // a synchronous native call. They are left out of the report.
+  //
+  // The replay leaves out the same Worker threads: uv_hrtime() returns the
+  // recorded times, and each wait ends where the recording's did.
+  const bool wait_forever = trigger != kProcessTimeoutReportTrigger;
+  const uint64_t deadline =
+      uv_hrtime() + kProcessTimeoutResponseGraceMs * 1000 * 1000;
+  Mutex::ScopedLock lock(shared->mutex);
+  shared->infos.reserve(expected_results);
+  while (shared->infos.size() < expected_results) {
+    const uint64_t now = uv_hrtime();
+    if (wait_forever && v8::recordreplay::IsRecordingOrReplaying()) {
+      // When recording, a worker only answers from its event loop
+      // (Environment::RequestInterruptFromV8), which one blocked in
+      // Atomics.wait() or in a loop that never yields never gets to. Give up
+      // on the recording, and on the subreports still missing, rather than
+      // wait forever. The replay makes the same timed wait, which reads the
+      // clock as the recording's did, and never times out.
+      if (shared->notify.TimedWait(lock, kWorkerReportTimeoutMs * 1000000) !=
+          0) {
+        v8::recordreplay::InvalidateRecording(
+            node::SPrintF("A worker did not answer a report request within %ds",
+                          kWorkerReportTimeoutMs / 1000)
+                .c_str());
+        break;
+      }
+    } else if (wait_forever) {
+      shared->notify.Wait(lock);
+    } else if (now < deadline) {
+      shared->notify.TimedWait(lock, deadline - now);
+    } else {
+      break;
     }
-    // When recording, a worker only answers from its event loop
-    // (Environment::RequestInterruptFromV8), which one blocked in
-    // Atomics.wait() or in a loop that never yields never gets to. Give up on
-    // the recording, and on the subreports still missing.
-    v8::recordreplay::InvalidateRecording(
-        node::SPrintF("A worker did not answer a report request within %ds",
-                      kWorkerReportTimeoutMs / 1000)
-            .c_str());
-    break;
   }
-  return reports->infos;
+  return shared->infos;
 }
 
 // Internal function to coordinate and write the various
