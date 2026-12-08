@@ -319,9 +319,10 @@ void WorkerThreadsTaskRunner::BlockingDrain() {
 }
 
 void WorkerThreadsTaskRunner::Shutdown() {
-  CHECK(!record_replay_unordered_);
   pending_worker_tasks_.Lock().Stop();
-  delayed_task_scheduler_->Stop();
+  if (delayed_task_scheduler_) {
+    delayed_task_scheduler_->Stop();
+  }
   for (size_t i = 0; i < threads_.size(); i++) {
     CHECK_EQ(0, uv_thread_join(threads_[i].get()));
   }
@@ -587,9 +588,8 @@ NodePlatform::NodePlatform(int thread_pool_size,
       thread_pool_size, debug_log_level_);
   // When recording/replaying, a fixed number of threads, like Chromium's
   // thread pool for tasks posted with events disallowed. They are created
-  // here, where creating threads replays, and are never stopped: threads
-  // which record nothing can't be joined, and they may still be running GC
-  // work when the process exits.
+  // here, where creating threads replays, and are stopped in Shutdown(),
+  // which runs once the recording has finished.
   if (v8::recordreplay::IsRecordingOrReplaying()) {
     record_replay_unordered_task_runner_ = new WorkerThreadsTaskRunner(
         4, debug_log_level_, /* record_replay_unordered */ true);
@@ -654,6 +654,11 @@ void NodePlatform::Shutdown() {
   if (has_shut_down_) return;
   has_shut_down_ = true;
   worker_thread_task_runner_->Shutdown();
+  // Replay: tasks still running on these threads, such as wasm tier-up
+  // compiles, use the platform, so they have to finish before it goes away.
+  if (record_replay_unordered_task_runner_) {
+    record_replay_unordered_task_runner_->Shutdown();
+  }
 
   {
     Mutex::ScopedLock lock(per_isolate_mutex_);
