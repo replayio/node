@@ -507,8 +507,19 @@ void NativeModuleCache::Erase(NativeModule* native_module) {
   if (record_replay_mode()) return;
   base::MutexGuard lock(&mutex_);
   size_t prefix_hash = PrefixHash(native_module->wire_bytes());
-  map_.erase(Key{prefix_hash, native_module->compile_imports(),
-                 native_module->wire_bytes()});
+  Key key{prefix_hash, native_module->compile_imports(),
+          native_module->wire_bytes()};
+  // When recording or replaying, compiles of the same bytes don't wait for
+  // each other (see MaybeGetNativeModule), so the entry may be another live
+  // module's, which {Update} kept instead of this one.
+  if (recordreplay::IsRecordingOrReplaying()) {
+    auto it = map_.find(key);
+    if (it != map_.end() && it->second.has_value() &&
+        !it->second.value().expired()) {
+      return;
+    }
+  }
+  map_.erase(key);
   cache_cv_.NotifyAll();
 }
 
