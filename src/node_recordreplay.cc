@@ -402,7 +402,14 @@ static void RecordReplayAreEventsUnavailable(
 // Function to invoke on CDP responses and events.
 static v8::Eternal<v8::Function>* gCDPMessageCallback;
 
-static std::unique_ptr<inspector::InspectorSession> gRecordReplayInspectorSession;
+// Never destroyed: process.exit() skips Environment destruction, so a
+// process-owned session would be destroyed during static destruction, after
+// V8's platform has been disposed. Disconnecting it earlier, at exit, would run
+// node's own inspector teardown (e.g. turning network tracking off), which the
+// recording, where the session normally never connects, doesn't do. node's exit
+// callbacks also run when the program signals itself (process.kill), after
+// which the program may carry on and the replay keep using the session.
+static inspector::InspectorSession* gRecordReplayInspectorSession = nullptr;
 
 static void RecordReplaySetCDPMessageCallback(const FunctionCallbackInfo<Value>& args) {
   CHECK(!gCDPMessageCallback);
@@ -417,15 +424,6 @@ static void RecordReplaySetCDPMessageCallback(const FunctionCallbackInfo<Value>&
   // What has to happen at the same point on both sides happens here.
   Environment* env = Environment::GetCurrent(args);
   env->inspector_agent()->RecordReplayCreateClient();
-  // process.exit() skips Environment destruction, so the process-owned Replay
-  // session would otherwise survive until static destruction, after V8's
-  // platform has been disposed. Let go of it at exit without destroying it:
-  // disconnecting a session runs node's own inspector teardown (e.g. turning
-  // network tracking off), which the recording, where the session normally
-  // never connects, doesn't do.
-  AtExit(env, [](void*) {
-    USE(gRecordReplayInspectorSession.release());
-  }, nullptr);
 }
 
 class RecordReplaySessionDelegate : public inspector::InspectorSessionDelegate {
@@ -463,8 +461,11 @@ static void RecordReplaySendCDPMessage(const FunctionCallbackInfo<Value>& args) 
 
   if (!gRecordReplayInspectorSession) {
     Environment* env = Environment::GetCurrent(args);
-    gRecordReplayInspectorSession = env->inspector_agent()->RecordReplayConnect(
-        std::make_unique<RecordReplaySessionDelegate>());
+    gRecordReplayInspectorSession =
+        env->inspector_agent()
+            ->RecordReplayConnect(
+                std::make_unique<RecordReplaySessionDelegate>())
+            .release();
   }
 
   std::string nmessage(message.ToString());
