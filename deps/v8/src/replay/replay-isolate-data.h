@@ -131,6 +131,15 @@ class ReplayIsolateData {
     tracked_weak_refs_location_ = location;
   }
 
+  // Off the main thread, the eternal handle index of each script that a
+  // compile which records its compilation cache lookups produced, by script
+  // id. A cache hit's script id is recorded, and the replay, which doesn't
+  // use the cache, finds the same script here. The main thread's scripts are
+  // in the process-wide table in src/debug/debug.cc instead.
+  std::unordered_map<int, int>& compilation_cache_scripts() {
+    return compilation_cache_scripts_;
+  }
+
  private:
   std::vector<ReplayGCPollParticipant*> gc_poll_participants_;
   std::vector<ReplayGCPollParticipant*> active_gc_poll_participants_;
@@ -181,6 +190,8 @@ class ReplayIsolateData {
   bool has_tracked_weak_refs_ = false;
   std::vector<int> cleared_weak_refs_;
   internal::Address* tracked_weak_refs_location_ = nullptr;
+
+  std::unordered_map<int, int> compilation_cache_scripts_;
 };
 
 }  // namespace replayio
