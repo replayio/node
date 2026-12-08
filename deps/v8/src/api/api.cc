@@ -12058,6 +12058,7 @@ static void (*gRecordReplayAssertBytes)(const char* why, const void* ptr, size_t
 static void (*gRecordReplayDescribeAssertData)(const char* text);
 static void (*gRecordReplayBytes)(const char* why, void* buf, size_t size);
 static uintptr_t (*gRecordReplayValue)(const char* why, uintptr_t v);
+static uintptr_t (*gRecordReplaySparseValue)(const char* why, uintptr_t v);
 static bool (*gRecordReplayAreEventsDisallowed)();
 static bool (*gRecordReplayAreEventsPassedThrough)();
 static bool (*gRecordReplayFeatureEnabled)(const char* feature, const char* subfeature);
@@ -12475,6 +12476,13 @@ extern "C" bool V8RecordReplayAreAssertsDisabled() {
 uintptr_t recordreplay::RecordReplayValue(const char* why, uintptr_t v) {
   if (IsRecordingOrReplaying()) {
     return gRecordReplayValue(why, v);
+  }
+  return v;
+}
+
+uintptr_t recordreplay::RecordReplaySparseValue(const char* why, uintptr_t v) {
+  if (IsRecordingOrReplaying("values", why)) {
+    return gRecordReplaySparseValue(why, v);
   }
   return v;
 }
@@ -13065,6 +13073,8 @@ void recordreplay::SetRecordingOrReplaying(void* handle) {
                          gRecordReplayDescribeAssertData);
   RecordReplayLoadSymbol(handle, "RecordReplayBytes", gRecordReplayBytes);
   RecordReplayLoadSymbol(handle, "RecordReplayValue", gRecordReplayValue);
+  RecordReplayLoadSymbol(handle, "RecordReplaySparseValue",
+                         gRecordReplaySparseValue);
   RecordReplayLoadSymbol(handle, "RecordReplayOnInstrument", gRecordReplayOnInstrument);
   RecordReplayLoadSymbol(handle, "RecordReplayAddPossibleBreakpoint", gRecordReplayAddPossibleBreakpoint);
   RecordReplayLoadSymbol(handle, "RecordReplayAreEventsDisallowed", gRecordReplayAreEventsDisallowed);

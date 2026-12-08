@@ -1,5 +1,6 @@
 #include "src/replay/weak-refs.h"
 
+#include <algorithm>
 #include <vector>
 
 #include "include/replayio.h"
@@ -70,6 +71,14 @@ void ReplayWeakRefs::OnTargetCleared(i::Isolate* isolate,
 
 void ReplayWeakRefs::TakeCleared(i::Isolate* isolate, std::vector<int>* ids) {
   ids->swap(isolate->replay_data()->cleared_weak_refs());
+}
+
+bool ReplayWeakRefs::IsClearedUnreplayed(i::Isolate* isolate,
+                                         i::Tagged<i::JSWeakRef> weak_ref) {
+  int id = weak_ref->record_replay_id();
+  if (!id) return true;
+  const std::vector<int>& cleared = isolate->replay_data()->cleared_weak_refs();
+  return std::find(cleared.begin(), cleared.end(), id) != cleared.end();
 }
 
 void ReplayWeakRefs::ClearTargets(i::Isolate* isolate,

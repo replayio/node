@@ -37,6 +37,11 @@ class ReplayWeakRefs {
   // The pieces ReplayGCPoll::Poll records/replays. When recording: the ids of
   // the tracked WeakRefs whose target the GC cleared since the last poll.
   static void TakeCleared(internal::Isolate* isolate, std::vector<int>* ids);
+  // When recording, for a WeakRef whose target the GC cleared: whether the
+  // replay's GC can still have the target. That is until a poll describes a
+  // tracked WeakRef, and until deref() clears an untracked one.
+  static bool IsClearedUnreplayed(internal::Isolate* isolate,
+                                  internal::Tagged<internal::JSWeakRef> weak_ref);
   // When replaying: clear the targets of the WeakRefs with these ids.
   static void ClearTargets(internal::Isolate* isolate,
                            const std::vector<int>& ids);
