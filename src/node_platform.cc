@@ -320,9 +320,16 @@ void WorkerThreadsTaskRunner::BlockingDrain() {
 
 void WorkerThreadsTaskRunner::Shutdown() {
   pending_worker_tasks_.Lock().Stop();
-  if (delayed_task_scheduler_) {
-    delayed_task_scheduler_->Stop();
+  delayed_task_scheduler_->Stop();
+  for (size_t i = 0; i < threads_.size(); i++) {
+    CHECK_EQ(0, uv_thread_join(threads_[i].get()));
   }
+}
+
+// Shutdown() for an unordered runner, which has no delayed task scheduler.
+void WorkerThreadsTaskRunner::RecordReplayShutdownUnordered() {
+  CHECK(record_replay_unordered_);
+  pending_worker_tasks_.Lock().Stop();
   for (size_t i = 0; i < threads_.size(); i++) {
     CHECK_EQ(0, uv_thread_join(threads_[i].get()));
   }
@@ -722,7 +729,7 @@ void NodePlatform::Shutdown() {
   // recording has finished, as it has on process.exit() and on a normal exit.
   if (record_replay_unordered_task_runner_ &&
       recordreplay::IsRecordingFinished()) {
-    record_replay_unordered_task_runner_->Shutdown();
+    record_replay_unordered_task_runner_->RecordReplayShutdownUnordered();
   }
 
   {
