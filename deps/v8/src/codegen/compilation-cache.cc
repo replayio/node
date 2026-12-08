@@ -242,6 +242,10 @@ CompilationCacheScript::LookupResult CompilationCache::LookupScript(
     Handle<String> source, const ScriptDetails& script_details,
     LanguageMode language_mode) {
   if (!IsEnabledScript(language_mode)) return {};
+  // The replay uses the script the recording's lookup found instead (see
+  // GetSharedFunctionInfoForScriptImpl), even if the program turns the cache
+  // back on.
+  if (recordreplay::IsReplaying()) return {};
   return script_.Lookup(source, script_details);
 }
 
@@ -303,6 +307,7 @@ void CompilationCache::PutScript(
     Handle<String> source, LanguageMode language_mode,
     DirectHandle<SharedFunctionInfo> function_info) {
   if (!IsEnabledScript(language_mode)) return;
+  if (recordreplay::IsReplaying()) return;
   LOG(isolate(), CompilationCacheEvent("put", "script", *function_info));
 
   script_.Put(source, function_info);

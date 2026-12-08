@@ -69,6 +69,7 @@
 #include "src/parsing/parsing.h"
 #include "src/parsing/pending-compilation-error-handler.h"
 #include "src/parsing/scanner-character-streams.h"
+#include "src/replay/replay-isolate-data.h"
 #include "src/snapshot/code-serializer.h"
 #include "src/tracing/traced-value.h"
 #include "src/utils/ostreams.h"
@@ -84,7 +85,49 @@ namespace internal {
 
 extern bool RecordReplayIgnoreScriptByURL(const char* url);
 extern MaybeHandle<Script> MaybeGetScript(Isolate* isolate, int script_id);
-extern Handle<Script> GetScript(Isolate* isolate, int script_id);
+
+// Whether the replay can find the script with this id, for a compilation
+// cache hit on it to be recorded. On the main thread these are the scripts
+// registered with the recorder. Off it, they are the scripts compiled while
+// lookups are recorded, which the replay keeps by id. The recording only
+// keeps their ids, so that they are collected as in node.
+static bool RecordReplayHasCompilationCacheScript(Isolate* isolate,
+                                                  int script_id) {
+  if (IsMainThread()) {
+    return !MaybeGetScript(isolate, script_id).is_null();
+  }
+  replayio::ReplayIsolateData* data = isolate->replay_data();
+  return data && data->compilation_cache_scripts().contains(script_id);
+}
+
+static Handle<Script> RecordReplayGetCompilationCacheScript(Isolate* isolate,
+                                                            int script_id) {
+  CHECK(recordreplay::IsReplaying());
+  if (IsMainThread()) {
+    return MaybeGetScript(isolate, script_id).ToHandleChecked();
+  }
+  auto& scripts = isolate->replay_data()->compilation_cache_scripts();
+  auto iter = scripts.find(script_id);
+  CHECK(iter != scripts.end());
+  Handle<Script> script(
+      Cast<Script>(*isolate->eternal_handles()->Get(iter->second)), isolate);
+  CHECK_EQ(script->id(), script_id);
+  return script;
+}
+
+static void RecordReplayAddCompilationCacheScript(Isolate* isolate,
+                                                  Tagged<Script> script) {
+  CHECK(!IsMainThread());
+  auto& scripts = isolate->EnsureReplayData()->compilation_cache_scripts();
+  if (scripts.contains(script->id())) {
+    return;
+  }
+  int index = -1;
+  if (recordreplay::IsReplaying()) {
+    isolate->eternal_handles()->Create(isolate, script, &index);
+  }
+  scripts[script->id()] = index;
+}
 
 static void SetRecordReplayFlags(UnoptimizedCompileFlags& flags,
                                  const ScriptDetails& script_details) {
@@ -4053,9 +4096,14 @@ MaybeDirectHandle<SharedFunctionInfo> GetSharedFunctionInfoForScriptImpl(
   // nor put the compilation result back into the cache.
   const bool use_compilation_cache =
       extension == nullptr && script_details.repl_mode == REPLMode::kNo;
+  const bool record_cache_lookups = use_compilation_cache &&
+                                    recordreplay::IsRecordingOrReplaying() &&
+                                    !recordreplay::AreEventsDisallowed();
   MaybeDirectHandle<SharedFunctionInfo> maybe_result;
   MaybeHandle<Script> maybe_script;
   IsCompiledScope is_compiled_scope;
+  // Set when replaying a hit which needed no compile when recording.
+  bool compile_into_recorded_hit = false;
   if (use_compilation_cache) {
     bool can_consume_code_cache =
         compile_options & ScriptCompiler::kConsumeCodeCache;
@@ -4072,27 +4120,25 @@ MaybeDirectHandle<SharedFunctionInfo> GetSharedFunctionInfoForScriptImpl(
     maybe_result = lookup_result.toplevel_sfi();
     is_compiled_scope = lookup_result.is_compiled_scope();
 
-    // Replaying turns the compilation cache off (api.cc), so a script the
-    // replay compiles into is only ever one the recording found (below).
+    // The replay's script cache finds nothing (CompilationCache::LookupScript),
+    // so a script the replay compiles into is only ever one the recording
+    // found (below).
     CHECK(!recordreplay::IsReplaying() || maybe_script.is_null());
 
-    // The compilation cache isn't enabled when replaying, but we still need
-    // to record/replay whether a script was found when recording so that the
-    // same scripts are created at the same points. The SFI will need to be
-    // recompiled when replaying but that's fine when the right script ID is used.
+    // The replay doesn't use the compilation cache, but we still need to
+    // record/replay whether a script was found when recording so that the
+    // same scripts are created at the same points. The replay compiles into
+    // the script with the recorded id, without reserving a new id.
     // (Chromium feature gate: "values")
-    if (recordreplay::IsRecordingOrReplaying() &&
-        !recordreplay::AreEventsDisallowed() &&
-        IsMainThread()) {
+    if (record_cache_lookups) {
       int script_id = v8::UnboundScript::kNoScriptId;
       Handle<Script> script;
       if (recordreplay::IsRecording() && maybe_script.ToHandle(&script)) {
         script_id = script->id();
         CHECK(script_id != v8::UnboundScript::kNoScriptId);
 
-        // Make sure the script has been registered, if it hasn't then we won't
-        // be able to find it when replaying.
-        if (MaybeGetScript(isolate, script_id).is_null()) {
+        // Make sure the script can be found when replaying.
+        if (!RecordReplayHasCompilationCacheScript(isolate, script_id)) {
           maybe_script = MaybeHandle<Script>();
           maybe_result = MaybeHandle<SharedFunctionInfo>();
           is_compiled_scope = IsCompiledScope();
@@ -4101,16 +4147,30 @@ MaybeDirectHandle<SharedFunctionInfo> GetSharedFunctionInfoForScriptImpl(
       }
       script_id = (int)recordreplay::RecordReplayValue(
           "GetSharedFunctionInfoForScriptImpl script_id", script_id);
-      if (recordreplay::IsReplaying() &&
-          script_id != v8::UnboundScript::kNoScriptId) {
-        maybe_script = GetScript(isolate, script_id);
+      if (script_id != v8::UnboundScript::kNoScriptId) {
+        // Whether the hit had compiled code, so that the recording compiled
+        // nothing.
+        compile_into_recorded_hit = recordreplay::RecordReplayValue(
+            "GetSharedFunctionInfoForScriptImpl compiled hit",
+            !maybe_result.is_null());
+        if (recordreplay::IsReplaying()) {
+          Handle<Script> found =
+              RecordReplayGetCompilationCacheScript(isolate, script_id);
+          maybe_script = found;
+          // Script ids that drifted from the recording's would compile some
+          // other script's code here.
+          Tagged<Object> found_source = found->source();
+          CHECK(IsString(found_source) &&
+                Cast<String>(found_source)->Equals(*source));
+        } else {
+          compile_into_recorded_hit = false;
+        }
       }
     } else if (recordreplay::IsRecording() && !IsMainThread()) {
-      // Off the main thread whether the lookup found a script isn't recorded,
-      // and the replay doesn't use the cache, so don't use what it found when
-      // recording either: the replay would create a script the recording
-      // didn't, as when a worker's inspector session compiles the same script
-      // twice.
+      // With events disallowed off the main thread, whether the lookup found
+      // a script isn't recorded, and the replay doesn't use the cache, so
+      // don't use what it found when recording either: the replay would
+      // create a script the recording didn't.
       // (Chromium feature gate: "values")
       maybe_script = MaybeHandle<Script>();
       maybe_result = MaybeHandle<SharedFunctionInfo>();
@@ -4119,7 +4179,9 @@ MaybeDirectHandle<SharedFunctionInfo> GetSharedFunctionInfoForScriptImpl(
 
     if (!maybe_result.is_null()) {
       compile_timer.set_hit_isolate_cache();
-    } else if (can_consume_code_cache) {
+    } else if (can_consume_code_cache && !compile_into_recorded_hit) {
+      // A replayed hit compiles into its script instead, as the recording
+      // consumed no code cache for it.
       compile_timer.set_consuming_code_cache();
       // Then check cached code provided by embedder.
       NestedTimedHistogramScope timer(
@@ -4173,7 +4235,7 @@ MaybeDirectHandle<SharedFunctionInfo> GetSharedFunctionInfoForScriptImpl(
 
   if (maybe_result.is_null()) {
     // No cache entry found compile the script.
-    if (v8_flags.stress_background_compile &&
+    if (v8_flags.stress_background_compile && !compile_into_recorded_hit &&
         CanBackgroundCompile(script_details, extension, compile_options,
                              natives)) {
       // If the --stress-background-compile flag is set, do the actual
@@ -4187,13 +4249,19 @@ MaybeDirectHandle<SharedFunctionInfo> GetSharedFunctionInfoForScriptImpl(
         script_id = script->id();
       }
 
+      // A replayed hit which compiled nothing when recording takes its flags
+      // from the script, which reserves no new script id: using one up would
+      // give every later script a different id than when recording.
       UnoptimizedCompileFlags flags =
-          UnoptimizedCompileFlags::ForToplevelCompile(
-              isolate, natives == NOT_NATIVES_CODE, language_mode,
-              script_details.repl_mode,
-              script_details.origin_options.IsModule() ? ScriptType::kModule
-                                                       : ScriptType::kClassic,
-              v8_flags.lazy);
+          compile_into_recorded_hit
+              ? UnoptimizedCompileFlags::ForScriptCompile(isolate, *script)
+              : UnoptimizedCompileFlags::ForToplevelCompile(
+                    isolate, natives == NOT_NATIVES_CODE, language_mode,
+                    script_details.repl_mode,
+                    script_details.origin_options.IsModule()
+                        ? ScriptType::kModule
+                        : ScriptType::kClassic,
+                    v8_flags.lazy);
 
       flags.set_is_eager(compile_options & ScriptCompiler::kEagerCompile);
       flags.set_compile_hints_magic_enabled(
@@ -4225,6 +4293,14 @@ MaybeDirectHandle<SharedFunctionInfo> GetSharedFunctionInfoForScriptImpl(
   if (compile_options & ScriptCompiler::CompileOptions::kProduceCompileHints &&
       maybe_result.ToHandle(&result)) {
     Cast<Script>(result->script())->set_produce_compile_hints(true);
+  }
+
+  // Off the main thread, keep the script a recorded lookup's compile produced
+  // where a later lookup's recorded hit can find it, on both sides.
+  if (record_cache_lookups && !IsMainThread() &&
+      maybe_result.ToHandle(&result)) {
+    RecordReplayAddCompilationCacheScript(isolate,
+                                          Cast<Script>(result->script()));
   }
 
   return maybe_result;
@@ -4326,6 +4402,13 @@ MaybeDirectHandle<JSFunction> Compiler::GetWrappedFunction(
   CompilationCacheScript::LookupResult lookup_result =
       compilation_cache->LookupScript(source, script_details, language_mode);
   maybe_result = lookup_result.toplevel_sfi();
+  if (recordreplay::IsRecording()) {
+    // Whether this lookup found a function isn't recorded, and the replay
+    // doesn't use the cache, so don't use what it found when recording
+    // either: the replay would create a script the recording didn't, and give
+    // every later script a different id.
+    maybe_result = MaybeDirectHandle<SharedFunctionInfo>();
+  }
   if (maybe_result.ToHandle(&result)) {
     is_compiled_scope = result->is_compiled_scope(isolate);
     compile_timer.set_hit_isolate_cache();
