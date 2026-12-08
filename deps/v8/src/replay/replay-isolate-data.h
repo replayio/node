@@ -131,11 +131,11 @@ class ReplayIsolateData {
     tracked_weak_refs_location_ = location;
   }
 
-  // Off the main thread, the eternal handle index of each script that a
-  // compile which records its compilation cache lookups produced, by script
-  // id. A cache hit's script id is recorded, and the replay, which doesn't
-  // use the cache, finds the same script here. The main thread's scripts are
-  // in the process-wide table in src/debug/debug.cc instead.
+  // Off the main thread, every script compiled while compilation cache
+  // lookups are recorded, as eternal handle indices by script id. A cache
+  // hit's script id is recorded, and the replay, which doesn't use the cache,
+  // finds the same script here. Like the main thread's registered scripts (in
+  // src/debug/debug.cc), these are never collected.
   std::unordered_map<int, int>& compilation_cache_scripts() {
     return compilation_cache_scripts_;
   }

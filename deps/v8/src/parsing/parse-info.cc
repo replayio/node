@@ -94,17 +94,6 @@ UnoptimizedCompileFlags UnoptimizedCompileFlags::ForToplevelCompile(
 }
 
 // static
-UnoptimizedCompileFlags UnoptimizedCompileFlags::ForToplevelCompileIntoScript(
-    Isolate* isolate, int script_id, bool is_user_javascript,
-    LanguageMode language_mode, REPLMode repl_mode, ScriptType type,
-    bool lazy) {
-  UnoptimizedCompileFlags flags(isolate, script_id);
-  flags.SetFlagsForToplevelCompile(is_user_javascript, language_mode, repl_mode,
-                                   type, lazy);
-  return flags;
-}
-
-// static
 UnoptimizedCompileFlags UnoptimizedCompileFlags::ForToplevelFunction(
     const UnoptimizedCompileFlags toplevel_flags,
     const FunctionLiteral* literal) {

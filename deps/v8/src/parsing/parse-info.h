@@ -77,15 +77,6 @@ class V8_EXPORT_PRIVATE UnoptimizedCompileFlags {
                                                     REPLMode repl_mode,
                                                     ScriptType type, bool lazy);
 
-  // Replay: the same for compiling into the existing script with this id,
-  // which reserves no new script id. The recording found that script's
-  // compiled code in the compilation cache and compiled nothing, so the replay
-  // mustn't use up an id the recording didn't.
-  static UnoptimizedCompileFlags ForToplevelCompileIntoScript(
-      Isolate* isolate, int script_id, bool is_user_javascript,
-      LanguageMode language_mode, REPLMode repl_mode, ScriptType type,
-      bool lazy);
-
   // Set-up flags for a compiling a particular function (either a lazy compile
   // or a recompile).
   static UnoptimizedCompileFlags ForFunctionCompile(
