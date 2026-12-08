@@ -4093,6 +4093,8 @@ MaybeDirectHandle<SharedFunctionInfo> GetSharedFunctionInfoForScriptImpl(
   MaybeDirectHandle<SharedFunctionInfo> maybe_result;
   MaybeHandle<Script> maybe_script;
   IsCompiledScope is_compiled_scope;
+  // Set when replaying a hit which needed no compile when recording.
+  bool compile_into_recorded_hit = false;
   if (use_compilation_cache) {
     bool can_consume_code_cache =
         compile_options & ScriptCompiler::kConsumeCodeCache;
@@ -4136,11 +4138,19 @@ MaybeDirectHandle<SharedFunctionInfo> GetSharedFunctionInfoForScriptImpl(
       }
       script_id = (int)recordreplay::RecordReplayValue(
           "GetSharedFunctionInfoForScriptImpl script_id", script_id);
-      if (recordreplay::IsReplaying() &&
-          script_id != v8::UnboundScript::kNoScriptId) {
-        maybe_script =
-            RecordReplayFindCompilationCacheScript(isolate, script_id)
-                .ToHandleChecked();
+      if (script_id != v8::UnboundScript::kNoScriptId) {
+        // Whether the hit had compiled code, so that the recording compiled
+        // nothing.
+        compile_into_recorded_hit = recordreplay::RecordReplayValue(
+            "GetSharedFunctionInfoForScriptImpl compiled hit",
+            !maybe_result.is_null());
+        if (recordreplay::IsReplaying()) {
+          maybe_script =
+              RecordReplayFindCompilationCacheScript(isolate, script_id)
+                  .ToHandleChecked();
+        } else {
+          compile_into_recorded_hit = false;
+        }
       }
     } else if (recordreplay::IsRecording() && !IsMainThread()) {
       // With events disallowed off the main thread, whether the lookup found
@@ -4155,7 +4165,9 @@ MaybeDirectHandle<SharedFunctionInfo> GetSharedFunctionInfoForScriptImpl(
 
     if (!maybe_result.is_null()) {
       compile_timer.set_hit_isolate_cache();
-    } else if (can_consume_code_cache) {
+    } else if (can_consume_code_cache && !compile_into_recorded_hit) {
+      // A replayed hit compiles into its script instead, as the recording
+      // consumed no code cache for it.
       compile_timer.set_consuming_code_cache();
       // Then check cached code provided by embedder.
       NestedTimedHistogramScope timer(
@@ -4223,13 +4235,18 @@ MaybeDirectHandle<SharedFunctionInfo> GetSharedFunctionInfoForScriptImpl(
         script_id = script->id();
       }
 
+      ScriptType script_type = script_details.origin_options.IsModule()
+                                   ? ScriptType::kModule
+                                   : ScriptType::kClassic;
       UnoptimizedCompileFlags flags =
-          UnoptimizedCompileFlags::ForToplevelCompile(
-              isolate, natives == NOT_NATIVES_CODE, language_mode,
-              script_details.repl_mode,
-              script_details.origin_options.IsModule() ? ScriptType::kModule
-                                                       : ScriptType::kClassic,
-              v8_flags.lazy);
+          compile_into_recorded_hit
+              ? UnoptimizedCompileFlags::ForToplevelCompileIntoScript(
+                    isolate, script_id, natives == NOT_NATIVES_CODE,
+                    language_mode, script_details.repl_mode, script_type,
+                    v8_flags.lazy)
+              : UnoptimizedCompileFlags::ForToplevelCompile(
+                    isolate, natives == NOT_NATIVES_CODE, language_mode,
+                    script_details.repl_mode, script_type, v8_flags.lazy);
 
       flags.set_is_eager(compile_options & ScriptCompiler::kEagerCompile);
       flags.set_compile_hints_magic_enabled(
