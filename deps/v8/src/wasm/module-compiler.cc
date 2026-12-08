@@ -4031,11 +4031,12 @@ void CompilationStateImpl::TriggerOutstandingCallbacks() {
   // of size {v8_flags.wasm_caching_threshold}.
   // Replay: not when recording or replaying. Top tier code is compiled on
   // threads that record nothing, whose delayed tasks run right away, so the
-  // timeout task would keep rescheduling itself, holding the module, until the
-  // process is torn down around it.
-  if (v8_flags.wasm_dynamic_tiering && !recordreplay::IsRecordingOrReplaying() &&
+  // timeout task would spin, rescheduling itself and holding the module, for
+  // --wasm-caching-timeout-ms, and could still be running at process exit.
+  if (v8_flags.wasm_dynamic_tiering &&
       static_cast<size_t>(v8_flags.wasm_caching_threshold) <=
-          bytes_since_last_chunk_) {
+          bytes_since_last_chunk_ &&
+      !recordreplay::IsRecordingOrReplaying()) {
     // Trigger caching immediately if
     // - there is no timeout,
     // - the hard threshold was reached, or

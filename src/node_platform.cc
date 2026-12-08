@@ -588,8 +588,8 @@ NodePlatform::NodePlatform(int thread_pool_size,
       thread_pool_size, debug_log_level_);
   // When recording/replaying, a fixed number of threads, like Chromium's
   // thread pool for tasks posted with events disallowed. They are created
-  // here, where creating threads replays, and are stopped in Shutdown(),
-  // which runs once the recording has finished.
+  // here, where creating threads replays, and are stopped in Shutdown() if
+  // the recording has finished by then.
   if (v8::recordreplay::IsRecordingOrReplaying()) {
     record_replay_unordered_task_runner_ = new WorkerThreadsTaskRunner(
         4, debug_log_level_, /* record_replay_unordered */ true);
@@ -656,7 +656,10 @@ void NodePlatform::Shutdown() {
   worker_thread_task_runner_->Shutdown();
   // Replay: tasks still running on these threads, such as wasm tier-up
   // compiles, use the platform, so they have to finish before it goes away.
-  if (record_replay_unordered_task_runner_) {
+  // When the threads exit isn't recorded, so they're only joined once the
+  // recording has finished, as it has on process.exit() and on a normal exit.
+  if (record_replay_unordered_task_runner_ &&
+      recordreplay::IsRecordingFinished()) {
     record_replay_unordered_task_runner_->Shutdown();
   }
 
