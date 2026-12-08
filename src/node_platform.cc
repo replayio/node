@@ -346,6 +346,17 @@ PerIsolatePlatformData::PerIsolatePlatformData(
                                RunRecordReplayUnorderedTasks));
     uv_unref(reinterpret_cast<uv_handle_t*>(record_replay_check_));
     uv_handle_count_++;
+    // An idle loop only runs the check handle once something wakes it, which
+    // can be never: V8's wasm code GC waits for every isolate to run its task.
+    // Tasks posted without a delay wake the loop, as they do when not
+    // recording. They are posted at points which don't replay, so the sends
+    // aren't recorded, and the loop records whether it found one instead (see
+    // uv_async_set_record_pending).
+    record_replay_wake_ = new uv_async_t();
+    CHECK_EQ(0, uv_async_init(loop, record_replay_wake_, nullptr));
+    uv_async_set_record_pending(record_replay_wake_);
+    uv_unref(reinterpret_cast<uv_handle_t*>(record_replay_wake_));
+    uv_handle_count_++;
   }
 }
 
@@ -376,6 +387,14 @@ void PerIsolatePlatformData::RunRecordReplayUnorderedTasks(
   }
 }
 
+void PerIsolatePlatformData::PostRecordReplayUnorderedTask(
+    std::unique_ptr<Task> task, bool wake) {
+  auto locked = record_replay_unordered_tasks_.Lock();
+  if (record_replay_wake_ == nullptr) return;
+  locked.Push(std::move(task));
+  if (wake) uv_async_send(record_replay_wake_);
+}
+
 void PerIsolatePlatformData::PostTaskImpl(std::unique_ptr<Task> task,
                                           const v8::SourceLocation& location) {
   // The task can be posted from any V8 background worker thread, even when
@@ -393,7 +412,7 @@ void PerIsolatePlatformData::PostTaskImpl(std::unique_ptr<Task> task,
 
   if (task->IsRecordReplayNonDeterministic() &&
       v8::recordreplay::IsRecordingOrReplaying()) {
-    record_replay_unordered_tasks_.Lock().Push(std::move(task));
+    PostRecordReplayUnorderedTask(std::move(task), /* wake */ true);
     return;
   }
   v8::recordreplay::Assert("PerIsolatePlatformData::PostTask");
@@ -426,7 +445,7 @@ void PerIsolatePlatformData::PostDelayedTaskImpl(
   // keeps V8's tasks from running too often.
   if (task->IsRecordReplayNonDeterministic() &&
       v8::recordreplay::IsRecordingOrReplaying()) {
-    record_replay_unordered_tasks_.Lock().Push(std::move(task));
+    PostRecordReplayUnorderedTask(std::move(task), /* wake */ false);
     return;
   }
   v8::recordreplay::Assert("PerIsolatePlatformData::PostDelayedTask");
@@ -474,7 +493,23 @@ void PerIsolatePlatformData::Shutdown() {
   // effectively deleting the tasks instead of running them.
   foreground_delayed_tasks_locked.PopAll();
   foreground_tasks_locked.PopAll();
-  record_replay_unordered_tasks_.Lock().PopAll();
+  {
+    auto unordered_tasks_locked = record_replay_unordered_tasks_.Lock();
+    unordered_tasks_locked.PopAll();
+    if (record_replay_wake_ != nullptr) {
+      record_replay_wake_->data =
+          new std::shared_ptr<PerIsolatePlatformData>(shared_from_this());
+      uv_close(reinterpret_cast<uv_handle_t*>(record_replay_wake_),
+               [](uv_handle_t* handle) {
+        std::unique_ptr<uv_async_t> wake {
+            reinterpret_cast<uv_async_t*>(handle) };
+        std::unique_ptr<std::shared_ptr<PerIsolatePlatformData>> platform_data {
+            static_cast<std::shared_ptr<PerIsolatePlatformData>*>(wake->data) };
+        (*platform_data)->DecreaseHandleCount();
+      });
+      record_replay_wake_ = nullptr;
+    }
+  }
   scheduled_delayed_tasks_.clear();
 
   if (record_replay_check_ != nullptr) {

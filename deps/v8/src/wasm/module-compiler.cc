@@ -1177,6 +1177,9 @@ class CompileLazyTimingScope {
 
 bool CompileLazy(Isolate* isolate, NativeModule* native_module,
                  int func_index) {
+  // Whether a call compiles depends on which thread called the function first
+  // and on Liftoff code flushing, neither of which replays.
+  replayio::AutoDisallowEvents disallow("wasm::CompileLazy");
   DisallowGarbageCollection no_gc;
   Counters* counters = isolate->counters();
 
@@ -1224,6 +1227,9 @@ bool CompileLazy(Isolate* isolate, NativeModule* native_module,
   DCHECK_EQ(func_index, code->index());
 
   if (V8_UNLIKELY(native_module->log_code())) {
+    // When recording, this logs at points which don't replay, so loggers
+    // which write to a file (--log-code, --prof, --perf-basic-prof) don't
+    // work with wasm.
     GetWasmEngine()->LogCode(base::VectorOf(&code, 1));
     // Log the code immediately in the current isolate.
     GetWasmEngine()->LogOutstandingCodesForIsolate(isolate);
@@ -1952,6 +1958,8 @@ CompilationExecutionResult ExecuteCompilationUnits(
     std::weak_ptr<NativeModule> native_module, JobDelegate* delegate,
     CompilationTier tier) {
   TRACE_EVENT0("v8.wasm", "wasm.ExecuteCompilationUnits");
+  // Which thread compiles which unit, and when, doesn't replay.
+  replayio::AutoDisallowEvents disallow("wasm::ExecuteCompilationUnits");
 
   // Compilation must be disabled in jitless mode.
   CHECK(!v8_flags.wasm_jitless);

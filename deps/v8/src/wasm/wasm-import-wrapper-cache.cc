@@ -44,28 +44,6 @@ WasmWrapperHandle::~WasmWrapperHandle() {
   GetProcessWideWasmCodePointerTable()->FreeEntry(code_pointer_);
 }
 
-// The handles of the entries Get adds, when recording or replaying. An entry
-// otherwise expires when its last instance goes away, which is when another
-// isolate is torn down or collects it, so whether a Get finds a wrapper or
-// compiles one would depend on that thread's timing. Guarded by the cache's
-// mutex_, and released by RecordReplayTearDown with the engine.
-//
-// This keeps one wrapper per distinct CacheKey for the process's life, and
-// a handle twice when two threads compiled the same wrapper. Entries that
-// GetCompiled adds without a Get (wasm-to-C-API table entries) aren't kept.
-static std::vector<std::shared_ptr<WasmWrapperHandle>>*
-    gRecordReplayKeptWrapperHandles;
-
-static void RecordReplayKeepWrapperHandle(
-    std::shared_ptr<WasmWrapperHandle> handle) {
-  if (!recordreplay::IsRecordingOrReplaying()) return;
-  if (!gRecordReplayKeptWrapperHandles) {
-    gRecordReplayKeptWrapperHandles =
-        new std::vector<std::shared_ptr<WasmWrapperHandle>>();
-  }
-  gRecordReplayKeptWrapperHandles->push_back(std::move(handle));
-}
-
 std::optional<Builtin> WasmImportWrapperCache::BuiltinForWrapper(
     const CacheKey& key) {
   if (key.kind != ImportCallKind::kJSFunction) return {};
@@ -91,9 +69,6 @@ std::optional<Builtin> WasmImportWrapperCache::BuiltinForWrapper(
 std::shared_ptr<WasmWrapperHandle> WasmImportWrapperCache::Get(
     Isolate* isolate, const CacheKey& cache_key) {
   {
-    // Whether this finds another isolate's wrapper decides whether it
-    // compiles one.
-    WasmWrapperCacheOrderedScope ordered(record_replay_ordered_lock_);
     base::MutexGuard lock(&mutex_);
 
     // If we have an entry already, just return that.
@@ -114,31 +89,16 @@ std::shared_ptr<WasmWrapperHandle> WasmImportWrapperCache::Get(
           std::make_shared<WasmWrapperHandle>(call_target,
                                               cache_key.sig->signature_hash());
       entry_map_[cache_key] = wrapper_handle;
-      RecordReplayKeepWrapperHandle(wrapper_handle);
       return wrapper_handle;
     }
   }
 
-  // Fall back to compile a new wrapper.
+  // Fall back to compile a new wrapper. Whether this thread found another
+  // isolate's wrapper depends on the threads' timing, which doesn't replay.
+  replayio::AutoDisallowEvents disallow("WasmImportWrapperCache::Get");
   auto [result, code_kind] = CompileWrapper(isolate, cache_key);
-  std::shared_ptr<WasmWrapperHandle> wrapper_handle = CacheCompiledWrapper(
-      isolate, std::move(result), code_kind, cache_key, nullptr);
-  if (recordreplay::IsRecordingOrReplaying()) {
-    base::MutexGuard lock(&mutex_);
-    RecordReplayKeepWrapperHandle(wrapper_handle);
-  }
-  return wrapper_handle;
-}
-
-void WasmImportWrapperCache::RecordReplayTearDown() {
-  std::unique_ptr<std::vector<std::shared_ptr<WasmWrapperHandle>>> kept;
-  {
-    base::MutexGuard lock(&mutex_);
-    kept.reset(gRecordReplayKeptWrapperHandles);
-    gRecordReplayKeptWrapperHandles = nullptr;
-  }
-  // Released without mutex_: the last reference to a wrapper hands its code
-  // to the engine, whose code GC can free it right away.
+  return CacheCompiledWrapper(isolate, std::move(result), code_kind, cache_key,
+                              nullptr);
 }
 
 #ifdef DEBUG
@@ -237,22 +197,5 @@ WasmImportWrapperCache::CompileWasmJsFastCallWrapper(
 
 template class EXPORT_TEMPLATE_DEFINE(V8_EXPORT_PRIVATE)
     WasmWrapperCache<ImportWrapperCacheKey>;
-
-WasmImportWrapperCache::WasmImportWrapperCache() {
-  // Order the acquisitions that compile or publish a wrapper, rather than the
-  // mutex itself. V8 13.6 made this cache process wide and put it on the stack
-  // walk: WasmCodeManager::LookupCode(pc) falls through to Lookup() for every
-  // pc that is in no NativeModule, so an ordered mutex was taken by every
-  // stack walk in every program, wasm or not -- including the walks Replay's
-  // own CDP handling does with events disallowed, where there is no order to
-  // record. Recording and replaying then disagreed about whether the lock was
-  // taken at all, and 132 of the 151 node-recording cases died on it.
-  //
-  // Lookup() needs no order: it only reads codes_ for a pc, and the entries it
-  // finds were published under the order below. node 22's V8 returned nullptr
-  // here instead, which is why this is new.
-  record_replay_ordered_lock_ =
-      static_cast<int>(recordreplay::CreateOrderedLock("WasmImportWrapperCache"));
-}
 
 }  // namespace v8::internal::wasm
