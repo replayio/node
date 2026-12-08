@@ -60,25 +60,6 @@ namespace v8::internal::wasm {
 
 namespace {
 
-// A job's workers are told of new work by NotifyConcurrencyIncrease, and then
-// they and the thread that joins the job share that work in an order that
-// differs each run. When recording or replaying without compilation tasks, the
-// joining thread does all of a job's work instead. That takes more than
-// --wasm-num-compilation-tasks=0 alone: the compile jobs always allow one
-// worker (BackgroundCompileJob::GetMaxConcurrency).
-//
-// Tier-up's work is queued with events disallowed (TriggerTierUp), and nobody
-// joins it: its workers record nothing (see InitCompileJob), and the
-// tiered-up code is used whenever it is published, as in upstream.
-void RecordReplayNotifyConcurrencyIncrease(JobHandle* job) {
-  if (recordreplay::IsRecordingOrReplaying() &&
-      v8_flags.wasm_num_compilation_tasks == 0 &&
-      !recordreplay::AreEventsDisallowed()) {
-    return;
-  }
-  job->NotifyConcurrencyIncrease();
-}
-
 enum class CompileStrategy : uint8_t {
   // Compiles functions on first use. In this case, execution will block until
   // the function's baseline is reached and top tier compilation starts in
@@ -2308,7 +2289,9 @@ class AsyncCompileJob::CompileTask : public CancelableTask {
                                            ->cancelable_task_manager()
                                      : &job->background_task_manager_),
         job_(job),
-        on_foreground_(on_foreground) {}
+        on_foreground_(on_foreground),
+        record_replay_ordered_id_(
+            on_foreground ? job->record_replay_ordered_id_ : 0) {}
 
   ~CompileTask() override {
     if (job_ != nullptr && on_foreground_) ResetPendingForegroundTask();
@@ -2328,10 +2311,15 @@ class AsyncCompileJob::CompileTask : public CancelableTask {
     job_ = nullptr;
   }
 
+  uint64_t RecordReplayOrderedId() const override {
+    return record_replay_ordered_id_;
+  }
+
  private:
   // {job_} will be cleared to cancel a pending task.
   AsyncCompileJob* job_;
   bool on_foreground_;
+  const uint64_t record_replay_ordered_id_;
 
   void ResetPendingForegroundTask() const {
     DCHECK_EQ(this, job_->pending_foreground_task_);
@@ -2371,6 +2359,11 @@ void AsyncCompileJob::InitializeIsolateSpecificInfo(Isolate* isolate) {
           isolate->global_handles()->Create(*isolate->GetIncumbentContext()),
       .context_id_ = isolate->GetOrRegisterRecorderContextId(native_context),
       .foreground_task_runner_ = platform->GetForegroundTaskRunner(v8_isolate)};
+  // Never with events disallowed: see WasmEngine::AsyncCompile.
+  if (recordreplay::IsRecordingOrReplaying()) {
+    record_replay_ordered_id_ =
+        GetWasmEngine()->NextRecordReplayOrderedTaskId(isolate);
+  }
   CHECK(!has_isolate_specific_info_.exchange(true, std::memory_order_release));
 }
 
@@ -2841,6 +2834,11 @@ class AsyncCompileJob::CompilationStateCallback
           job_->compilation_finished_time_ = base::TimeTicks::Now();
         }
         if (job_->DecrementAndCheckFinisherCount()) {
+          if (recordreplay::IsRecordingOrReplaying()) {
+            job_->DoSync<FinishCompilation>(job_->new_native_module_,
+                                            kUpdateNativeModuleCache);
+            break;
+          }
           // Install the native module in the cache, or reuse a conflicting one.
           std::shared_ptr<NativeModule> final_native_module =
               GetWasmEngine()->UpdateNativeModuleCache(
@@ -2856,6 +2854,10 @@ class AsyncCompileJob::CompilationStateCallback
       case CompilationEvent::kFailedCompilation:
         DCHECK(!last_event_.has_value());
         if (job_->DecrementAndCheckFinisherCount()) {
+          if (recordreplay::IsRecordingOrReplaying()) {
+            job_->DoSync<Fail>(kUpdateNativeModuleCache);
+            break;
+          }
           GetWasmEngine()->UpdateNativeModuleCache(
               true, job_->new_native_module_,
               job_->isolate_specific_info_.isolate_);
@@ -2897,8 +2899,7 @@ void AsyncCompileJob::StartBackgroundTask() {
   // If --wasm-num-compilation-tasks=0 is passed, do only spawn foreground
   // tasks. This is used to make timing deterministic.
   if (v8_flags.wasm_num_compilation_tasks > 0) {
-    V8::GetCurrentPlatform()->PostTaskOnWorkerThread(
-        TaskPriority::kUserBlocking, std::move(task));
+    PostWasmTaskOnWorkerThread(std::move(task));
   } else {
     isolate_specific_info_.foreground_task_runner_->PostTask(std::move(task));
   }
@@ -2967,9 +2968,9 @@ class AsyncCompileJob::DecodeModule : public AsyncCompileJob::CompileStep {
       std::shared_ptr<WasmModule> module = std::move(result).value();
       size_t code_size_estimate =
           wasm::WasmCodeManager::EstimateNativeModuleCodeSize(module.get());
-      job->DoAsync<PrepareNativeModule>(
-          std::move(module), true /* start_compilation */,
-          true /* lazy_functions_are_validated */, code_size_estimate);
+      job->DoPrepareNativeModule(std::move(module),
+                                 true /* lazy_functions_are_validated */,
+                                 code_size_estimate);
     }
   }
 };
@@ -2987,6 +2988,8 @@ class AsyncCompileJob::PrepareNativeModule : public CompileStep {
         start_compilation_(start_compilation),
         lazy_functions_are_validated_(lazy_functions_are_validated),
         code_size_estimate_(code_size_estimate) {}
+
+  void RunInForeground(AsyncCompileJob* job) override { RunInBackground(job); }
 
   void RunInBackground(AsyncCompileJob* job) override {
     TRACE_COMPILE("(2) Prepare and start compile...\n");
@@ -3066,13 +3069,20 @@ class AsyncCompileJob::PrepareNativeModule : public CompileStep {
 //==========================================================================
 class AsyncCompileJob::FinishCompilation : public CompileStep {
  public:
-  explicit FinishCompilation(std::shared_ptr<NativeModule> final_native_module)
-      : final_native_module_(std::move(final_native_module)) {}
+  explicit FinishCompilation(
+      std::shared_ptr<NativeModule> final_native_module,
+      UpdateNativeModuleCache update_cache = kNativeModuleCacheUpdated)
+      : final_native_module_(std::move(final_native_module)),
+        update_cache_(update_cache) {}
 
  private:
   void RunInForeground(AsyncCompileJob* job) override {
     TRACE_COMPILE("(3) Compilation finished\n");
     DCHECK_EQ(job->isolate_specific_info_.isolate_, Isolate::Current());
+    if (update_cache_ == kUpdateNativeModuleCache) {
+      final_native_module_ = GetWasmEngine()->UpdateNativeModuleCache(
+          false, job->new_native_module_, job->isolate_specific_info_.isolate_);
+    }
     // Then finalize and publish the generated module.
     // This invalidates the {AsyncCompileJob}.
     bool cache_hit = final_native_module_ != job->new_native_module_;
@@ -3081,19 +3091,48 @@ class AsyncCompileJob::FinishCompilation : public CompileStep {
   }
 
   std::shared_ptr<NativeModule> final_native_module_;
+  const UpdateNativeModuleCache update_cache_;
 };
 
 //==========================================================================
 // Step 4 (sync): Decoding or compilation failed.
 //==========================================================================
 class AsyncCompileJob::Fail : public CompileStep {
+ public:
+  explicit Fail(
+      UpdateNativeModuleCache update_cache = kNativeModuleCacheUpdated)
+      : update_cache_(update_cache) {}
+
  private:
   void RunInForeground(AsyncCompileJob* job) override {
     TRACE_COMPILE("(4) Async compilation failed.\n");
+    if (update_cache_ == kUpdateNativeModuleCache) {
+      GetWasmEngine()->UpdateNativeModuleCache(
+          true, job->new_native_module_, job->isolate_specific_info_.isolate_);
+    }
     // Fail compilation, invalidating the {AsyncCompileJob}.
     std::move(*job).Failed();
   }
+
+  const UpdateNativeModuleCache update_cache_;
 };
+
+void AsyncCompileJob::DoPrepareNativeModule(
+    std::shared_ptr<const WasmModule> module, bool lazy_functions_are_validated,
+    size_t code_size_estimate) {
+  // When recording/replaying, the native module cache is only used on the
+  // isolate's thread, where its ordered lock orders the isolates' lookups
+  // and updates.
+  if (recordreplay::IsRecordingOrReplaying()) {
+    DoSync<PrepareNativeModule>(std::move(module), true /* start_compilation */,
+                                lazy_functions_are_validated,
+                                code_size_estimate);
+  } else {
+    DoAsync<PrepareNativeModule>(
+        std::move(module), true /* start_compilation */,
+        lazy_functions_are_validated, code_size_estimate);
+  }
+}
 
 AsyncStreamingProcessor::AsyncStreamingProcessor(AsyncCompileJob* job)
     : decoder_(job->enabled_features_, &job->detected_features_),
@@ -3231,7 +3270,7 @@ bool AsyncStreamingProcessor::ProcessFunctionBody(
     // use the {bytes} vector as long as the {AsyncCompileJob} is still running.
     if (!validate_functions_job_handle_) {
       validate_functions_job_data_.Initialize(module->num_declared_functions);
-      validate_functions_job_handle_ = V8::GetCurrentPlatform()->CreateJob(
+      validate_functions_job_handle_ = CreateWasmJob(
           TaskPriority::kUserVisible,
           std::make_unique<ValidateFunctionsStreamingJob>(
               module, enabled_features, &validate_functions_job_data_));
@@ -3343,9 +3382,9 @@ void AsyncStreamingProcessor::OnFinishedStream(
     // {PrepareNativeModule} will get the native module from the cache.
     size_t code_size_estimate =
         wasm::WasmCodeManager::EstimateNativeModuleCodeSize(module.get());
-    job_->DoAsync<AsyncCompileJob::PrepareNativeModule>(
-        std::move(module), true /* start_compilation */,
-        false /* lazy_functions_are_validated_ */, code_size_estimate);
+    job_->DoPrepareNativeModule(std::move(module),
+                                false /* lazy_functions_are_validated_ */,
+                                code_size_estimate);
     return;
   }
 
@@ -3382,6 +3421,22 @@ void AsyncStreamingProcessor::OnFinishedStream(
   // Only decrement the finisher count *after* setting the wire bytes. The
   // native module needs to be ready to use when the last finisher is done.
   const bool needs_finish = job_->DecrementAndCheckFinisherCount();
+  if (needs_finish && recordreplay::IsRecordingOrReplaying()) {
+    // Whether the stream or the background compile finishes last differs when
+    // replaying, so finish in a foreground task either way, as the compile
+    // callback does.
+    if (cache_hit) {
+      job_->DoSync<AsyncCompileJob::FinishCompilation>(
+          std::move(final_native_module));
+    } else if (job_->new_native_module_->compilation_state()->failed()) {
+      job_->DoSync<AsyncCompileJob::Fail>(
+          AsyncCompileJob::kUpdateNativeModuleCache);
+    } else {
+      job_->DoSync<AsyncCompileJob::FinishCompilation>(
+          job_->new_native_module_, AsyncCompileJob::kUpdateNativeModuleCache);
+    }
+    return;
+  }
   if (!cache_hit && needs_finish) {
     const bool failed = job_->new_native_module_->compilation_state()->failed();
     final_native_module = GetWasmEngine()->UpdateNativeModuleCache(
@@ -3467,19 +3522,11 @@ void CompilationStateImpl::InitCompileJob() {
   DCHECK_NULL(top_tier_compile_job_);
   // Create the job, but don't spawn workers yet. This will happen on
   // {NotifyConcurrencyIncrease}.
-  baseline_compile_job_ = V8::GetCurrentPlatform()->CreateJob(
+  baseline_compile_job_ = CreateWasmJob(
       TaskPriority::kUserVisible,
       std::make_unique<BackgroundCompileJob>(native_module_weak_,
                                              CompilationTier::kBaseline));
-  // Replay: tier-up queues its work with events disallowed (TriggerTierUp),
-  // at points that differ between recording and replaying, so the job's
-  // workers have to be ones that record nothing. A job created with events
-  // disallowed gets those.
-  std::optional<replayio::AutoDisallowEvents> disallow;
-  if (recordreplay::IsRecordingOrReplaying()) {
-    disallow.emplace("wasm::CompilationStateImpl::InitCompileJob");
-  }
-  top_tier_compile_job_ = V8::GetCurrentPlatform()->CreateJob(
+  top_tier_compile_job_ = CreateWasmJob(
       TaskPriority::kUserVisible,
       std::make_unique<BackgroundCompileJob>(native_module_weak_,
                                              CompilationTier::kTopTier));
@@ -3866,11 +3913,11 @@ void CompilationStateImpl::CommitCompilationUnits(
   }
   if (!baseline_units.empty()) {
     DCHECK(baseline_compile_job_->IsValid());
-    RecordReplayNotifyConcurrencyIncrease(baseline_compile_job_.get());
+    baseline_compile_job_->NotifyConcurrencyIncrease();
   }
   if (!top_tier_units.empty()) {
     DCHECK(top_tier_compile_job_->IsValid());
-    RecordReplayNotifyConcurrencyIncrease(top_tier_compile_job_.get());
+    top_tier_compile_job_->NotifyConcurrencyIncrease();
   }
 }
 
@@ -3885,7 +3932,7 @@ void CompilationStateImpl::AddTopTierPriorityCompilationUnit(
   // We should not have a {CodeSpaceWriteScope} open at this point, as
   // {NotifyConcurrencyIncrease} can spawn new threads which could inherit PKU
   // permissions (which would be a security issue).
-  RecordReplayNotifyConcurrencyIncrease(top_tier_compile_job_.get());
+  top_tier_compile_job_->NotifyConcurrencyIncrease();
 }
 
 CompilationUnitQueues::Queue* CompilationStateImpl::GetQueueForCompileTask(
@@ -4091,9 +4138,6 @@ void CompilationStateImpl::TriggerCallbacks(
     DCHECK_NE(compilation_id_, kInvalidCompilationID);
     TRACE_EVENT1("v8.wasm", event.second, "id", compilation_id_);
     for (auto& callback : callbacks_) {
-      // https://github.com/RecordReplay/backend/issues/4886
-      recordreplay::Assert("CompilationStateImpl::TriggerCallbacks InvokeCallback");
-
       callback->call(event.first);
     }
   }
@@ -4237,13 +4281,7 @@ void CompilationStateImpl::SchedulePublishCompilationResults(
 
 size_t CompilationStateImpl::NumOutstandingCompilations(
     CompilationTier tier) const {
-  size_t outstanding = compilation_unit_queues_.GetSizeForTier(tier);
-  // Top tier work is queued and compiled by threads that record nothing.
-  if (tier == CompilationTier::kBaseline) {
-    recordreplay::Assert("CompilationStateImpl::NumOutstandingCompilations %lu",
-                         outstanding);
-  }
-  return outstanding;
+  return compilation_unit_queues_.GetSizeForTier(tier);
 }
 
 void CompilationStateImpl::SetError() {

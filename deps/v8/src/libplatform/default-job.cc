@@ -69,10 +69,6 @@ void DefaultJobState::NotifyConcurrencyIncrease() {
     }
     priority = priority_;
   }
-  std::optional<replayio::AutoDisallowEvents> disallow;
-  if (record_replay_unordered_ && num_tasks_to_post) {
-    disallow.emplace("DefaultJobState::NotifyConcurrencyIncrease");
-  }
   // Post additional worker tasks to reach |max_concurrency|.
   for (size_t i = 0; i < num_tasks_to_post; ++i) {
     CallOnWorkerThread(priority, std::make_unique<DefaultJobWorker>(
@@ -233,6 +229,13 @@ size_t DefaultJobState::CappedMaxConcurrency(size_t worker_count) const {
 
 void DefaultJobState::CallOnWorkerThread(TaskPriority priority,
                                          std::unique_ptr<Task> task) {
+  // Posting with events disallowed sends the task to the workers which don't
+  // record anything. That includes the workers Join() adds from a thread that
+  // records.
+  std::optional<replayio::AutoDisallowEvents> disallow;
+  if (record_replay_unordered_) {
+    disallow.emplace("DefaultJobState::CallOnWorkerThread");
+  }
   platform_->PostTaskOnWorkerThread(priority, std::move(task));
 }
 

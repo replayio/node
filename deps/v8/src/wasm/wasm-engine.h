@@ -287,6 +287,10 @@ class V8_EXPORT_PRIVATE WasmEngine {
   // Remove {job} from the list of active compile jobs.
   std::unique_ptr<AsyncCompileJob> RemoveCompileJob(AsyncCompileJob* job);
 
+  // An id for a foreground task of {isolate}'s, see
+  // {Task::RecordReplayOrderedId}. Called on the isolate's thread.
+  uint64_t NextRecordReplayOrderedTaskId(Isolate* isolate);
+
   // Returns true if at least one AsyncCompileJob that belongs to the given
   // Isolate is currently running.
   bool HasRunningCompileJob(Isolate* isolate);
@@ -577,6 +581,14 @@ class V8_EXPORT_PRIVATE WasmEngine {
 
 // Returns a reference to the WasmEngine shared by the entire process.
 V8_EXPORT_PRIVATE WasmEngine* GetWasmEngine();
+
+// Create a job, or post a task, for wasm work on background threads. When
+// recording/replaying, these run on the platform's workers which record
+// nothing: compiling records nothing, and its results reach JS only through
+// foreground tasks with a {Task::RecordReplayOrderedId}.
+std::unique_ptr<JobHandle> CreateWasmJob(TaskPriority priority,
+                                         std::unique_ptr<JobTask> job_task);
+void PostWasmTaskOnWorkerThread(std::unique_ptr<Task> task);
 
 // Returns a reference to the WasmCodeManager shared by the entire process.
 V8_EXPORT_PRIVATE WasmCodeManager* GetWasmCodeManager();
