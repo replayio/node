@@ -58,6 +58,16 @@ class Task {
    * between recording and replaying.
    */
   virtual bool IsRecordReplayNonDeterministic() const { return false; }
+
+  /**
+   * When recording/replaying, a nonzero id marks a foreground task that can be
+   * posted from a thread whose events aren't recorded, e.g. when background
+   * work it follows has finished. The platform records which of these tasks
+   * the isolate's thread runs when, and when replaying runs the task with the
+   * recorded id at that point, waiting for it to be posted. Ids are unique
+   * among the tasks posted to one isolate.
+   */
+  virtual uint64_t RecordReplayOrderedId() const { return 0; }
 };
 
 /**

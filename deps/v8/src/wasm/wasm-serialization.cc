@@ -852,7 +852,7 @@ void NativeModuleDeserializer::Read(Reader* reader) {
 
   // Create a new job without any workers; those are spawned on
   // {NotifyConcurrencyIncrease}.
-  std::unique_ptr<JobHandle> job_handle = V8::GetCurrentPlatform()->CreateJob(
+  std::unique_ptr<JobHandle> job_handle = CreateWasmJob(
       TaskPriority::kUserVisible,
       std::make_unique<DeserializeCodeTask>(this, &reloc_queue));
 

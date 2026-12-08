@@ -21,6 +21,28 @@ class NodePlatform;
 class IsolateData;
 class PerIsolatePlatformData;
 
+// When recording/replaying, the foreground tasks with a
+// v8::Task::RecordReplayOrderedId, in the order they were posted. They can be
+// posted from threads which record nothing, so the lock is not ordered, and
+// each post wakes the loop through an async handle whose sends aren't ordered
+// either (see uv_async_set_record_pending).
+class RecordReplayOrderedTasks {
+ public:
+  void Start(uv_async_t* wake);
+  // Drops the tasks and returns the async handle, for the caller to close.
+  uv_async_t* Stop();
+  void Push(std::unique_ptr<v8::Task> task);
+  std::vector<std::unique_ptr<v8::Task>> PopAll();
+  // Waits until the task with this id has been posted, and takes it.
+  std::unique_ptr<v8::Task> Take(uint64_t id);
+
+ private:
+  Mutex lock_;
+  ConditionVariable posted_;
+  std::vector<std::unique_ptr<v8::Task>> tasks_;
+  uv_async_t* wake_ = nullptr;
+};
+
 template <typename T>
 concept has_priority = requires(T t) { t.priority; };
 
@@ -161,6 +183,8 @@ class PerIsolatePlatformData
   static void RunRecordReplayUnorderedTasks(uv_check_t* handle);
   void PostRecordReplayUnorderedTask(std::unique_ptr<v8::Task> task,
                                      bool wake);
+  static void FlushRecordReplayOrderedTasks(uv_async_t* handle);
+  bool RunRecordReplayOrderedTasks();
   void RunForegroundTask(std::unique_ptr<v8::Task> task);
   static void RunForegroundTask(uv_timer_t* timer);
 
@@ -174,8 +198,8 @@ class PerIsolatePlatformData
   ShutdownCbList shutdown_callbacks_;
   // shared_ptr to self to keep this object alive during shutdown.
   std::shared_ptr<PerIsolatePlatformData> self_reference_;
-  // 1 = flush_tasks_, and record_replay_check_ and record_replay_wake_ when
-  // recording/replaying.
+  // 1 = flush_tasks_, and record_replay_check_, record_replay_wake_ and the
+  // async handle of record_replay_ordered_tasks_ when recording/replaying.
   uint32_t uv_handle_count_ = 1;
 
   v8::Isolate* const isolate_;
@@ -193,6 +217,9 @@ class PerIsolatePlatformData
   uv_check_t* record_replay_check_ = nullptr;
   // Guarded by record_replay_unordered_tasks_'s lock.
   uv_async_t* record_replay_wake_ = nullptr;
+  // When recording/replaying, tasks with a v8::Task::RecordReplayOrderedId.
+  // Which of them run at a flush is recorded, see RunRecordReplayOrderedTasks.
+  RecordReplayOrderedTasks record_replay_ordered_tasks_;
 
   // Use a custom deleter because libuv needs to close the handle first.
   typedef std::unique_ptr<DelayedTask, void (*)(DelayedTask*)>

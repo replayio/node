@@ -51,11 +51,6 @@
 namespace v8 {
 namespace internal {
 
-#if V8_ENABLE_WEBASSEMBLY
-// Defined in api.cc.
-void RecordReplayApplyWasmFlagOverrides();
-#endif  // V8_ENABLE_WEBASSEMBLY
-
 // static
 v8::Platform* V8::platform_ = nullptr;
 const OOMDetails V8::kNoOOMDetails{false, nullptr};
@@ -184,11 +179,6 @@ void V8::Initialize() {
   base::g_abort_mode = ChooseAbortMode();
 
   FlagList::EnforceFlagImplications();
-
-#if V8_ENABLE_WEBASSEMBLY
-  // Node applies its command line after the driver's flag overrides.
-  RecordReplayApplyWasmFlagOverrides();
-#endif  // V8_ENABLE_WEBASSEMBLY
 
   // Initialize the default FlagList::Hash.
   FlagList::Hash();

@@ -654,7 +654,7 @@ WasmError ValidateFunctions(const WasmModule* module,
     validate_job->Run(&delegate);
   } else {
     // Spawn the task and join it.
-    std::unique_ptr<JobHandle> job_handle = V8::GetCurrentPlatform()->CreateJob(
+    std::unique_ptr<JobHandle> job_handle = CreateWasmJob(
         TaskPriority::kUserVisible, std::move(validate_job));
     job_handle->Join();
   }

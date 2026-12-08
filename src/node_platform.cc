@@ -358,6 +358,14 @@ PerIsolatePlatformData::PerIsolatePlatformData(
     uv_async_set_record_pending(record_replay_wake_);
     uv_unref(reinterpret_cast<uv_handle_t*>(record_replay_wake_));
     uv_handle_count_++;
+
+    uv_async_t* wake = new uv_async_t();
+    CHECK_EQ(0, uv_async_init(loop, wake, FlushRecordReplayOrderedTasks));
+    uv_async_set_record_pending(wake);
+    wake->data = static_cast<void*>(this);
+    uv_unref(reinterpret_cast<uv_handle_t*>(wake));
+    record_replay_ordered_tasks_.Start(wake);
+    uv_handle_count_++;
   }
 }
 
@@ -396,6 +404,45 @@ void PerIsolatePlatformData::PostRecordReplayUnorderedTask(
   if (wake) uv_async_send(record_replay_wake_);
 }
 
+void PerIsolatePlatformData::FlushRecordReplayOrderedTasks(
+    uv_async_t* handle) {
+  static_cast<PerIsolatePlatformData*>(handle->data)
+      ->RunRecordReplayOrderedTasks();
+}
+
+// Tasks with an ordered id are posted when work on threads which record
+// nothing has finished, which happens at other times when replaying. What the
+// recording records is which of them each flush ran, in order, and a replay
+// runs the same tasks at the same flushes, waiting for each one to be posted.
+// A wasm compile deleted while its background work may still post a task, by
+// Isolate::ContextDisposedNotification or a stream aborted after it ended,
+// could leave a replay waiting for a task its compile never posts. Node does
+// neither.
+bool PerIsolatePlatformData::RunRecordReplayOrderedTasks() {
+  std::vector<std::unique_ptr<Task>> tasks;
+  if (!v8::recordreplay::IsReplaying()) {
+    tasks = record_replay_ordered_tasks_.PopAll();
+  }
+  size_t count = v8::recordreplay::RecordReplayValue(
+      "RunRecordReplayOrderedTasks count", tasks.size());
+  if (v8::recordreplay::IsReplaying()) {
+    for (size_t i = 0; i < count; i++) {
+      uint64_t id = v8::recordreplay::RecordReplayValue(
+          "RunRecordReplayOrderedTasks id", 0);
+      tasks.push_back(record_replay_ordered_tasks_.Take(id));
+    }
+  } else {
+    for (const std::unique_ptr<Task>& task : tasks) {
+      v8::recordreplay::RecordReplayValue("RunRecordReplayOrderedTasks id",
+                                          task->RecordReplayOrderedId());
+    }
+  }
+  for (std::unique_ptr<Task>& task : tasks) {
+    RunForegroundTask(std::move(task));
+  }
+  return count != 0;
+}
+
 void PerIsolatePlatformData::PostTaskImpl(std::unique_ptr<Task> task,
                                           const v8::SourceLocation& location) {
   // The task can be posted from any V8 background worker thread, even when
@@ -411,10 +458,15 @@ void PerIsolatePlatformData::PostTaskImpl(std::unique_ptr<Task> task,
     fflush(stderr);
   }
 
-  if (task->IsRecordReplayNonDeterministic() &&
-      v8::recordreplay::IsRecordingOrReplaying()) {
-    PostRecordReplayUnorderedTask(std::move(task), /* wake */ true);
-    return;
+  if (v8::recordreplay::IsRecordingOrReplaying()) {
+    if (task->IsRecordReplayNonDeterministic()) {
+      PostRecordReplayUnorderedTask(std::move(task), /* wake */ true);
+      return;
+    }
+    if (task->RecordReplayOrderedId()) {
+      record_replay_ordered_tasks_.Push(std::move(task));
+      return;
+    }
   }
   v8::recordreplay::Assert("PerIsolatePlatformData::PostTask");
 
@@ -512,6 +564,16 @@ void PerIsolatePlatformData::Shutdown() {
     }
   }
   scheduled_delayed_tasks_.clear();
+
+  if (uv_async_t* wake = record_replay_ordered_tasks_.Stop()) {
+    wake->data = new std::shared_ptr<PerIsolatePlatformData>(shared_from_this());
+    uv_close(reinterpret_cast<uv_handle_t*>(wake), [](uv_handle_t* handle) {
+      std::unique_ptr<uv_async_t> wake{reinterpret_cast<uv_async_t*>(handle)};
+      std::unique_ptr<std::shared_ptr<PerIsolatePlatformData>> platform_data{
+          static_cast<std::shared_ptr<PerIsolatePlatformData>*>(wake->data)};
+      (*platform_data)->DecreaseHandleCount();
+    });
+  }
 
   if (record_replay_check_ != nullptr) {
     // Closing flush_tasks_ below may drop the last reference first.
@@ -741,6 +803,12 @@ void NodePlatform::DrainTasks(Isolate* isolate) {
     // user-blocking tasks to reduce the chance of deadlocks while making sure
     // that critical user-blocking tasks are not lost.
     worker_thread_task_runner_->BlockingDrain();
+    // When recording/replaying, wasm compiles post their user-blocking tasks
+    // here instead. Waiting records nothing: which of their foreground tasks
+    // the flush runs is what replays (see RunRecordReplayOrderedTasks).
+    if (record_replay_unordered_task_runner_) {
+      record_replay_unordered_task_runner_->BlockingDrain();
+    }
   } while (per_isolate->FlushForegroundTasksInternal());
 }
 
@@ -777,6 +845,11 @@ bool PerIsolatePlatformData::FlushForegroundTasksInternal() {
   for (std::unique_ptr<TaskQueueEntry>& entry : tasks) {
     did_work = true;
     RunForegroundTask(std::move(entry->task));
+  }
+
+  if (v8::recordreplay::IsRecordingOrReplaying() &&
+      RunRecordReplayOrderedTasks()) {
+    did_work = true;
   }
 
   return did_work;
@@ -918,6 +991,45 @@ Platform::StackTracePrinter NodePlatform::GetStackTracePrinter() {
 
 v8::PageAllocator* NodePlatform::GetPageAllocator() {
   return page_allocator_;
+}
+
+void RecordReplayOrderedTasks::Start(uv_async_t* wake) {
+  Mutex::ScopedLock lock(lock_);
+  wake_ = wake;
+}
+
+uv_async_t* RecordReplayOrderedTasks::Stop() {
+  Mutex::ScopedLock lock(lock_);
+  tasks_.clear();
+  return std::exchange(wake_, nullptr);
+}
+
+void RecordReplayOrderedTasks::Push(std::unique_ptr<v8::Task> task) {
+  Mutex::ScopedLock lock(lock_);
+  if (wake_ == nullptr) return;
+  tasks_.push_back(std::move(task));
+  posted_.Broadcast(lock);
+  uv_async_send(wake_);
+}
+
+std::vector<std::unique_ptr<v8::Task>> RecordReplayOrderedTasks::PopAll() {
+  Mutex::ScopedLock lock(lock_);
+  return std::exchange(tasks_, {});
+}
+
+std::unique_ptr<v8::Task> RecordReplayOrderedTasks::Take(uint64_t id) {
+  Mutex::ScopedLock lock(lock_);
+  while (true) {
+    for (auto it = tasks_.begin(); it != tasks_.end(); ++it) {
+      if ((*it)->RecordReplayOrderedId() == id) {
+        std::unique_ptr<v8::Task> task = std::move(*it);
+        tasks_.erase(it);
+        return task;
+      }
+    }
+    CHECK_NOT_NULL(wake_);
+    posted_.Wait(lock);
+  }
 }
 
 template <class T>
