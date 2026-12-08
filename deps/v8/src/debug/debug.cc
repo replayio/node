@@ -373,9 +373,16 @@ void BreakIterator::Next() {
     if (!first) source_position_iterator_.Advance();
     first = false;
     if (Done()) return;
-    if (!source_position_iterator_.is_breakable()) continue;
-    position_ = source_position_iterator_.source_position().ScriptOffset();
-    if (source_position_iterator_.is_statement()) {
+    code_offset_ = source_position_iterator_.code_offset();
+    is_statement_ = source_position_iterator_.is_statement();
+    SourcePosition source_position = source_position_iterator_.source_position();
+    bool is_breakable = source_position_iterator_.is_breakable();
+    if (recordreplay::IsReplaying()) {
+      RecordReplaySkipInstrumentation(&source_position, &is_breakable);
+    }
+    if (!is_breakable) continue;
+    position_ = source_position.ScriptOffset();
+    if (is_statement_) {
       statement_position_ = position_;
     }
     DCHECK_LE(0, position_);
@@ -407,14 +414,95 @@ DebugBreakType BreakIterator::GetDebugBreakType() {
     // SuspendGenerator should always only carry an expression position that
     // is used in stack trace construction, but should never be a breakable
     // position reported to the debugger front-end.
-    DCHECK(!source_position_iterator_.is_statement());
+    DCHECK(!is_statement_);
     return DEBUG_BREAK_SLOT_AT_SUSPEND;
   } else if (interpreter::Bytecodes::IsCallOrConstruct(bytecode)) {
     return DEBUG_BREAK_SLOT_AT_CALL;
-  } else if (source_position_iterator_.is_statement()) {
+  } else if (is_statement_) {
     return DEBUG_BREAK_SLOT;
   } else {
     return NOT_DEBUG_BREAK;
+  }
+}
+
+namespace {
+
+bool IsRecordReplayInstrumentation(interpreter::Bytecode bytecode) {
+  return bytecode == interpreter::Bytecode::kRecordReplayInstrumentation ||
+         bytecode ==
+             interpreter::Bytecode::kRecordReplayInstrumentationGenerator;
+}
+
+// Returns the bytecode at |offset|, past any scaling prefix, and sets |size| to
+// its size including the prefix.
+interpreter::Bytecode BytecodeAtOffset(Tagged<BytecodeArray> bytecode_array,
+                                       int offset, int* size) {
+  interpreter::Bytecode bytecode =
+      interpreter::Bytecodes::FromByte(bytecode_array->get(offset));
+  interpreter::OperandScale scale = interpreter::OperandScale::kSingle;
+  int prefix_size = 0;
+  if (interpreter::Bytecodes::IsPrefixScalingBytecode(bytecode)) {
+    scale = interpreter::Bytecodes::PrefixBytecodeToOperandScale(bytecode);
+    prefix_size = 1;
+    bytecode =
+        interpreter::Bytecodes::FromByte(bytecode_array->get(offset + 1));
+  }
+  *size = prefix_size + interpreter::Bytecodes::Size(bytecode, scale);
+  return bytecode;
+}
+
+}  // namespace
+
+// A replay's RecordReplayInstrumentation opcodes take the source position that
+// the recording's bytecode gives to the bytecode the generator emits next. That
+// leaves the Return, Debugger and call bytecodes without positions, so a
+// program's debugger session would find no return, debugger statement or call
+// break locations when replaying, and step differently than it did when
+// recording. Moves the break location to the bytecode the position belongs to
+// without the instrumentation, by the rules of
+// BytecodeArrayBuilder::CurrentSourcePosition and of setting a position while
+// another is pending. Bytecode the replay emits differently for other reasons
+// still differs: a variable the replay moves from the stack into a context is
+// loaded with a bytecode that takes a statement position, where the recording's
+// register load is often elided and the position goes to the next bytecode.
+void BreakIterator::RecordReplaySkipInstrumentation(SourcePosition* position,
+                                                    bool* is_breakable) {
+  Tagged<BytecodeArray> bytecode_array =
+      debug_info_->OriginalBytecodeArray(Isolate::Current());
+  int size;
+  if (!IsRecordReplayInstrumentation(
+          BytecodeAtOffset(bytecode_array, code_offset_, &size))) {
+    return;
+  }
+  while (true) {
+    code_offset_ += size;
+    if (code_offset_ >= bytecode_array->length()) {
+      // No bytecode takes the position, which upstream drops as well.
+      *is_breakable = false;
+      return;
+    }
+    interpreter::Bytecode bytecode =
+        BytecodeAtOffset(bytecode_array, code_offset_, &size);
+    SourcePositionTableIterator::IndexAndPositionState state =
+        source_position_iterator_.GetState();
+    source_position_iterator_.Advance();
+    if (!source_position_iterator_.done() &&
+        source_position_iterator_.code_offset() == code_offset_) {
+      // A position set while another is pending replaces it, unless an
+      // expression position would replace a statement position.
+      if (source_position_iterator_.is_statement() || !is_statement_) {
+        *position = source_position_iterator_.source_position();
+        *is_breakable = source_position_iterator_.is_breakable();
+        is_statement_ = source_position_iterator_.is_statement();
+      }
+    } else {
+      source_position_iterator_.RestoreState(state);
+    }
+    if (IsRecordReplayInstrumentation(bytecode)) continue;
+    if (is_statement_ || !v8_flags.ignition_filter_expression_positions ||
+        !interpreter::Bytecodes::IsWithoutExternalSideEffects(bytecode)) {
+      return;
+    }
   }
 }
 

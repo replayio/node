@@ -147,7 +147,7 @@ class V8_EXPORT_PRIVATE BreakIterator {
     while (count-- > 0) Next();
   }
 
-  int code_offset() { return source_position_iterator_.code_offset(); }
+  int code_offset() { return code_offset_; }
   int break_index() const { return break_index_; }
   inline int position() const { return position_; }
   inline int statement_position() const { return statement_position_; }
@@ -159,11 +159,15 @@ class V8_EXPORT_PRIVATE BreakIterator {
 
  private:
   int BreakIndexFromPosition(int position);
+  void RecordReplaySkipInstrumentation(SourcePosition* position,
+                                       bool* is_breakable);
 
   Handle<DebugInfo> debug_info_;
   int break_index_;
   int position_;
   int statement_position_;
+  int code_offset_;
+  bool is_statement_;
   SourcePositionTableIterator source_position_iterator_;
   DISALLOW_GARBAGE_COLLECTION(no_gc_)
 };
