@@ -4092,9 +4092,14 @@ bool RecordReplayIsDivergentUserJSWithoutPause(
 
 static v8::replayio::ScriptNameToURL gRecordReplayScriptNameToURL;
 
-// The URL the replay knows a script by: its name, as the embedder's inspector
+// The URL the replay knows a script by, which is the one Debugger.scriptParsed
+// reports: its sourceURL comment, or else its name as the embedder's inspector
 // turns it into a URL.
 static std::string RecordReplayScriptURL(Tagged<Script> script) {
+  if (IsString(script->source_url()) &&
+      Cast<String>(script->source_url())->length() > 0) {
+    return Cast<String>(script->source_url())->ToCString().get();
+  }
   if (IsUndefined(script->name())) {
     return "";
   }

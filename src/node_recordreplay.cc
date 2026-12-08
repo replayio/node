@@ -597,8 +597,9 @@ static void RecordReplayNetworkInitiator(
 
 // The scripts Replay collects source maps for (see
 // lib/internal/recordreplay/sourcemap.js), each with the URL that
-// Debugger.scriptParsed reports: its sourceURL comment, or else its name as a
-// URL (see inspector::RecordReplayScriptNameToURL).
+// Debugger.scriptParsed reports, which Replay knows the script by too: its
+// sourceURL comment, or else its name as a URL (see
+// inspector::RecordReplayScriptNameToURL).
 static void RecordReplayGetSourceMappedScripts(
     const FunctionCallbackInfo<Value>& args) {
   Isolate* isolate = args.GetIsolate();
