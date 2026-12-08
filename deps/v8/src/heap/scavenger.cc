@@ -59,6 +59,7 @@
 #include "src/objects/objects-body-descriptors-inl.h"
 #include "src/objects/objects-inl.h"
 #include "src/objects/slots-inl.h"
+#include "src/replay/weak-refs.h"
 #include "src/utils/utils-inl.h"
 
 namespace v8 {
@@ -215,6 +216,8 @@ class ScavengerWeakObjectsProcessor final {
                                                 Tagged<HeapObject>) {
       Cast<JSWeakRef>(host)->set_target(
           ReadOnlyRoots(heap->isolate()).undefined_value(), SKIP_WRITE_BARRIER);
+      replayio::ReplayWeakRefs::OnTargetCleared(heap->isolate(),
+                                                Cast<JSWeakRef>(host));
     };
 
     JSWeakRefsList::Local local_js_weak_refs(js_weak_refs);
@@ -1657,9 +1660,13 @@ void ScavengerCollector::CollectGarbage() {
       stack_scan_mode != Heap::StackScanMode::kNone && heap_->IsGCWithStack();
   const bool is_using_precise_pinning =
       heap_->ShouldUsePrecisePinningForMinorGC();
+  // Replay: the recording describes when its GCs clear the targets of
+  // JSWeakRefs and tracked WeakCells, and the replay keeps them alive until it
+  // replays that, so its minor GCs keep them alive too.
   const bool should_handle_weak_objects_weakly =
       v8_flags.handle_weak_ref_weakly_in_minor_gc &&
-      !is_using_conservative_stack_scanning && !is_using_precise_pinning;
+      !is_using_conservative_stack_scanning && !is_using_precise_pinning &&
+      !recordreplay::IsReplaying();
 
   const int num_scavenge_tasks = NumberOfScavengeTasks(heap_);
   const bool is_logging = isolate->log_object_relocation();
