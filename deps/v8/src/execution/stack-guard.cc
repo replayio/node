@@ -171,7 +171,10 @@ void StackGuard::RequestInterrupt(InterruptFlag flag) {
   // it reaches next. Requested by that thread itself, as a worker's
   // process.exit() does, that is the next stack check in the same code, which
   // the replay reaches the same way; requested from another thread, it is a
-  // point the replay can't reproduce.
+  // point the replay can't reproduce. Inside wasm the next check can depend on
+  // the tier, since TurboFan drops some of the checks Liftoff has, so wasm
+  // that keeps running after an import requested termination can stop at a
+  // different point when replaying.
   if (flag == TERMINATE_EXECUTION &&
       isolate_->thread_id() != ThreadId::Current()) {
     recordreplay::InvalidateRecording(

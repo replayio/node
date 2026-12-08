@@ -221,6 +221,19 @@ void UntrackReplayGCRelease(Isolate* isolate, int id) {
   data->gc_releases().erase(it);
 }
 
+void DropReplayGCReleaseKeepAlive(Isolate* isolate, int id) {
+  if (!id || !recordreplay::IsReplaying()) return;
+  ReplayIsolateData* data =
+      reinterpret_cast<i::Isolate*>(isolate)->replay_data();
+  // Gone once the heap's tear down has started, along with the releases.
+  if (!data) return;
+  auto it = data->gc_releases().find(id);
+  // An id untracked at a point which does not replay has no release left.
+  if (it != data->gc_releases().end() && it->second) {
+    it->second->DropKeepAlive();
+  }
+}
+
 void ClearReplayGCReleases(Isolate* isolate) {
   if (!recordreplay::IsRecordingOrReplaying()) return;
   // Also when nothing was tracked yet, so that nothing is afterwards.

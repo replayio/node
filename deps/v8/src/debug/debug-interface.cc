@@ -1071,11 +1071,20 @@ MaybeLocal<UnboundScript> CompileInspectorScript(Isolate* v8_isolate,
 
 #if V8_ENABLE_WEBASSEMBLY
 void EnterDebuggingForIsolate(Isolate* v8_isolate) {
+  // Replay: wasm isn't debugged when recording or replaying. Going into
+  // debugging throws away the isolate's wasm code, and the next call of each
+  // function compiles it again, lazily and for debugging. Replay's own
+  // inspector session enables the debugger on the main thread, so wasm there
+  // would run as debug code, unlike on workers or with Replay's session
+  // installed only when replaying. A debugger the program attaches itself
+  // can't pause in wasm then (see RecordReplayRefusesWasmBreaks).
+  if (recordreplay::IsRecordingOrReplaying()) return;
   i::Isolate* isolate = reinterpret_cast<i::Isolate*>(v8_isolate);
   i::wasm::GetWasmEngine()->EnterDebuggingForIsolate(isolate);
 }
 
 void LeaveDebuggingForIsolate(Isolate* v8_isolate) {
+  if (recordreplay::IsRecordingOrReplaying()) return;
   i::Isolate* isolate = reinterpret_cast<i::Isolate*>(v8_isolate);
   i::wasm::GetWasmEngine()->LeaveDebuggingForIsolate(isolate);
 }

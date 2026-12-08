@@ -127,6 +127,8 @@ class ReplayGCRelease {
   virtual ~ReplayGCRelease() = default;
   virtual void Unlink() {}
   virtual void Run() = 0;
+  // See DropReplayGCReleaseKeepAlive().
+  virtual void DropKeepAlive() {}
 };
 
 // Returns the id to pass to the functions below, or 0 when not recording or
@@ -141,6 +143,12 @@ V8_EXPORT void NoteReplayGCReleaseCollected(Isolate* isolate, int id);
 // Deletes the release without running it, where the object is deleted, e.g.
 // by its owner.
 V8_EXPORT void UntrackReplayGCRelease(Isolate* isolate, int id);
+// When replaying, lets the release stop keeping its object alive, for a
+// release which no longer needs it. Unlike UntrackReplayGCRelease(), the
+// release stays, so that both sides have the same releases at each GC poll.
+// Does nothing for an id without a release, which includes the release a poll
+// is running: deleting it once it returns drops what it keeps.
+V8_EXPORT void DropReplayGCReleaseKeepAlive(Isolate* isolate, int id);
 // Deletes every release without running it, when the embedder tears down
 // what the releases refer to. Nothing is tracked afterwards.
 V8_EXPORT void ClearReplayGCReleases(Isolate* isolate);
