@@ -4120,14 +4120,15 @@ MaybeDirectHandle<SharedFunctionInfo> GetSharedFunctionInfoForScriptImpl(
     maybe_result = lookup_result.toplevel_sfi();
     is_compiled_scope = lookup_result.is_compiled_scope();
 
-    // Replaying turns the compilation cache off (api.cc), so a script the
-    // replay compiles into is only ever one the recording found (below).
+    // The replay's script cache finds nothing (CompilationCache::LookupScript),
+    // so a script the replay compiles into is only ever one the recording
+    // found (below).
     CHECK(!recordreplay::IsReplaying() || maybe_script.is_null());
 
-    // The compilation cache isn't enabled when replaying, but we still need
-    // to record/replay whether a script was found when recording so that the
-    // same scripts are created at the same points. The SFI will need to be
-    // recompiled when replaying but that's fine when the right script ID is used.
+    // The replay doesn't use the compilation cache, but we still need to
+    // record/replay whether a script was found when recording so that the
+    // same scripts are created at the same points. The replay compiles into
+    // the script with the recorded id, without reserving a new id.
     // (Chromium feature gate: "values")
     if (record_cache_lookups) {
       int script_id = v8::UnboundScript::kNoScriptId;
