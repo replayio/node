@@ -2359,7 +2359,10 @@ void AsyncCompileJob::InitializeIsolateSpecificInfo(Isolate* isolate) {
           isolate->global_handles()->Create(*isolate->GetIncumbentContext()),
       .context_id_ = isolate->GetOrRegisterRecorderContextId(native_context),
       .foreground_task_runner_ = platform->GetForegroundTaskRunner(v8_isolate)};
-  if (recordreplay::IsRecordingOrReplaying()) {
+  // A compile in a pause, with events disallowed, isn't part of the recording,
+  // so its tasks run as ordinary foreground tasks.
+  if (recordreplay::IsRecordingOrReplaying() &&
+      !recordreplay::AreEventsDisallowed()) {
     record_replay_ordered_id_ =
         GetWasmEngine()->NextRecordReplayOrderedTaskId(isolate);
   }
@@ -3910,15 +3913,13 @@ void CompilationStateImpl::CommitCompilationUnits(
     compilation_unit_queues_.AddUnits(baseline_units, top_tier_units,
                                       native_module_->module());
   }
-  if (v8_flags.wasm_num_compilation_tasks > 0) {
-    if (!baseline_units.empty()) {
-      DCHECK(baseline_compile_job_->IsValid());
-      baseline_compile_job_->NotifyConcurrencyIncrease();
-    }
-    if (!top_tier_units.empty()) {
-      DCHECK(top_tier_compile_job_->IsValid());
-      top_tier_compile_job_->NotifyConcurrencyIncrease();
-    }
+  if (!baseline_units.empty()) {
+    DCHECK(baseline_compile_job_->IsValid());
+    baseline_compile_job_->NotifyConcurrencyIncrease();
+  }
+  if (!top_tier_units.empty()) {
+    DCHECK(top_tier_compile_job_->IsValid());
+    top_tier_compile_job_->NotifyConcurrencyIncrease();
   }
 }
 
@@ -3933,9 +3934,7 @@ void CompilationStateImpl::AddTopTierPriorityCompilationUnit(
   // We should not have a {CodeSpaceWriteScope} open at this point, as
   // {NotifyConcurrencyIncrease} can spawn new threads which could inherit PKU
   // permissions (which would be a security issue).
-  if (v8_flags.wasm_num_compilation_tasks > 0) {
-    top_tier_compile_job_->NotifyConcurrencyIncrease();
-  }
+  top_tier_compile_job_->NotifyConcurrencyIncrease();
 }
 
 CompilationUnitQueues::Queue* CompilationStateImpl::GetQueueForCompileTask(

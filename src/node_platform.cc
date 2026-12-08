@@ -414,6 +414,10 @@ void PerIsolatePlatformData::FlushRecordReplayOrderedTasks(
 // nothing has finished, which happens at other times when replaying. What the
 // recording records is which of them each flush ran, in order, and a replay
 // runs the same tasks at the same flushes, waiting for each one to be posted.
+// A wasm compile deleted while its background work may still post a task, by
+// Isolate::ContextDisposedNotification or a stream aborted after it ended,
+// could leave a replay waiting for a task its compile never posts. Node does
+// neither.
 bool PerIsolatePlatformData::RunRecordReplayOrderedTasks() {
   std::vector<std::unique_ptr<Task>> tasks;
   if (!v8::recordreplay::IsReplaying()) {

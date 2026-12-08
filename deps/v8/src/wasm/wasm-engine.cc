@@ -356,13 +356,13 @@ std::shared_ptr<NativeModule> NativeModuleCache::MaybeGetNativeModule(
     base::MutexGuard lock(&mutex_);
     Key key{PrefixHash(wire_bytes), compile_imports, wire_bytes};
     auto it = map_.find(key);
-    if (it == map_.end()) {
-      map_.emplace(key, std::nullopt);
-      return nullptr;
-    }
-    // Another thread is compiling these bytes: compile them too rather than
-    // wait for it, and let {Update} keep whichever module comes first.
-    if (!it->second.has_value()) return nullptr;
+    // Unlike upstream, a miss leaves no entry saying these bytes are being
+    // compiled. Nothing waits for one in this mode: another compile of the same
+    // bytes compiles them too, and {Update} keeps whichever module comes first.
+    // And {Erase} never runs here, so an entry left by a compile abandoned
+    // before {Update}, such as a terminated worker's, would outlive the bytes
+    // its key points to.
+    if (it == map_.end() || !it->second.has_value()) return nullptr;
     // {record_replay_kept_alive_} holds every cached module, so this is set.
     std::shared_ptr<NativeModule> shared_native_module =
         it->second.value().lock();
@@ -401,6 +401,11 @@ std::shared_ptr<NativeModule> NativeModuleCache::MaybeGetNativeModule(
         return shared_native_module;
       }
     }
+    // When recording or replaying, compiles look modules up and update the
+    // cache on the isolate's thread (see AsyncCompileJob::DoPrepareNativeModule),
+    // so waiting here could wait on the thread that has to make the update.
+    // Compile the bytes too, and let {Update} keep whichever module comes first.
+    if (recordreplay::IsRecordingOrReplaying()) return nullptr;
     // TODO(11858): This deadlocks in predictable mode, because there is only a
     // single thread.
     cache_cv_.Wait(&mutex_);
