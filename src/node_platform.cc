@@ -320,7 +320,7 @@ void WorkerThreadsTaskRunner::BlockingDrain() {
 
 void WorkerThreadsTaskRunner::Shutdown() {
   pending_worker_tasks_.Lock().Stop();
-  if (delayed_task_scheduler_) {
+  if (!record_replay_unordered_) {
     delayed_task_scheduler_->Stop();
   }
   for (size_t i = 0; i < threads_.size(); i++) {
