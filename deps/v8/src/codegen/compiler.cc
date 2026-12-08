@@ -4398,17 +4398,9 @@ MaybeDirectHandle<JSFunction> Compiler::GetWrappedFunction(
   bool can_consume_code_cache =
       compile_options & ScriptCompiler::kConsumeCodeCache;
   CompilationCache* compilation_cache = isolate->compilation_cache();
-  // A cache hit compiles no new script, and the replay doesn't use the cache
-  // (api.cc), so it would create a script the recording didn't. Unlike
-  // GetSharedFunctionInfoForScriptImpl, which records whether its lookup found
-  // a script, a recording doesn't look wrapped functions up at all.
-  const bool use_compilation_cache = !recordreplay::IsRecordingOrReplaying();
   // First check per-isolate compilation cache.
-  CompilationCacheScript::LookupResult lookup_result;
-  if (use_compilation_cache) {
-    lookup_result =
-        compilation_cache->LookupScript(source, script_details, language_mode);
-  }
+  CompilationCacheScript::LookupResult lookup_result =
+      compilation_cache->LookupScript(source, script_details, language_mode);
   maybe_result = lookup_result.toplevel_sfi();
   if (recordreplay::IsRecording()) {
     // Whether this lookup found a function isn't recorded, and the replay
@@ -4435,9 +4427,7 @@ MaybeDirectHandle<JSFunction> Compiler::GetWrappedFunction(
       if (is_compiled_scope.is_compiled()) {
         consuming_code_cache_succeeded = true;
         // Promote to per-isolate compilation cache.
-        if (use_compilation_cache) {
-          compilation_cache->PutScript(source, language_mode, result);
-        }
+        compilation_cache->PutScript(source, language_mode, result);
       }
     }
     if (!consuming_code_cache_succeeded) {
@@ -4491,7 +4481,7 @@ MaybeDirectHandle<JSFunction> Compiler::GetWrappedFunction(
     is_compiled_scope = result->is_compiled_scope(isolate);
     script = Handle<Script>(Cast<Script>(result->script()), isolate);
     // Add the result to the isolate cache if there's no context extension.
-    if (use_compilation_cache && maybe_outer_scope_info.is_null()) {
+    if (maybe_outer_scope_info.is_null()) {
       compilation_cache->PutScript(source, language_mode, result);
     }
   }
