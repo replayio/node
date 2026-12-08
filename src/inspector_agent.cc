@@ -555,6 +555,10 @@ void ThrowUninitializedInspectorError(Environment* env) {
 
 }  // namespace
 
+std::string RecordReplayScriptNameToURL(const std::string& name) {
+  return IsFilePath(name) ? node::url::FromFilePath(name) : name;
+}
+
 class NodeInspectorClient : public V8InspectorClient {
  public:
   explicit NodeInspectorClient(node::Environment* env, bool is_main)
@@ -674,6 +678,10 @@ class NodeInspectorClient : public V8InspectorClient {
   }
 
   void disconnectFrontend(int session_id) {
+    if (session_id == kRecordReplaySessionId) {
+      record_replay_channel_.reset();
+      return;
+    }
     auto it = channels_.find(session_id);
     if (it == channels_.end())
       return;
@@ -691,6 +699,10 @@ class NodeInspectorClient : public V8InspectorClient {
   }
 
   void dispatchMessageFromFrontend(int session_id, const StringView& message) {
+    if (session_id == kRecordReplaySessionId) {
+      record_replay_channel_->dispatchProtocolMessage(message);
+      return;
+    }
     channels_[session_id]->dispatchProtocolMessage(message);
   }
 
@@ -828,6 +840,27 @@ class NodeInspectorClient : public V8InspectorClient {
     return !channels_.empty();
   }
 
+  // Replay's own session (Agent::RecordReplayConnect) only connects to handle
+  // the replay's commands, normally only when replaying. It is kept out of
+  // channels_, so that node neither counts it as an attached debugger (e.g.
+  // running V8's console methods from consoleCall) nor sends it node's own
+  // notifications, and the user's sessions are stored as when recording. It
+  // has no worker manager, so it doesn't attach to workers either.
+  static constexpr int kRecordReplaySessionId = -1;
+
+  int RecordReplayConnectFrontend(
+      std::unique_ptr<InspectorSessionDelegate> delegate) {
+    CHECK(!record_replay_channel_);
+    record_replay_channel_ =
+        std::make_unique<ChannelImpl>(env_,
+                                      client_,
+                                      /* worker_manager */ nullptr,
+                                      std::move(delegate),
+                                      getThreadHandle(),
+                                      /* prevent_shutdown */ false);
+    return kRecordReplaySessionId;
+  }
+
  private:
   bool shouldRunMessageLoop() {
     if (waiting_for_frontend_)
@@ -862,6 +895,25 @@ class NodeInspectorClient : public V8InspectorClient {
     return platform->CurrentClockTimeMillis();
   }
 
+  // V8 otherwise takes these ids, such as the debuggerId a Debugger.enable
+  // returns, from the isolate's random number generator, which the replay
+  // doesn't draw from in the same order as the recording. The id is recorded
+  // instead. Ids for Replay's own work, which runs with events disallowed,
+  // still come from V8.
+  int64_t generateUniqueId() override {
+    if (!v8::recordreplay::IsRecordingOrReplaying() ||
+        v8::recordreplay::AreEventsDisallowed()) {
+      return 0;
+    }
+    int64_t id = 0;
+    {
+      v8::replayio::AutoPassThroughEvents pass_through;
+      CHECK_EQ(uv_random(nullptr, nullptr, &id, sizeof(id), 0, nullptr), 0);
+    }
+    return static_cast<int64_t>(v8::recordreplay::RecordReplayValue(
+        "NodeInspectorClient::generateUniqueId", static_cast<uintptr_t>(id)));
+  }
+
   std::unique_ptr<StringBuffer> resourceNameToUrl(
       const StringView& resource_name_view) override {
     std::string resource_name =
@@ -881,6 +933,7 @@ class NodeInspectorClient : public V8InspectorClient {
   std::unordered_map<void*, TimerWrapHandle> timers_;
   std::unordered_map<int, std::unique_ptr<ChannelImpl>> channels_;
   int next_session_id_ = 1;
+  std::unique_ptr<ChannelImpl> record_replay_channel_;
   bool waiting_for_resume_ = false;
   bool waiting_for_frontend_ = false;
   bool waiting_for_sessions_disconnect_ = false;
@@ -1014,8 +1067,7 @@ std::unique_ptr<InspectorSession> Agent::Connect(
       new SameThreadInspectorSession(session_id, client_));
 }
 
-std::unique_ptr<InspectorSession> Agent::RecordReplayConnect(
-    std::unique_ptr<InspectorSessionDelegate> delegate) {
+void Agent::RecordReplayCreateClient() {
   CHECK(v8::recordreplay::IsRecordingOrReplaying());
   CHECK(parent_env_->is_main_thread());
   // Created with events allowed, like Start() does: the client's thread handle
@@ -1029,11 +1081,15 @@ std::unique_ptr<InspectorSession> Agent::RecordReplayConnect(
                                                     /* is_main */ true);
     record_replay_owns_client_ = true;
   }
+}
 
+std::unique_ptr<InspectorSession> Agent::RecordReplayConnect(
+    std::unique_ptr<InspectorSessionDelegate> delegate) {
+  CHECK(v8::recordreplay::IsRecordingOrReplaying());
+  CHECK_NOT_NULL(client_);
   v8::replayio::AutoMarkReplayCode mark;
   v8::replayio::AutoDisallowEvents disallow("Agent::RecordReplayConnect");
-  int session_id = client_->connectFrontend(std::move(delegate),
-                                            /* prevent_shutdown */ false);
+  int session_id = client_->RecordReplayConnectFrontend(std::move(delegate));
   return std::unique_ptr<InspectorSession>(
       new SameThreadInspectorSession(session_id, client_));
 }
