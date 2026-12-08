@@ -1076,10 +1076,8 @@ void EnterDebuggingForIsolate(Isolate* v8_isolate) {
   // function compiles it again, lazily and for debugging. Replay's own
   // inspector session enables the debugger on the main thread, so wasm there
   // would run as debug code, unlike on workers or with Replay's session
-  // installed only when replaying. So a debugger the program attaches itself
-  // while recording can't rely on wasm breakpoints or stepping: TurboFan code
-  // replaces breakpoint code, and a function already in TurboFan never gets
-  // its breakpoints.
+  // installed only when replaying. A debugger the program attaches itself
+  // can't pause in wasm then (see RecordReplayRefusesWasmBreaks).
   if (recordreplay::IsRecordingOrReplaying()) return;
   i::Isolate* isolate = reinterpret_cast<i::Isolate*>(v8_isolate);
   i::wasm::GetWasmEngine()->EnterDebuggingForIsolate(isolate);
