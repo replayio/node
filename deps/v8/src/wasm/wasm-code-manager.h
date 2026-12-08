@@ -453,11 +453,6 @@ class V8_EXPORT_PRIVATE WasmCode final {
     DCHECK_LE(code_comments_offset, unpadded_binary_size);
     DCHECK_LE(constant_pool_offset, unpadded_binary_size);
     DCHECK_LE(jump_table_info_offset, unpadded_binary_size);
-    // Keep WasmCode objects around forever to avoid problems with them being
-    // destroyed at non-deterministic points.
-    if (recordreplay::IsRecordingOrReplaying("leak-references", "WasmCode")) {
-      IncRef();
-    }
   }
 
   std::unique_ptr<const uint8_t[]> ConcatenateBytes(
@@ -1259,6 +1254,7 @@ class V8_EXPORT_PRIVATE WasmCodeManager final {
       std::shared_ptr<const WasmModule> module);
 
   V8_WARN_UNUSED_RESULT VirtualMemory TryAllocate(size_t size);
+  size_t CommitLimit() const;
   void Commit(base::AddressRegion);
   void Decommit(base::AddressRegion);
 

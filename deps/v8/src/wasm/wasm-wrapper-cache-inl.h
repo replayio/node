@@ -14,6 +14,7 @@
 
 #include <vector>
 
+#include "include/replayio.h"
 #include "src/codegen/assembler-inl.h"
 #include "src/codegen/flush-instruction-cache.h"
 #include "src/common/code-memory-access-inl.h"
@@ -116,7 +117,6 @@ WasmCode* WasmWrapperCache<CacheKey>::ModificationScope::AddWrapper(
 
 template <typename CacheKey>
 void WasmWrapperCache<CacheKey>::LogForIsolate(Isolate* isolate) {
-  WasmWrapperCacheOrderedScope ordered(record_replay_ordered_lock_);
   base::MutexGuard lock(&mutex_);
   for (const auto& entry : codes_) {
     entry.second->LogCode(isolate, "", -1);  // No source URL, no ScriptId.
@@ -125,7 +125,6 @@ void WasmWrapperCache<CacheKey>::LogForIsolate(Isolate* isolate) {
 
 template <typename CacheKey>
 void WasmWrapperCache<CacheKey>::Free(std::vector<WasmCode*>& wrappers) {
-  WasmWrapperCacheOrderedScope ordered(record_replay_ordered_lock_);
   base::MutexGuard lock(&mutex_);
   if (codes_.empty() || wrappers.empty()) return;
   // {WasmCodeAllocator::FreeCode()} wants code objects to be sorted.
@@ -163,9 +162,6 @@ WasmWrapperCache<CacheKey>::GetCompiled(Isolate* isolate, CacheKey cache_key) {
 
   std::shared_ptr<wasm::WasmWrapperHandle> wrapper_handle;
   {
-    // Only the lookup is ordered: the ordered lock isn't recursive when
-    // replaying, and CacheCompiledWrapper takes it again to publish.
-    WasmWrapperCacheOrderedScope ordered(record_replay_ordered_lock_);
     base::MutexGuard lock(&mutex_);
 
     auto it = entry_map_.find(cache_key);
@@ -177,6 +173,9 @@ WasmWrapperCache<CacheKey>::GetCompiled(Isolate* isolate, CacheKey cache_key) {
     }
   }
 
+  // Whether this thread finds another isolate's wrapper, and so compiles one
+  // or not, depends on the threads' timing, which doesn't replay.
+  replayio::AutoDisallowEvents disallow("WasmWrapperCache::GetCompiled");
   auto [result, code_kind] = CompileWrapper(isolate, cache_key);
   return CacheCompiledWrapper(isolate, std::move(result), code_kind, cache_key,
                               wrapper_handle);

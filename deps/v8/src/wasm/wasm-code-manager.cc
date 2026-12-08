@@ -9,6 +9,7 @@
 #include <numeric>
 #include <optional>
 
+#include "include/replayio.h"
 #include "src/base/atomicops.h"
 #include "src/base/build_config.h"
 #include "src/base/iterator.h"
@@ -919,8 +920,7 @@ base::Vector<uint8_t> WasmCodeAllocator::AllocateForCodeInRegion(
     }
     committed_code_space_.fetch_add(commit_end - commit_start);
     // Committed code cannot grow bigger than maximum code space size.
-    DCHECK_LE(committed_code_space_.load(),
-              v8_flags.wasm_max_committed_code_mb * MB);
+    DCHECK_LE(committed_code_space_.load(), code_manager->CommitLimit());
   }
   DCHECK(IsAligned(code_space.begin(), kCodeAlignment));
   generated_code_size_.fetch_add(code_space.size(), std::memory_order_relaxed);
@@ -2214,6 +2214,20 @@ bool WasmCodeManager::CanRegisterUnwindInfoForNonABICompliantCodeRange() {
 }
 #endif  // V8_OS_WIN64
 
+size_t WasmCodeManager::CommitLimit() const {
+  // A replay can't always free code as early as the recording did. The code
+  // GC waits for every isolate to report its live code, and one idle in its
+  // event loop wakes only where it did when recording. The recording kept to
+  // the configured limit, so the replay only keeps to V8's process-wide
+  // ceiling. A replay of a program which keeps flushing its code while another
+  // isolate idles can still reach that.
+  if (recordreplay::IsReplaying()) {
+    return std::max(max_committed_code_space_,
+                    size_t{kMaxCommittedWasmCodeMB} * MB);
+  }
+  return max_committed_code_space_;
+}
+
 void WasmCodeManager::Commit(base::AddressRegion region) {
   DCHECK(IsAligned(region.begin(), CommitPageSize()));
   DCHECK(IsAligned(region.size(), CommitPageSize()));
@@ -2221,8 +2235,9 @@ void WasmCodeManager::Commit(base::AddressRegion region) {
   // {total_committed_code_space_}.
   size_t old_value = total_committed_code_space_.load();
   while (true) {
-    DCHECK_GE(max_committed_code_space_, old_value);
-    if (region.size() > max_committed_code_space_ - old_value) {
+    size_t limit = CommitLimit();
+    DCHECK_GE(limit, old_value);
+    if (region.size() > limit - old_value) {
       auto oom_detail = base::FormattedString{}
                         << "trying to commit " << region.size()
                         << ", already committed " << old_value;
@@ -2541,6 +2556,9 @@ std::shared_ptr<NativeModule> WasmCodeManager::NewNativeModule(
 
   if (total_committed_code_space_.load() >
       critical_committed_code_space_.load()) {
+    // The committed size depends on what the code GC freed, which isn't the
+    // same when replaying.
+    replayio::AutoDisallowEvents disallow("WasmCodeManager::NewNativeModule");
     // Flush Liftoff code and record the flushed code size.
     if (v8_flags.flush_liftoff_code) {
       wasm::GetWasmEngine()->FlushLiftoffCode();
@@ -2550,9 +2568,17 @@ std::shared_ptr<NativeModule> WasmCodeManager::NewNativeModule(
           MemoryPressureLevel::kCritical, true);
     }
     size_t committed = total_committed_code_space_.load();
-    DCHECK_GE(max_committed_code_space_, committed);
-    critical_committed_code_space_.store(
-        committed + (max_committed_code_space_ - committed) / 2);
+    // Past the configured limit, which only a replay can be (see
+    // CommitLimit), the next flush is halfway to the ceiling, so that the
+    // replay doesn't flush for every module. Until then it flushes by the same
+    // rule as the recording. The threshold stays that high once the code GC
+    // catches up, so after one excursion past the limit the replay flushes far
+    // less often than the recording, which costs only memory.
+    size_t limit = committed < max_committed_code_space_
+                       ? max_committed_code_space_
+                       : CommitLimit();
+    DCHECK_GE(limit, committed);
+    critical_committed_code_space_.store(committed + (limit - committed) / 2);
   }
 
   // On 32-bit platforms where no far jumps are needed between code spaces, use
