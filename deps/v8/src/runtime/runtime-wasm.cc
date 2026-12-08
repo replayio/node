@@ -599,6 +599,22 @@ RUNTIME_FUNCTION(Runtime_IsWasmExternalFunction) {
       WasmExternalFunction::IsWasmExternalFunction(args[0]));
 }
 
+// Called while recording or replaying when an import returns to wasm with an
+// interrupt requested. A termination the thread requested for itself during
+// the import (a worker calling process.reallyExit()) is taken here rather than
+// at the next stack check, which depends on how the calling wasm function was
+// compiled: TurboFan drops the entry check of leaf functions and the checks of
+// loops with small static trip counts, so it runs on further than Liftoff
+// would, and the replay doesn't tier up at the same time as the recording.
+// Other interrupts stay pending for the next stack check.
+RUNTIME_FUNCTION(Runtime_RecordReplayWasmImportReturned) {
+  DCHECK_EQ(0, args.length());
+  if (isolate->stack_guard()->HasTerminationRequest()) {
+    return isolate->TerminateExecution();
+  }
+  return ReadOnlyRoots(isolate).undefined_value();
+}
+
 RUNTIME_FUNCTION(Runtime_TierUpWasmToJSWrapper) {
   HandleScope scope(isolate);
   DCHECK_EQ(1, args.length());
