@@ -2291,8 +2291,7 @@ class AsyncCompileJob::CompileTask : public CancelableTask {
         job_(job),
         on_foreground_(on_foreground),
         record_replay_ordered_id_(
-            on_foreground ? job->record_replay_ordered_id_ : 0),
-        record_replay_non_deterministic_(job->record_replay_paused_) {}
+            on_foreground ? job->record_replay_ordered_id_ : 0) {}
 
   ~CompileTask() override {
     if (job_ != nullptr && on_foreground_) ResetPendingForegroundTask();
@@ -2300,9 +2299,6 @@ class AsyncCompileJob::CompileTask : public CancelableTask {
 
   void RunInternal() final {
     if (!job_) return;
-    // A compile started in a pause stops at its first task: settling it later
-    // would run its promise's reactions outside the pause.
-    if (record_replay_non_deterministic_) return;
     if (on_foreground_) ResetPendingForegroundTask();
     job_->step_->Run(job_, on_foreground_);
     // After execution, reset {job_} such that we don't try to reset the pending
@@ -2319,16 +2315,11 @@ class AsyncCompileJob::CompileTask : public CancelableTask {
     return record_replay_ordered_id_;
   }
 
-  bool IsRecordReplayNonDeterministic() const override {
-    return record_replay_non_deterministic_;
-  }
-
  private:
   // {job_} will be cleared to cancel a pending task.
   AsyncCompileJob* job_;
   bool on_foreground_;
   const uint64_t record_replay_ordered_id_;
-  const bool record_replay_non_deterministic_;
 
   void ResetPendingForegroundTask() const {
     DCHECK_EQ(this, job_->pending_foreground_task_);
@@ -2368,15 +2359,10 @@ void AsyncCompileJob::InitializeIsolateSpecificInfo(Isolate* isolate) {
           isolate->global_handles()->Create(*isolate->GetIncumbentContext()),
       .context_id_ = isolate->GetOrRegisterRecorderContextId(native_context),
       .foreground_task_runner_ = platform->GetForegroundTaskRunner(v8_isolate)};
+  // Never with events disallowed: see WasmEngine::AsyncCompile.
   if (recordreplay::IsRecordingOrReplaying()) {
-    // A compile in a pause, with events disallowed, isn't part of the
-    // recording: it takes no id, and its tasks, which do nothing, go to the
-    // unrecorded queue (see CompileTask::RunInternal).
-    record_replay_paused_ = recordreplay::AreEventsDisallowed();
-    if (!record_replay_paused_) {
-      record_replay_ordered_id_ =
-          GetWasmEngine()->NextRecordReplayOrderedTaskId(isolate);
-    }
+    record_replay_ordered_id_ =
+        GetWasmEngine()->NextRecordReplayOrderedTaskId(isolate);
   }
   CHECK(!has_isolate_specific_info_.exchange(true, std::memory_order_release));
 }

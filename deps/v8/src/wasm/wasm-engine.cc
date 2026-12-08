@@ -509,9 +509,10 @@ void NativeModuleCache::Erase(NativeModule* native_module) {
   size_t prefix_hash = PrefixHash(native_module->wire_bytes());
   Key key{prefix_hash, native_module->compile_imports(),
           native_module->wire_bytes()};
-  // When recording or replaying, compiles of the same bytes don't wait for
-  // each other (see MaybeGetNativeModule), so the entry may be another live
-  // module's, which {Update} kept instead of this one.
+  // When recording or replaying without this cache's record/replay mode,
+  // compiles of the same bytes don't wait for each other (see
+  // MaybeGetNativeModule), so the entry may be another live module's, which
+  // {Update} kept instead of this one.
   if (recordreplay::IsRecordingOrReplaying()) {
     auto it = map_.find(key);
     if (it != map_.end() && it->second.has_value() &&
@@ -905,6 +906,18 @@ void WasmEngine::AsyncInstantiate(
   }
 }
 
+namespace {
+// A compile in a pause, with events disallowed, isn't part of the recording.
+// It compiles synchronously, as without async compilation, so none of it is
+// left to run once the pause is over. A streaming compile still finishes when
+// its bytes have all been fed to it.
+bool CompileAsynchronously() {
+  return v8_flags.wasm_async_compilation &&
+         !(recordreplay::IsRecordingOrReplaying() &&
+           recordreplay::AreEventsDisallowed());
+}
+}  // namespace
+
 void WasmEngine::AsyncCompile(
     Isolate* isolate, WasmEnabledFeatures enabled,
     CompileTimeImports compile_imports,
@@ -914,7 +927,7 @@ void WasmEngine::AsyncCompile(
   int compilation_id = next_compilation_id_.fetch_add(1);
   TRACE_EVENT1("v8.wasm", "wasm.AsyncCompile", "id", compilation_id);
 
-  if (!v8_flags.wasm_async_compilation || v8_flags.wasm_jitless) {
+  if (!CompileAsynchronously() || v8_flags.wasm_jitless) {
     // Asynchronous compilation disabled; fall back on synchronous compilation.
     ErrorThrower thrower(isolate, api_method_name_for_errors);
     MaybeDirectHandle<WasmModuleObject> module_object;
@@ -974,7 +987,7 @@ std::shared_ptr<StreamingDecoder> WasmEngine::StartStreamingCompilation(
   int compilation_id = next_compilation_id_.fetch_add(1);
   TRACE_EVENT1("v8.wasm", "wasm.StartStreamingCompilation", "id",
                compilation_id);
-  if (v8_flags.wasm_async_compilation) {
+  if (CompileAsynchronously()) {
     AsyncCompileJob* job = CreateAsyncCompileJob(
         enabled, std::move(compile_imports), {}, api_method_name,
         std::move(resolver), compilation_id);

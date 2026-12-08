@@ -305,7 +305,6 @@ class AsyncCompileJob {
   // foreground tasks. It is shared by all of them, since the job has at most
   // one pending at a time.
   uint64_t record_replay_ordered_id_ = 0;
-  bool record_replay_paused_ = false;
 };
 
 // The main purpose of this class is to copy the feedback vectors that live in
