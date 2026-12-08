@@ -25,8 +25,9 @@ inline bool CheckReplayOwned() {
 // Chromium installs Replay's inspector session only when replaying (unless
 // the replay-only-command-handling feature is disabled), and the driver
 // gathers console message contents, previews and frames (OnConsoleMessage)
-// only when replaying. Node installs the session on both sides, but the
-// session's work runs with events disallowed, so none of it is recorded.
+// only when replaying. Node's session connects when a replay command first
+// needs it, and its work runs with events disallowed, so none of it is
+// recorded.
 // User JS run from there would change the program's state where the
 // recording didn't, so Replay's session has to behave as if it weren't
 // attached: describing a value for it skips anything that would run user JS.

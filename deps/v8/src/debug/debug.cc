@@ -6,6 +6,7 @@
 
 #include <memory>
 #include <optional>
+#include <set>
 #include <unordered_map>
 
 #include "include/replayio.h"
@@ -4104,16 +4105,22 @@ bool RecordReplayIsDivergentUserJSWithoutPause(
          RecordReplayHasRegisteredScript(Cast<Script>(shared->script()));
 }
 
+static v8::replayio::ScriptNameToURL gRecordReplayScriptNameToURL;
+
+// The URL the replay knows a script by, which is the one Debugger.scriptParsed
+// reports: its sourceURL comment, or else its name as the embedder's inspector
+// turns it into a URL.
 static std::string RecordReplayScriptURL(Tagged<Script> script) {
+  if (IsString(script->source_url()) &&
+      Cast<String>(script->source_url())->length() > 0) {
+    return Cast<String>(script->source_url())->ToCString().get();
+  }
   if (IsUndefined(script->name())) {
     return "";
   }
   std::unique_ptr<char[]> name = Cast<String>(script->name())->ToCString();
-  std::string name_str(name.get());
-  if (name_str.find("file://") == 0) {
-    return name_str;
-  }
-  return std::string("file://") + name_str;
+  return gRecordReplayScriptNameToURL ? gRecordReplayScriptNameToURL(name.get())
+                                      : name.get();
 }
 
 // Tells the recorder about a registered script.
@@ -4142,6 +4149,10 @@ extern bool gRecordReplayHasCheckpoint;
 // recorder only takes sources from the first checkpoint on.
 static std::vector<int>* gRecordReplayScriptsBeforeFirstCheckpoint;
 
+// Ids of the registered scripts that name a source map (see
+// replayio::GetSourceMappedScripts).
+static std::set<int>* gRecordReplaySourceMappedScripts;
+
 static void RecordReplayRegisterScript(DirectHandle<Script> script) {
   CHECK(IsMainThread());
 
@@ -4158,6 +4169,16 @@ static void RecordReplayRegisterScript(DirectHandle<Script> script) {
 
   (*gRecordReplayScripts)[script->id()] =
     Eternal<Value>((v8::Isolate*)isolate, v8::Utils::ToLocal(script));
+
+  // The scripts the inspector would report a source map URL for in
+  // Debugger.scriptParsed. The URL comes from the parse, which is done by now.
+  if (script->IsSubjectToDebugging() && IsString(script->source_mapping_url()) &&
+      Cast<String>(script->source_mapping_url())->length() > 0) {
+    if (!gRecordReplaySourceMappedScripts) {
+      gRecordReplaySourceMappedScripts = new std::set<int>;
+    }
+    gRecordReplaySourceMappedScripts->insert(script->id());
+  }
 
   // Registered scripts (Pause / CountStackFrames) are exactly the instrumented
   // ones, so that every frame instrumentation pushes is counted and none other.
@@ -4696,6 +4717,46 @@ void FunctionCallbackRecordReplayIgnoreScript(const FunctionCallbackInfo<Value>&
   callArgs.GetReturnValue().Set(rv);
 }
 
+namespace replayio {
+
+void SetScriptNameToURL(ScriptNameToURL callback) {
+  i::gRecordReplayScriptNameToURL = callback;
+}
+
+std::vector<SourceMappedScript> GetSourceMappedScripts(Isolate* v8isolate,
+                                                       int only_id) {
+  CHECK(IsMainThread());
+  std::vector<SourceMappedScript> scripts;
+  if (!i::gRecordReplaySourceMappedScripts) {
+    return scripts;
+  }
+  i::Isolate* isolate = reinterpret_cast<i::Isolate*>(v8isolate);
+  auto string_or_empty = [&](i::Tagged<i::Object> value) {
+    return Utils::ToLocal(i::direct_handle(
+        IsString(value) ? i::Cast<i::String>(value)
+                        : i::ReadOnlyRoots(isolate).empty_string(),
+        isolate));
+  };
+  auto add = [&](int id) {
+    i::DirectHandle<i::Script> script = i::GetScript(isolate, id);
+    scripts.push_back({id, string_or_empty(script->name()),
+                       string_or_empty(script->source_url()),
+                       string_or_empty(script->source_mapping_url())});
+  };
+  if (only_id >= 0) {
+    if (i::gRecordReplaySourceMappedScripts->count(only_id)) {
+      add(only_id);
+    }
+    return scripts;
+  }
+  for (int id : *i::gRecordReplaySourceMappedScripts) {
+    add(id);
+  }
+  return scripts;
+}
+
+}  // namespace replayio
+
 void FunctionCallbackRecordReplayAssert(const FunctionCallbackInfo<Value>& callArgs) {
   if (!recordreplay::IsRecordingOrReplaying()) {
     return;
@@ -4749,11 +4810,7 @@ void FunctionCallbackRecordReplayGetCurrentError(const FunctionCallbackInfo<Valu
       i::indirect_handle(i::MessageHandler::GetMessage(isolate, msg), isolate);
   i::Handle<i::Script> script(msg->script(), isolate);
 
-  std::string url;
-  if (!IsUndefined(script->name())) {
-    std::unique_ptr<char[]> name = i::Cast<i::String>(script->name())->ToCString();
-    url = std::string("file://") + name.get();
-  }
+  std::string url = i::RecordReplayScriptURL(*script);
 
   i::JSMessageObject::EnsureSourcePositionsAvailable(isolate, msg);
 

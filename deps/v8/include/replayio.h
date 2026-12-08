@@ -9,6 +9,9 @@
 #ifndef INCLUDE_RECORD_REPLAY_H_
 #define INCLUDE_RECORD_REPLAY_H_
 
+#include <string>
+#include <vector>
+
 #include "v8.h"
 
 namespace v8 {
@@ -153,6 +156,32 @@ V8_EXPORT void ClearReplayGCReleases(Isolate* isolate);
 // the next GC poll, e.g. before reading state they change. Does nothing while
 // a GC poll runs.
 V8_EXPORT void PollReplayGCReleases(Isolate* isolate);
+
+// A script compiled on the main thread while recording or replaying that names
+// a source map, through a sourceMappingURL comment or the embedder's origin.
+// The strings are those V8's inspector reports in Debugger.scriptParsed before
+// the embedder turns the name into a URL; a missing one is empty.
+struct SourceMappedScript {
+  int id;
+  Local<String> name;
+  Local<String> source_url;
+  Local<String> source_mapping_url;
+};
+
+// Every such script registered so far, by increasing id, or only the one with
+// the given id. Scripts are registered at the same points when recording and
+// replaying, whether or not V8's debugger is active, so both sides see the
+// same list.
+V8_EXPORT std::vector<SourceMappedScript> GetSourceMappedScripts(
+    Isolate* isolate, int only_id = -1);
+
+// Turns a script's name into the URL the replay knows the script by, as the
+// embedder's inspector does for Debugger.scriptParsed (see
+// v8_inspector::V8InspectorClient::resourceNameToUrl). Without one, a script's
+// URL is its name, as in a browser, where names are URLs already. Set before
+// any script is compiled.
+using ScriptNameToURL = std::string (*)(const std::string& name);
+V8_EXPORT void SetScriptNameToURL(ScriptNameToURL callback);
 
 }  // namespace replayio
 }  // namespace v8

@@ -6,6 +6,7 @@
 #include "node.h"
 #include "node_external_reference.h"
 #include "node_internals.h"
+#include "node_url.h"
 #include "replayio.h"
 #include "util-inl.h"
 #include "v8-inspector.h"
@@ -369,6 +370,7 @@ void InitializeRecordReplay(int* pargc, char*** pargv) {
     gRecordReplayAttach(gBuildId);
     gRecordReplayRecordCommandLineArguments(pargc, pargv);
     v8::recordreplay::SetRecordingOrReplaying(handle);
+    v8::replayio::SetScriptNameToURL(inspector::RecordReplayScriptNameToURL);
 
     if (gRecordReplaySaveRecording) {
       gRecordReplaySaveRecording(nullptr);
@@ -400,15 +402,29 @@ static void RecordReplayAreEventsUnavailable(
 // Function to invoke on CDP responses and events.
 static v8::Eternal<v8::Function>* gCDPMessageCallback;
 
+// Never destroyed: process.exit() skips Environment destruction, so a
+// process-owned session would be destroyed during static destruction, after
+// V8's platform has been disposed. Disconnecting it earlier, at exit, would run
+// node's own inspector teardown (e.g. turning network tracking off), which the
+// recording, where the session normally never connects, doesn't do. node's exit
+// callbacks also run when the program signals itself (process.kill), after
+// which the program may carry on and the replay keep using the session.
+static inspector::InspectorSession* gRecordReplayInspectorSession = nullptr;
+
 static void RecordReplaySetCDPMessageCallback(const FunctionCallbackInfo<Value>& args) {
   CHECK(!gCDPMessageCallback);
   Isolate* isolate = args.GetIsolate();
   CHECK(args[0]->IsFunction());
   Local<v8::Function> callback = args[0].As<v8::Function>();
   gCDPMessageCallback = new v8::Eternal<v8::Function>(isolate, callback);
-}
 
-static std::unique_ptr<inspector::InspectorSession> gRecordReplayInspectorSession;
+  // Replay's session connects only when a command needs it (see
+  // RecordReplaySendCDPMessage), which normally happens only when replaying,
+  // as in Chromium.
+  // What has to happen at the same point on both sides happens here.
+  Environment* env = Environment::GetCurrent(args);
+  env->inspector_agent()->RecordReplayCreateClient();
+}
 
 class RecordReplaySessionDelegate : public inspector::InspectorSessionDelegate {
  public:
@@ -445,18 +461,11 @@ static void RecordReplaySendCDPMessage(const FunctionCallbackInfo<Value>& args) 
 
   if (!gRecordReplayInspectorSession) {
     Environment* env = Environment::GetCurrent(args);
-    inspector::Agent* agent = env->inspector_agent();
-
-    gRecordReplayInspectorSession = agent->RecordReplayConnect(
-        std::make_unique<RecordReplaySessionDelegate>());
-    // process.exit() skips Environment destruction, so the process-owned Replay
-    // session would otherwise survive until static destruction, after V8's platform
-    // has been disposed. Reset it from AtExit, where Node normally waits for external
-    // debugger frontends to disconnect. This safely disables the debugger, which
-    // leaves WebAssembly modules tiered down (see V8Debugger::disable).
-    AtExit(env, [](void*) {
-      gRecordReplayInspectorSession.reset();
-    }, nullptr);
+    gRecordReplayInspectorSession =
+        env->inspector_agent()
+            ->RecordReplayConnect(
+                std::make_unique<RecordReplaySessionDelegate>())
+            .release();
   }
 
   std::string nmessage(message.ToString());
@@ -587,6 +596,45 @@ static void RecordReplayNetworkInitiator(
   }
 }
 
+// The scripts Replay collects source maps for (see
+// lib/internal/recordreplay/sourcemap.js), each with the URL that
+// Debugger.scriptParsed reports, which Replay knows the script by too: its
+// sourceURL comment, or else its name as a URL (see
+// inspector::RecordReplayScriptNameToURL).
+static void RecordReplayGetSourceMappedScripts(
+    const FunctionCallbackInfo<Value>& args) {
+  Isolate* isolate = args.GetIsolate();
+  Local<Context> context = isolate->GetCurrentContext();
+  // Given a script id, only that script, if it has a source map.
+  int only_id = args[0]->IsInt32() ? args[0].As<v8::Int32>()->Value() : -1;
+  std::vector<v8::replayio::SourceMappedScript> scripts =
+      v8::replayio::GetSourceMappedScripts(isolate, only_id);
+  v8::LocalVector<Value> result(isolate);
+  for (const v8::replayio::SourceMappedScript& script : scripts) {
+    Local<Value> url = script.source_url;
+    if (script.source_url->Length() == 0) {
+      Utf8Value name(isolate, script.name);
+      url = ToV8Value(context,
+                      inspector::RecordReplayScriptNameToURL(*name))
+                .ToLocalChecked();
+    }
+    Local<v8::Name> names[] = {
+        FIXED_ONE_BYTE_STRING(isolate, "scriptId"),
+        FIXED_ONE_BYTE_STRING(isolate, "url"),
+        FIXED_ONE_BYTE_STRING(isolate, "sourceMapURL"),
+    };
+    Local<Value> values[] = {
+        ToV8Value(context, std::to_string(script.id)).ToLocalChecked(),
+        url,
+        script.source_mapping_url,
+    };
+    result.push_back(
+        Object::New(isolate, v8::Null(isolate), names, values, 3));
+  }
+  args.GetReturnValue().Set(
+      v8::Array::New(isolate, result.data(), result.size()));
+}
+
 void InitializeRecordReplayMethods(Environment* env, Local<Object> target) {
   Local<Context> context = env->context();
   SetMethod(context, target, "isRecordingOrReplaying",
@@ -606,6 +654,8 @@ void InitializeRecordReplayMethods(Environment* env, Local<Object> target) {
             v8::FunctionCallbackRecordReplayAssert);
   SetMethod(context, target, "recordReplayGetCurrentError",
             v8::FunctionCallbackRecordReplayGetCurrentError);
+  SetMethod(context, target, "recordReplayGetSourceMappedScripts",
+            RecordReplayGetSourceMappedScripts);
   SetMethod(context, target, "recordReplaySetCDPMessageCallback",
             RecordReplaySetCDPMessageCallback);
   SetMethod(context, target, "recordReplaySendCDPMessage",
@@ -645,6 +695,7 @@ void RegisterRecordReplayExternalReferences(
   registry->Register(v8::FunctionCallbackRecordReplayIgnoreScript);
   registry->Register(v8::FunctionCallbackRecordReplayAssert);
   registry->Register(v8::FunctionCallbackRecordReplayGetCurrentError);
+  registry->Register(RecordReplayGetSourceMappedScripts);
   registry->Register(RecordReplaySetCDPMessageCallback);
   registry->Register(RecordReplaySendCDPMessage);
   registry->Register(v8::FunctionCallbackRecordReplayGetRecordingId);

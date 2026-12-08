@@ -3711,15 +3711,11 @@ static constexpr int kMaxConsecutiveIneffectiveMarkCompacts = 4;
 // ineffective mark-compact, the one the fatal below is on, eighteen times.
 //
 // What keeps the fatal out of reach is InvokeNearHeapLimitCallback() raising
-// the limit instead, which resets the count. Every near heap limit callback
-// node installs raises the limit, and a replay always has one: the fork's own
-// inspector session installs the inspector's on the main thread (see
-// Agent::RecordReplayConnect), and node installs Worker::NearHeapLimit on
-// every worker isolate. On the main thread the fork's own branch of
-// InvokeNearHeapLimitCallback() doubles the limit rather than calling the
-// embedder back, and a worker's limit crawls up in 16 MB steps instead. Both
-// leave the fatal needing a limit already at the pointer compression cage, so
-// there is no bypass here: there is no path to guard.
+// the limit instead, which resets the count. On a replay's main thread it
+// doubles the limit, with or without a callback installed, and node installs
+// Worker::NearHeapLimit on every worker isolate, which raises a worker's limit
+// in 16 MB steps. Both leave the fatal needing a limit already at the pointer
+// compression cage, so there is no bypass here: there is no path to guard.
 void Heap::CheckIneffectiveMarkCompact(size_t old_generation_size,
                                        size_t global_size,
                                        double mutator_utilization) {
@@ -4289,6 +4285,16 @@ extern void RecordReplayTriggerProgressInterrupt();
 // RequestInterrupt takes is ordered). Only the main thread has progress
 // interrupts.
 bool Heap::InvokeNearHeapLimitCallback() {
+  auto record_replay_raise_limit = [this] {
+    size_t heap_limit =
+        std::min(2 * limits()->max_old_generation_size(),
+                 AllocatorLimitOnMaxOldGenerationSize(physical_memory()));
+    if (heap_limit > limits()->max_old_generation_size()) {
+      limits()->SetMaximumSizes(heap_limit, physical_memory());
+      return true;
+    }
+    return false;
+  };
   if (!near_heap_limit_callbacks_.empty()) {
     // Raise the limit here rather than calling the embedder back at a point
     // the recording may not have reached, and call it back for the recorded
@@ -4302,16 +4308,15 @@ bool Heap::InvokeNearHeapLimitCallback() {
       if (recordreplay::IsRecording()) {
         RecordReplayTriggerProgressInterrupt();
       }
-      size_t heap_limit =
-          std::min(2 * limits()->max_old_generation_size(),
-                   AllocatorLimitOnMaxOldGenerationSize(physical_memory()));
-      if (heap_limit > limits()->max_old_generation_size()) {
-        limits()->SetMaximumSizes(heap_limit, physical_memory());
-        return true;
-      }
-      return false;
+      return record_replay_raise_limit();
     }
     return CallNearHeapLimitCallback();
+  }
+  // A replay's heap outgrows the recording's, so it must not die of a limit
+  // the recording never hit, even when nothing installed a callback, as on a
+  // main thread no debugger is attached to.
+  if (recordreplay::IsReplaying() && v8::IsMainThread()) {
+    return record_replay_raise_limit();
   }
   return false;
 }
