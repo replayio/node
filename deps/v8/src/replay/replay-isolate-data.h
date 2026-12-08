@@ -132,10 +132,10 @@ class ReplayIsolateData {
   }
 
   // Off the main thread, every script compiled while compilation cache
-  // lookups are recorded, as eternal handle indices by script id. A cache
-  // hit's script id is recorded, and the replay, which doesn't use the cache,
-  // finds the same script here. Like the main thread's registered scripts (in
-  // src/debug/debug.cc), these are never collected.
+  // lookups are recorded, by script id. A cache hit's script id is recorded,
+  // and the replay, which doesn't use the cache, finds the same script here:
+  // when replaying the value is an eternal handle index, so these scripts are
+  // never collected. When recording it is -1, as only the ids are needed.
   std::unordered_map<int, int>& compilation_cache_scripts() {
     return compilation_cache_scripts_;
   }
