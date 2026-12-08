@@ -3105,11 +3105,12 @@ napi_status NAPI_CDECL napi_get_reference_value(napi_env env,
   CHECK_ARG(env, result);
 
   v8impl::Reference* reference = reinterpret_cast<v8impl::Reference*>(ref);
-  *result = v8impl::JsValueFromV8LocalValue(reference->Get(env));
   bool record_replay = v8impl::RecordReplayInModuleCallback();
   if (record_replay) {
     v8impl::Reference::RecordReplayFlushClearedRefs(env);
   }
+  // Read only after the flush, which can reset this very reference when
+  // replaying.
   v8::Local<v8::Value> value = reference->Get(env);
   if (record_replay && reference->RecordReplayId()) {
     v8::recordreplay::Assert("napi_get_reference_value %d %d",
