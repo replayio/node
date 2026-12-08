@@ -248,7 +248,6 @@ class WorkerThreadsTaskRunner {
 
   void BlockingDrain();
   void Shutdown();
-  void RecordReplayShutdownUnordered();
 
   int NumberOfWorkerThreads() const;
 
