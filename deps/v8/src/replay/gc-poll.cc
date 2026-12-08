@@ -24,10 +24,17 @@ constexpr uintptr_t kClearedWeakRefs = 1 << 2;
 constexpr uintptr_t kEmbedderPending = 1 << 3;
 constexpr uintptr_t kCollectedGCReleases = 1 << 4;
 
-void RecordReplayIds(const char* why, std::vector<int>* ids) {
-  ids->resize(recordreplay::RecordReplayValue(why, ids->size()));
+// After the number of ids was recorded/replayed as |count|.
+void RecordReplayIdsWithCount(const char* why, std::vector<int>* ids,
+                              size_t count) {
+  ids->resize(count);
   if (ids->empty()) return;
   recordreplay::RecordReplayBytes(why, ids->data(), ids->size() * sizeof(int));
+}
+
+void RecordReplayIds(const char* why, std::vector<int>* ids) {
+  RecordReplayIdsWithCount(why, ids,
+                           recordreplay::RecordReplayValue(why, ids->size()));
 }
 
 void TakeCollectedGCReleases(ReplayIsolateData* data, std::vector<int>* ids) {
@@ -108,7 +115,8 @@ void ReplayGCPoll::Poll(i::Isolate* isolate) {
       if (!collected_gc_releases.empty()) flags |= kCollectedGCReleases;
     }
   }
-  flags = recordreplay::RecordReplayValue("GC.poll", flags);
+  // Nearly every poll finds nothing.
+  flags = recordreplay::RecordReplaySparseValue("GC.poll", flags);
 
   if (flags & kCollectedRegistries) {
     RecordReplayIds("GC.poll collected registries", &collected_registries);
@@ -258,7 +266,10 @@ void PollReplayGCReleases(Isolate* v8_isolate) {
   data->set_is_gc_polling(true);
   std::vector<int> ids;
   if (recordreplay::IsRecording()) TakeCollectedGCReleases(data, &ids);
-  RecordReplayIds("GC releases", &ids);
+  // Nearly every poll finds nothing.
+  RecordReplayIdsWithCount(
+      "GC releases", &ids,
+      recordreplay::RecordReplaySparseValue("GC releases", ids.size()));
   RunGCReleases(isolate, ids);
   data->set_is_gc_polling(false);
 }

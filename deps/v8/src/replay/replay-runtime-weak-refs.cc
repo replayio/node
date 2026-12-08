@@ -30,23 +30,20 @@ RUNTIME_FUNCTION(Runtime_RecordReplayWeakRefDeref) {
   // while evaluating in a replay pause, warning on every call.
   if (!replayio::AreEventsAvailable()) return *target;
 
-  const bool had_target = !IsUndefined(*target, isolate);
-  uintptr_t alive = had_target ? 1 : 0;
-  uintptr_t recorded_alive =
-      recordreplay::RecordReplayValue("JSWeakRef.deref", alive);
-
-  // The replay's GC keeps targets alive, so it cannot be ahead of the
-  // recording.
-  CHECK_WITH_MSG(alive || !recorded_alive,
-                 "WeakRef target collected before the recording collected it");
-
-  if (!recorded_alive && alive) {
-    // The target is still alive but at recording time it was dead.
+  // Whether the recording's GC cleared the target where the replay's can
+  // still have it, which nearly no deref finds.
+  uintptr_t cleared = 0;
+  if (recordreplay::IsRecording() && IsUndefined(*target, isolate)) {
+    cleared = replayio::ReplayWeakRefs::IsClearedUnreplayed(isolate, *weak_ref);
+  }
+  cleared =
+      recordreplay::RecordReplaySparseValue("JSWeakRef.deref cleared", cleared);
+  if (cleared && !IsUndefined(*target, isolate)) {
     DCHECK(recordreplay::IsReplaying());
     weak_ref->set_target(ReadOnlyRoots(isolate).undefined_value());
-    return ReadOnlyRoots(isolate).undefined_value();
+    target = isolate->factory()->undefined_value();
   }
-
+  recordreplay::Assert("JSWeakRef.deref %d", !IsUndefined(*target, isolate));
   return *target;
 }
 
