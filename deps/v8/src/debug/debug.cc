@@ -57,6 +57,18 @@
 namespace v8 {
 namespace internal {
 
+#if V8_ENABLE_WEBASSEMBLY
+// Replay: wasm isn't debugged when recording or replaying
+// (EnterDebuggingForIsolate), so a function's breakpoint code is replaced once
+// its TurboFan code is published, and stepping works only in Liftoff frames.
+// When that happens differs between the recording and the replay, so wasm
+// never pauses a debugger: breakpoints in it are refused, and stepping passes
+// over its frames.
+static bool RecordReplayRefusesWasmBreaks() {
+  return recordreplay::IsRecordingOrReplaying();
+}
+#endif  // V8_ENABLE_WEBASSEMBLY
+
 class Debug::TemporaryObjectsTracker : public HeapObjectAllocationTracker {
  public:
   TemporaryObjectsTracker() = default;
@@ -1016,6 +1028,7 @@ bool Debug::SetBreakPointForScript(Handle<Script> script,
       isolate_->factory()->NewBreakPoint(*id, condition);
 #if V8_ENABLE_WEBASSEMBLY
   if (script->type() == Script::Type::kWasm) {
+    if (RecordReplayRefusesWasmBreaks()) return false;
     RecordWasmScriptWithBreakpoints(script);
     return WasmScript::SetBreakPoint(script, source_position, break_point);
   }
@@ -1147,6 +1160,7 @@ bool Debug::SetBreakpointForFunction(Handle<SharedFunctionInfo> shared,
   int source_position = 0;
 #if V8_ENABLE_WEBASSEMBLY
   if (shared->HasWasmExportedFunctionData(isolate_)) {
+    if (RecordReplayRefusesWasmBreaks()) return false;
     Tagged<WasmExportedFunctionData> function_data =
         shared->wasm_exported_function_data();
     int func_index = function_data->function_index();
@@ -1509,7 +1523,8 @@ void Debug::PrepareStep(StepAction step_action) {
     // Handle stepping in wasm.
     WasmFrame* wasm_frame = WasmFrame::cast(frame);
     auto* debug_info = wasm_frame->native_module()->GetDebugInfo();
-    if (debug_info->PrepareStep(wasm_frame)) {
+    if (!RecordReplayRefusesWasmBreaks() &&
+        debug_info->PrepareStep(wasm_frame)) {
       UpdateHookOnFunctionCall();
       return;
     }
@@ -1576,7 +1591,7 @@ void Debug::PrepareStep(StepAction step_action) {
         if (frame->is_wasm_interpreter_entry()) continue;
 #endif  // V8_ENABLE_DRUMBRAKE
         if (frames_it.frame()->is_wasm()) {
-          if (in_current_frame) {
+          if (in_current_frame || RecordReplayRefusesWasmBreaks()) {
             in_current_frame = false;
             continue;
           }

@@ -412,6 +412,15 @@ void DebuggableStackFrameIterator::Advance() {
 
 int DebuggableStackFrameIterator::FrameFunctionCount() const {
   DCHECK(!done());
+#if V8_ENABLE_WEBASSEMBLY
+  // Replay: wasm never pauses a debugger when recording or replaying
+  // (RecordReplayRefusesWasmBreaks in debug.cc), and how many functions a wasm
+  // frame holds depends on whether TurboFan inlined them, which differs
+  // between the recording and the replay. Steps count JS frames only then.
+  if (iterator_.frame()->is_wasm() && recordreplay::IsRecordingOrReplaying()) {
+    return 0;
+  }
+#endif  // V8_ENABLE_WEBASSEMBLY
   if (!iterator_.frame()->is_optimized_js()) return 1;
   std::vector<Tagged<SharedFunctionInfo>> infos;
   TurbofanJSFrame::cast(iterator_.frame())->GetFunctions(&infos);

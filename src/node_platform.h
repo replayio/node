@@ -206,7 +206,7 @@ class WorkerThreadsTaskRunner {
  public:
   // When recording/replaying, an unordered runner's threads run with events
   // disallowed, so the tasks they run record nothing. It has no delayed tasks
-  // and is never shut down.
+  // and is shut down only once the recording has finished.
   WorkerThreadsTaskRunner(int thread_pool_size,
                           PlatformDebugLogLevel debug_log_level,
                           bool record_replay_unordered = false);
