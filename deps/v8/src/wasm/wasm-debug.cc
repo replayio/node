@@ -420,6 +420,12 @@ class DebugInfoImpl {
     WasmCodeRefScope wasm_code_ref_scope;
     wasm::WasmCode* code = frame->wasm_code();
     if (!code->is_liftoff()) return;  // Cannot step out to TurboFan code.
+    // Replay: a frame entered before the isolate was debugged runs Liftoff or
+    // TurboFan code depending on tier-up timing, which differs between the
+    // recording and the replay. Stepping out to it pauses in neither tier on
+    // x64, where UpdateReturnAddress redirects only debug code, but in Liftoff
+    // code on other architectures, so such a recording made on arm64 can
+    // pause where its x64 replay doesn't.
     FloodWithBreakpoints(frame, kAfterWasmCall);
   }
 
