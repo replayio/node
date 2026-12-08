@@ -9,6 +9,7 @@
 #ifndef INCLUDE_RECORD_REPLAY_H_
 #define INCLUDE_RECORD_REPLAY_H_
 
+#include <string>
 #include <vector>
 
 #include "v8.h"
@@ -165,6 +166,14 @@ struct SourceMappedScript {
 // same list.
 V8_EXPORT std::vector<SourceMappedScript> GetSourceMappedScripts(
     Isolate* isolate, int only_id = -1);
+
+// Turns a script's name into the URL the replay knows the script by, as the
+// embedder's inspector does for Debugger.scriptParsed (see
+// v8_inspector::V8InspectorClient::resourceNameToUrl). Without one, a script's
+// URL is its name, as in a browser, where names are URLs already. Set before
+// any script is compiled.
+using ScriptNameToURL = std::string (*)(const std::string& name);
+V8_EXPORT void SetScriptNameToURL(ScriptNameToURL callback);
 
 }  // namespace replayio
 }  // namespace v8

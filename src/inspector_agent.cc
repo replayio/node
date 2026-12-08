@@ -555,6 +555,10 @@ void ThrowUninitializedInspectorError(Environment* env) {
 
 }  // namespace
 
+std::string RecordReplayScriptNameToURL(const std::string& name) {
+  return IsFilePath(name) ? node::url::FromFilePath(name) : name;
+}
+
 class NodeInspectorClient : public V8InspectorClient {
  public:
   explicit NodeInspectorClient(node::Environment* env, bool is_main)

@@ -4090,16 +4090,17 @@ bool RecordReplayIsDivergentUserJSWithoutPause(
          RecordReplayHasRegisteredScript(Cast<Script>(shared->script()));
 }
 
+static v8::replayio::ScriptNameToURL gRecordReplayScriptNameToURL;
+
+// The URL the replay knows a script by: its name, as the embedder's inspector
+// turns it into a URL.
 static std::string RecordReplayScriptURL(Tagged<Script> script) {
   if (IsUndefined(script->name())) {
     return "";
   }
   std::unique_ptr<char[]> name = Cast<String>(script->name())->ToCString();
-  std::string name_str(name.get());
-  if (name_str.find("file://") == 0) {
-    return name_str;
-  }
-  return std::string("file://") + name_str;
+  return gRecordReplayScriptNameToURL ? gRecordReplayScriptNameToURL(name.get())
+                                      : name.get();
 }
 
 // Tells the recorder about a registered script.
@@ -4698,6 +4699,10 @@ void FunctionCallbackRecordReplayIgnoreScript(const FunctionCallbackInfo<Value>&
 
 namespace replayio {
 
+void SetScriptNameToURL(ScriptNameToURL callback) {
+  i::gRecordReplayScriptNameToURL = callback;
+}
+
 std::vector<SourceMappedScript> GetSourceMappedScripts(Isolate* v8isolate,
                                                        int only_id) {
   CHECK(IsMainThread());
@@ -4785,11 +4790,7 @@ void FunctionCallbackRecordReplayGetCurrentError(const FunctionCallbackInfo<Valu
       i::indirect_handle(i::MessageHandler::GetMessage(isolate, msg), isolate);
   i::Handle<i::Script> script(msg->script(), isolate);
 
-  std::string url;
-  if (!IsUndefined(script->name())) {
-    std::unique_ptr<char[]> name = i::Cast<i::String>(script->name())->ToCString();
-    url = std::string("file://") + name.get();
-  }
+  std::string url = i::RecordReplayScriptURL(*script);
 
   i::JSMessageObject::EnsureSourcePositionsAvailable(isolate, msg);
 

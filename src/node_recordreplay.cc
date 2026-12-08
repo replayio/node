@@ -370,6 +370,7 @@ void InitializeRecordReplay(int* pargc, char*** pargv) {
     gRecordReplayAttach(gBuildId);
     gRecordReplayRecordCommandLineArguments(pargc, pargv);
     v8::recordreplay::SetRecordingOrReplaying(handle);
+    v8::replayio::SetScriptNameToURL(inspector::RecordReplayScriptNameToURL);
 
     if (gRecordReplaySaveRecording) {
       gRecordReplaySaveRecording(nullptr);
@@ -596,9 +597,8 @@ static void RecordReplayNetworkInitiator(
 
 // The scripts Replay collects source maps for (see
 // lib/internal/recordreplay/sourcemap.js), each with the URL that
-// Debugger.scriptParsed reports: its sourceURL comment, or else its name, as a
-// file URL when that is an absolute path (see
-// NodeInspectorClient::resourceNameToUrl).
+// Debugger.scriptParsed reports: its sourceURL comment, or else its name as a
+// URL (see inspector::RecordReplayScriptNameToURL).
 static void RecordReplayGetSourceMappedScripts(
     const FunctionCallbackInfo<Value>& args) {
   Isolate* isolate = args.GetIsolate();
@@ -611,12 +611,10 @@ static void RecordReplayGetSourceMappedScripts(
   for (const v8::replayio::SourceMappedScript& script : scripts) {
     Local<Value> url = script.source_url;
     if (script.source_url->Length() == 0) {
-      url = script.name;
       Utf8Value name(isolate, script.name);
-      if (name.length() > 0 && name[0] == '/') {
-        url = ToV8Value(context, url::FromFilePath(name.ToStringView()))
-                  .ToLocalChecked();
-      }
+      url = ToV8Value(context,
+                      inspector::RecordReplayScriptNameToURL(*name))
+                .ToLocalChecked();
     }
     Local<v8::Name> names[] = {
         FIXED_ONE_BYTE_STRING(isolate, "scriptId"),

@@ -185,6 +185,11 @@ class Agent {
   std::shared_ptr<NetworkResourceManager> network_resource_manager_;
 };
 
+// The URL the inspector reports for a script with this name, as
+// NodeInspectorClient::resourceNameToUrl gives it, else the name itself. Replay
+// knows scripts by the same URLs (see v8::replayio::SetScriptNameToURL).
+std::string RecordReplayScriptNameToURL(const std::string& name);
+
 }  // namespace inspector
 }  // namespace node
 
