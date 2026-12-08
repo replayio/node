@@ -180,7 +180,12 @@ debug::Location DebugStackTraceIterator::GetFunctionLocation() const {
   if (iterator_.frame()->is_wasm()) {
     auto frame = WasmFrame::cast(iterator_.frame());
     const wasm::WasmModule* module = frame->trusted_instance_data()->module();
-    auto offset = module->functions[frame->function_index()].code.offset();
+    // Inlined functions share the TurboFan frame they were inlined into.
+    FrameSummary summary = FrameSummary::Get(frame, inlined_frame_index_);
+    uint32_t function_index = summary.IsWasmInlined()
+                                  ? summary.AsWasmInlined().function_index()
+                                  : frame->function_index();
+    auto offset = module->functions[function_index].code.offset();
     return v8::debug::Location(0, offset);
   }
 #endif

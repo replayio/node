@@ -87,6 +87,15 @@ DirectHandle<String> FrameInspector::GetFunctionName() {
           wasm_frame->function_index(inlined_frame_index_));
     }
 #endif  // V8_ENABLE_DRUMBRAKE
+    // A TurboFan frame holds the functions inlined into it, so name the one
+    // this inspector stands for rather than the physical frame's.
+    FrameSummary summary = FrameSummary::Get(frame_, inlined_frame_index_);
+    if (summary.IsWasmInlined()) {
+      const auto& inlined = summary.AsWasmInlined();
+      return GetWasmFunctionDebugName(isolate_,
+                                      inlined.wasm_trusted_instance_data(),
+                                      inlined.function_index());
+    }
     auto wasm_frame = WasmFrame::cast(frame_);
     auto instance_data = handle(wasm_frame->trusted_instance_data(), isolate_);
     return GetWasmFunctionDebugName(isolate_, instance_data,
