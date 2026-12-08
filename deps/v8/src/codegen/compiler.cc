@@ -4150,8 +4150,10 @@ MaybeDirectHandle<SharedFunctionInfo> GetSharedFunctionInfoForScriptImpl(
                   .ToHandleChecked();
           // Script ids that drifted from the recording's would compile some
           // other script's code here.
-          CHECK(Cast<String>(maybe_script.ToHandleChecked()->source())
-                    ->Equals(*source));
+          Tagged<Object> found_source =
+              maybe_script.ToHandleChecked()->source();
+          CHECK(IsString(found_source) &&
+                Cast<String>(found_source)->Equals(*source));
         } else {
           compile_into_recorded_hit = false;
         }
@@ -4392,7 +4394,7 @@ MaybeDirectHandle<JSFunction> Compiler::GetWrappedFunction(
   CompilationCacheScript::LookupResult lookup_result =
       compilation_cache->LookupScript(source, script_details, language_mode);
   maybe_result = lookup_result.toplevel_sfi();
-  if (recordreplay::IsRecording()) {
+  if (recordreplay::IsRecordingOrReplaying()) {
     // Whether this lookup found a function isn't recorded, and the replay
     // doesn't use the cache, so don't use what it found when recording
     // either: the replay would create a script the recording didn't, and give
