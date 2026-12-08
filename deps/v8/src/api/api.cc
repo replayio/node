@@ -13037,20 +13037,6 @@ static void RecordReplayApplyFlagOverrides() {
     internal::v8_flags.reuse_scope_infos = false;
   }
 
-  // Let only the major GC clear weak references, as it did through node 24.
-  // v26's scavenger grew a young generation path for them
-  // (ScavengerWeakObjectsProcessor, new in this version), so a WeakRef's
-  // target or a FinalizationRegistry's cell can now be cleared by a scavenge.
-  // That turns the recorder's own allocation into observable behaviour: a
-  // scavenge lands in a window where the same program running without a driver
-  // has none, and a WeakRef that still derefs unrecorded derefs to undefined
-  // in the recording -- one turn after it was created, before any GC the
-  // program asked for. Replaying it faithfully reproduces that, so this is not
-  // a divergence; it is the recording being a recording of something else.
-  // Keeping the targets to the next major GC is what node 22 and 24 do, and
-  // the spec allows a weak reference never to be cleared at all.
-  internal::v8_flags.handle_weak_ref_weakly_in_minor_gc = false;
-
   // Don't let the memory pool release pooled pages on a timer. Every
   // MemoryPool::Add, AddLarge and AddZoneReservation calls
   // PostDelayedReleaseTaskIfNeeded, which reads TimeTicks::Now() and posts a

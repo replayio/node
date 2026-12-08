@@ -1,6 +1,7 @@
 #ifndef V8_REPLAY_REPLAY_ISOLATE_DATA_H_
 #define V8_REPLAY_REPLAY_ISOLATE_DATA_H_
 
+#include <atomic>
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -69,6 +70,10 @@ class ReplayIsolateData {
     return collected_gc_releases_mutex_;
   }
   std::vector<int>& collected_gc_releases() { return collected_gc_releases_; }
+  // Whether collected_gc_releases() is non-empty, readable without the mutex.
+  std::atomic<bool>& has_collected_gc_releases() {
+    return has_collected_gc_releases_;
+  }
 
   // FinalizationRegistry state, see src/replay/finalization-registry.h.
 
@@ -138,6 +143,7 @@ class ReplayIsolateData {
   std::unordered_map<int, std::unique_ptr<ReplayGCRelease>> gc_releases_;
   base::Mutex collected_gc_releases_mutex_;
   std::vector<int> collected_gc_releases_;
+  std::atomic<bool> has_collected_gc_releases_ = false;
 
   int next_finalization_registry_id_ = 1;
   int next_weak_cell_id_ = 1;
