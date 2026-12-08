@@ -26,17 +26,25 @@ constexpr uintptr_t kCollectedGCReleases = 1 << 4;
 
 void RecordReplayIds(const char* why, std::vector<int>* ids) {
   ids->resize(recordreplay::RecordReplayValue(why, ids->size()));
+  if (ids->empty()) return;
   recordreplay::RecordReplayBytes(why, ids->data(), ids->size() * sizeof(int));
 }
 
 void TakeCollectedGCReleases(ReplayIsolateData* data, std::vector<int>* ids) {
+  // Most polls find nothing. An id a sweeper thread notes after this check is
+  // taken by the next poll.
+  if (!data->has_collected_gc_releases().load(std::memory_order_relaxed)) {
+    return;
+  }
   base::MutexGuard lock(&data->collected_gc_releases_mutex());
   ids->swap(data->collected_gc_releases());
+  data->has_collected_gc_releases().store(false, std::memory_order_relaxed);
 }
 
 // Runs and deletes the releases with these ids. An id without a release was
 // untracked since the GC collected its object.
 void RunGCReleases(i::Isolate* isolate, const std::vector<int>& ids) {
+  if (ids.empty()) return;
   ReplayIsolateData* data = isolate->replay_data();
   i::HandleScope scope(isolate);
   for (int id : ids) {
@@ -192,6 +200,7 @@ void NoteReplayGCReleaseCollected(Isolate* isolate, int id) {
   if (!data) return;
   base::MutexGuard lock(&data->collected_gc_releases_mutex());
   data->collected_gc_releases().push_back(id);
+  data->has_collected_gc_releases().store(true, std::memory_order_relaxed);
 }
 
 void UntrackReplayGCRelease(Isolate* isolate, int id) {
@@ -221,6 +230,7 @@ void ClearReplayGCReleases(Isolate* isolate) {
   data->gc_releases().clear();
   base::MutexGuard lock(&data->collected_gc_releases_mutex());
   data->collected_gc_releases().clear();
+  data->has_collected_gc_releases().store(false, std::memory_order_relaxed);
 }
 
 void PollReplayGCReleases(Isolate* v8_isolate) {
