@@ -530,6 +530,19 @@ void WasmWrapperTSGraphBuilder<Assembler>::BuildWasmToJSWrapper(
     call = BuildSuspend(call, ref, suspender, &old_sp, old_limit);
   }
 
+  // See Runtime_RecordReplayWasmImportReturned.
+  if (recordreplay::IsRecordingOrReplaying()) {
+    V<WordPtr> limit = __ Load(
+        __ LoadRootRegister(), LoadOp::Kind::RawAligned().NotLoadEliminable(),
+        MemoryRepresentation::UintPtr(), IsolateData::jslimit_offset());
+    IF_NOT (LIKELY(__ StackPointerGreaterThan(
+                limit, compiler::StackCheckKind::kWasm))) {
+      __ WasmCallRuntime(__ phase_zone(),
+                         Runtime::kRecordReplayWasmImportReturned, {},
+                         native_context);
+    }
+  }
+
   // Convert the return value(s) back.
   OpIndex val;
   base::SmallVector<OpIndex, 8> wasm_values;

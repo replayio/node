@@ -747,6 +747,7 @@ constexpr bool CanTriggerGC(T... properties) {
   F(TierUpJSToWasmWrapper, 1, 1)                                 \
   F(IsWasmExternalFunction, 1, 1)                                \
   F(TierUpWasmToJSWrapper, 1, 1)                                 \
+  F(RecordReplayWasmImportReturned, 0, 1)                        \
   F(WasmTriggerTierUp, 1, 1)                                     \
   F(WasmDebugBreak, 0, 1)                                        \
   F(WasmAllocateDescriptorStruct, 4, 1)                          \
