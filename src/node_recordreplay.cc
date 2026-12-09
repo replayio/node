@@ -265,10 +265,13 @@ static bool TryHandleWebAssemblyTrap(int signo, void* info, void* context) {
 // reservation which its replay doesn't, because those mappings aren't
 // recorded, so a limited recording keeps the bounds checks.
 bool RecordReplayEnableWasmTrapHandler() {
-  bool enable = gSetSignalFaultCallback(TryHandleWebAssemblyTrap);
+  // getrlimit is recorded, so it is called whatever the driver returned, which
+  // isn't.
   struct rlimit lim;
-  enable = enable && getrlimit(RLIMIT_AS, &lim) == 0 &&
-           lim.rlim_cur == RLIM_INFINITY;
+  bool unlimited =
+      getrlimit(RLIMIT_AS, &lim) == 0 && lim.rlim_cur == RLIM_INFINITY;
+  bool enable =
+      gSetSignalFaultCallback(TryHandleWebAssemblyTrap) && unlimited;
   return v8::recordreplay::RecordReplayValue("RecordReplayEnableWasmTrapHandler",
                                              enable);
 }
