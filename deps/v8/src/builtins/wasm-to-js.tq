@@ -4,6 +4,7 @@
 
 namespace runtime {
 extern runtime TierUpWasmToJSWrapper(NoContext, WasmImportData): JSAny;
+extern runtime RecordReplayWasmImportReturned(Context): JSAny;
 extern runtime WasmThrowJSTypeError(Context): never;
 }  // namespace runtime
 
@@ -187,6 +188,9 @@ transitioning macro WasmToJSWrapper(data: WasmImportData): WasmToJSResult {
 
   const result = CallVarargs(
       context, target, 0, Convert<int32>(numStackParams), outParams);
+  if (IsRecordingOrReplaying() && RecordReplayIsInterruptRequested()) {
+    runtime::RecordReplayWasmImportReturned(context);
+  }
 
   // Put a marker on the stack to indicate to the frame iterator that the call
   // to JavaScript is finished. For asm.js source positions it is important to

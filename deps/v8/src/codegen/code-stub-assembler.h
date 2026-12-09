@@ -3031,6 +3031,15 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
         ExternalReference::record_replay_is_recording_or_replaying());
   }
 
+  // Requesting any interrupt lowers the JS stack limit below every stack
+  // pointer.
+  TNode<BoolT> RecordReplayIsInterruptRequested() {
+    TNode<UintPtrT> stack_limit = UncheckedCast<UintPtrT>(Load(
+        MachineType::Pointer(),
+        ExternalConstant(ExternalReference::address_of_jslimit(isolate()))));
+    return Word32BinaryNot(StackPointerGreaterThan(stack_limit));
+  }
+
   TNode<BoolT> HasSharedStringTableFlag() {
     return LoadRuntimeFlag(
         ExternalReference::address_of_shared_string_table_flag());
