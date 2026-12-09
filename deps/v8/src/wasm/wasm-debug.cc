@@ -422,10 +422,11 @@ class DebugInfoImpl {
     if (!code->is_liftoff()) return;  // Cannot step out to TurboFan code.
     // Replay: a frame entered before the isolate was debugged runs Liftoff or
     // TurboFan code depending on tier-up timing, which differs between the
-    // recording and the replay. Stepping out to it pauses in neither tier on
-    // x64, where UpdateReturnAddress redirects only debug code, but in Liftoff
-    // code on other architectures, so such a recording made on arm64 can
-    // pause where its x64 replay doesn't.
+    // recording and the replay. Treat its non-debug Liftoff code like TurboFan
+    // code so stepping out to it never pauses there, whatever the tier.
+    if (recordreplay::IsRecordingOrReplaying() && !code->for_debugging()) {
+      return;
+    }
     FloodWithBreakpoints(frame, kAfterWasmCall);
   }
 
@@ -755,6 +756,14 @@ class DebugInfoImpl {
     DCHECK_EQ(frame->function_index(), new_code->index());
     DCHECK_EQ(frame->native_module(), new_code->native_module());
     DCHECK(frame->wasm_code()->is_liftoff());
+    // Replay: x64 can't redirect a frame running non-debug code, while other
+    // architectures redirect it if it runs Liftoff code. That code's tier
+    // differs between the recording and the replay (see PrepareStepOutTo), so
+    // leave such frames alone everywhere to make their pauses tier-independent.
+    if (recordreplay::IsRecordingOrReplaying() &&
+        !frame->wasm_code()->for_debugging()) {
+      return;
+    }
     Address new_pc = FindNewPC(frame, new_code, frame->generated_code_offset(),
                                return_location);
 #ifdef DEBUG
