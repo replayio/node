@@ -4363,6 +4363,32 @@ void LiftoffAssembler::StackCheck(Label* ool_code) {
   B(ool_code, ls);
 }
 
+void LiftoffAssembler::RecordReplayProgressTick(Label* ool_code,
+                                                Register value) {
+  UseScratchRegisterScope temps(this);
+  Register counter_address = temps.AcquireX();
+  Register target_address = temps.AcquireX();
+  Register instance_data = cache_state_.cached_instance_data;
+  if (instance_data == no_reg) {
+    instance_data = target_address;
+    LoadInstanceDataFromFrame(instance_data);
+  }
+  Ldr(counter_address,
+      MemOperand{instance_data,
+                 wasm::ObjectAccess::ToTagged(
+                     WasmTrustedInstanceData::kRecordReplayProgressCounterOffset)});
+  Ldr(target_address,
+      MemOperand{instance_data,
+                 wasm::ObjectAccess::ToTagged(
+                     WasmTrustedInstanceData::kRecordReplayTargetProgressOffset)});
+  Ldr(value, MemOperand{counter_address});
+  Add(value, value, 1);
+  Str(value, MemOperand{counter_address});
+  Ldr(target_address, MemOperand{target_address});
+  Cmp(value, target_address);
+  B(ool_code, eq);
+}
+
 void LiftoffAssembler::AssertUnreachable(AbortReason reason) {
   MacroAssembler::AssertUnreachable(reason);
 }

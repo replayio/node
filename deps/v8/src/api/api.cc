@@ -13044,6 +13044,15 @@ static void RecordReplayApplyFlagOverrides() {
   // pooled pages are still released on teardown and before memory pressure
   // GCs, which is what node 24's page pool did with no timer at all.
   internal::v8_flags.memory_pool_timeout = 0;
+
+  // Advance the progress counter in wasm code (function entries and loop
+  // headers, in every tier), so checkpoints and interrupts can land inside
+  // long wasm calls. This also turns Liftoff code flushing off.
+  internal::v8_flags.wasm_progress = true;
+  internal::v8_flags.flush_liftoff_code = false;
+  internal::v8_flags.turbo_inline_js_wasm_calls = false;
+  internal::v8_flags.turboshaft_wasm_in_js_inlining = false;
+  internal::v8_flags.turbolev_inline_js_wasm_wrappers = false;
 }
 
 void recordreplay::SetRecordingOrReplaying(void* handle) {

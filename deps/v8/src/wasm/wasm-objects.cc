@@ -43,6 +43,8 @@
 #include "src/wasm/wasm-objects-inl.h"
 #include "src/wasm/wasm-subtyping.h"
 #include "src/wasm/wasm-value.h"
+#include "src/wasm/record-replay-wasm-spike.h"
+#include "include/replayio.h"
 
 #if V8_ENABLE_DRUMBRAKE
 #include "src/wasm/interpreter/wasm-interpreter-inl.h"
@@ -59,6 +61,31 @@
 
 namespace v8 {
 namespace internal {
+
+extern uint64_t* gProgressCounter;
+extern uint64_t gTargetProgress;
+extern bool gRecordReplayHasCheckpoint;
+
+namespace {
+// The pair ticked by code that must not move the record/replay clock: worker
+// isolates, and instances created before the first checkpoint. Its target is
+// never reached.
+uint64_t gWasmDummyProgressCounter;
+uint64_t gWasmDummyTargetProgress = UINT64_MAX;
+
+void RecordReplayWasmProgressPair(uint64_t** counter, uint64_t** target) {
+  bool real = false;
+  if (v8_flags.wasm_progress) {
+    if (v8_flags.wasm_progress_for_testing) {
+      real = true;
+    } else if (recordreplay::IsRecordingOrReplaying()) {
+      real = v8::IsMainThread() && gRecordReplayHasCheckpoint;
+    }
+  }
+  *counter = real ? gProgressCounter : &gWasmDummyProgressCounter;
+  *target = real ? &gTargetProgress : &gWasmDummyTargetProgress;
+}
+}  // namespace
 
 namespace {
 
@@ -1677,6 +1704,17 @@ DirectHandle<WasmTrustedInstanceData> WasmTrustedInstanceData::New(
   // against swapping attacks.
   DCHECK_EQ(native_module.get(), module_object->native_module());
 
+  {
+    // M0 spike: replay-only tier-down to debug Liftoff.
+    wasm::RecordReplayWasmSpike& spike = wasm::GetRecordReplayWasmSpike();
+    if (spike.tierdown && !spike.tiered_down &&
+        (!recordreplay::IsRecordingOrReplaying() || v8::IsMainThread())) {
+      spike.tiered_down = true;
+      replayio::AutoDisallowEvents disallow("WasmSpikeTierDown");
+      wasm::GetWasmEngine()->EnterDebuggingForIsolate(isolate);
+    }
+  }
+
   // Do first allocate all objects that will be stored in instance fields,
   // because otherwise we would have to allocate when the instance is not fully
   // initialized yet, which can lead to heap verification errors.
@@ -1778,6 +1816,15 @@ DirectHandle<WasmTrustedInstanceData> WasmTrustedInstanceData::New(
     trusted_data->set_tiering_budget_array(
         native_module->tiering_budget_array());
     trusted_data->set_break_on_entry(module_object->script()->break_on_entry());
+    {
+      uint64_t* counter;
+      uint64_t* target;
+      RecordReplayWasmProgressPair(&counter, &target);
+      trusted_data->set_record_replay_progress_counter(counter);
+      trusted_data->set_record_replay_target_progress(target);
+      trusted_data->set_record_replay_probe_flags(
+          wasm::gRecordReplayWasmProbeFlags);
+    }
     trusted_data->InitDataSegmentArrays(native_module.get());
     trusted_data->set_memory0_start(empty_backing_store_buffer);
     trusted_data->set_memory0_size(0);

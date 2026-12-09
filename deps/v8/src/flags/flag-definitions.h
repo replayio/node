@@ -2153,6 +2153,23 @@ DEFINE_BOOL(stress_wasm_memory_moving, false,
             "always move non-shared bounds-checked Wasm memory on grow")
 DEFINE_BOOL(flush_liftoff_code, true,
             "enable flushing Liftoff code on memory pressure signal")
+DEFINE_BOOL(wasm_progress, false,
+            "advance the record/replay progress counter at every wasm function "
+            "entry and loop header, in every tier (set when recording or "
+            "replaying)")
+DEFINE_BOOL(wasm_progress_for_testing, false,
+            "tick wasm progress even when not recording, into the unused "
+            "counter, so tick counts can be read with natives syntax")
+DEFINE_IMPLICATION(wasm_progress_for_testing, wasm_progress)
+DEFINE_BOOL(wasm_progress_unsound_forwarding, false,
+            "spike measurement: keep the TurboFan tick counter in an SSA "
+            "variable, reloaded only after calls and the tick slow path "
+            "(unsound on exception edges)")
+DEFINE_NEG_IMPLICATION(wasm_progress, flush_liftoff_code)
+// Wasm bodies and wrappers inlined into JS would skip the entry tick.
+DEFINE_NEG_IMPLICATION(wasm_progress, turbo_inline_js_wasm_calls)
+DEFINE_NEG_IMPLICATION(wasm_progress, turboshaft_wasm_in_js_inlining)
+DEFINE_NEG_IMPLICATION(wasm_progress, turbolev_inline_js_wasm_wrappers)
 DEFINE_BOOL(stress_branch_hinting, false,
             "stress branch hinting by generating a random hint for each branch "
             "instruction")

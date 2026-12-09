@@ -1555,6 +1555,13 @@ class LiftoffAssembler : public MacroAssembler {
   inline void emit_inc_i32_at(Address address);
 
   inline void StackCheck(Label* ool_code);
+  // Increments the instance's record/replay progress counter and branches to
+  // {ool_code} when it reaches the instance's target progress.
+  // {tmp} is a free register on platforms with too few scratch registers
+  // (arm64), no_reg elsewhere.
+  inline void RecordReplayProgressTick(Label* ool_code, Register tmp);
+  // M0 spike: jumps to {no_probe} unless the function's probe flag is set.
+  inline void RecordReplayProbeCheck(Label* no_probe, int declared_func_index);
 
   inline void AssertUnreachable(AbortReason reason);
 

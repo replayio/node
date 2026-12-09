@@ -373,6 +373,9 @@ class TurboshaftGraphBuildingInterface
     if (mode_ == kRegular) {
       StackCheck(WasmStackCheckOp::Kind::kFunctionEntry, decoder);
     }
+    // Inlined functions tick too, so a function ticks the same whichever tier
+    // runs it and whether or not it was inlined.
+    RecordReplayProgressTick();
 
     if (v8_flags.trace_wasm) {
       __ SetCurrentOrigin(
@@ -487,6 +490,7 @@ class TurboshaftGraphBuildingInterface
     }
 
     StackCheck(WasmStackCheckOp::Kind::kLoop, decoder);
+    RecordReplayProgressTick();
 
     TSBlock* loop_merge = NewBlockWithPhis(decoder, &block->start_merge);
     block->merge_block = loop_merge;
@@ -7982,6 +7986,78 @@ class TurboshaftGraphBuildingInterface
     __ WasmStackCheck(kind);
   }
 
+  // The same tick Liftoff emits (LiftoffAssembler::RecordReplayProgressTick):
+  // increment the instance's progress counter and, at its target progress,
+  // call the stack guard, which notifies the record/replay driver.
+  void RecordReplayProgressTick() {
+    if (V8_LIKELY(!v8_flags.wasm_progress)) return;
+    V<WasmTrustedInstanceData> instance =
+        instance_cache_.trusted_instance_data();
+    V<WordPtr> counter = LOAD_IMMUTABLE_INSTANCE_FIELD(
+        instance, RecordReplayProgressCounter, MemoryRepresentation::UintPtr());
+    V<WordPtr> target = LOAD_IMMUTABLE_INSTANCE_FIELD(
+        instance, RecordReplayTargetProgress, MemoryRepresentation::UintPtr());
+    V<Word64> value;
+    if (v8_flags.wasm_progress_unsound_forwarding) {
+      // Measurement-only: keep the counter in an SSA variable so loops add to
+      // a register and only store, reloading after calls that may tick.
+      if (!rr_counter_var_.has_value()) {
+        rr_counter_var_ = __ NewVariable(RegisterRepresentation::Word64());
+        __ SetVariable(*rr_counter_var_,
+                       __ Load(counter, LoadOp::Kind::RawAligned(),
+                               MemoryRepresentation::Uint64()));
+      }
+      value = V<Word64>::Cast(__ GetVariable(*rr_counter_var_));
+    } else {
+      value = __ Load(counter, LoadOp::Kind::RawAligned(),
+                      MemoryRepresentation::Uint64());
+    }
+    V<Word64> next = __ Word64Add(value, 1);
+    if (rr_counter_var_.has_value()) __ SetVariable(*rr_counter_var_, next);
+    __ Store(counter, next, StoreOp::Kind::RawAligned(),
+             MemoryRepresentation::Uint64(), compiler::kNoWriteBarrier);
+    V<Word64> target_value = __ Load(target, LoadOp::Kind::RawAligned(),
+                                     MemoryRepresentation::Uint64());
+    IF (UNLIKELY(__ Word64Equal(next, target_value))) {
+      const CallDescriptor* call_descriptor =
+          compiler::Linkage::GetStubCallDescriptor(
+              __ graph_zone(), NoContextDescriptor{}, 0,
+              CallDescriptor::kNoFlags, Operator::kNoProperties,
+              StubCallMode::kCallWasmRuntimeStub);
+      const TSCallDescriptor* ts_call_descriptor =
+          TSCallDescriptor::Create(call_descriptor, compiler::CanThrow::kNo,
+                                   compiler::LazyDeoptOnThrow::kNo, __ graph_zone());
+      // The effects of the function-entry stack check, which runs the same
+      // builtin.
+      OpEffects effects =
+          v8_flags.wasm_progress_unsound_forwarding
+              ? OpEffects().CanReadMemory().RequiredWhenUnused()
+              : OpEffects().CanReadMemory().CanAllocate().CanThrowOrTrap();
+      V<WordPtr> builtin =
+          __ RelocatableWasmBuiltinCallTarget(Builtin::kWasmStackGuard);
+      __ Call(builtin, {}, ts_call_descriptor, effects);
+      RecordReplayReloadCounter();
+    }
+  }
+
+  void RecordReplayReloadCounter() {
+    if (!rr_counter_var_.has_value()) return;
+    V<WasmTrustedInstanceData> instance =
+        instance_cache_.trusted_instance_data();
+    V<WordPtr> counter = LOAD_IMMUTABLE_INSTANCE_FIELD(
+        instance, RecordReplayProgressCounter, MemoryRepresentation::UintPtr());
+    __ SetVariable(*rr_counter_var_,
+                   __ Load(counter, LoadOp::Kind::RawAligned(),
+                           MemoryRepresentation::Uint64()));
+  }
+
+  struct RecordReplayReloadCounterScope {
+    explicit RecordReplayReloadCounterScope(TurboshaftGraphBuildingInterface* i)
+        : interface(i) {}
+    ~RecordReplayReloadCounterScope() { interface->RecordReplayReloadCounter(); }
+    TurboshaftGraphBuildingInterface* interface;
+  };
+
  private:
   std::pair<V<Word32>, V<HeapObject>> BuildImportedFunctionTargetAndImplicitArg(
       FullDecoder* decoder, uint32_t function_index) {
@@ -8338,6 +8414,7 @@ class TurboshaftGraphBuildingInterface
                                      const TSCallDescriptor* descriptor,
                                      CheckForException check_for_exception,
                                      OpEffects effects) {
+    RecordReplayReloadCounterScope reload_counter(this);
     if (check_for_exception == CheckForException::kNo) {
       return __ Call(callee, OpIndex::Invalid(), args, descriptor, effects);
     }
@@ -8964,6 +9041,7 @@ class TurboshaftGraphBuildingInterface
   void InlineWasmCall(FullDecoder* decoder, uint32_t func_index,
                       const FunctionSig* sig, uint32_t feedback_case,
                       bool is_tail_call, const Value args[], Value returns[]) {
+    RecordReplayReloadCounterScope reload_counter(this);
     DCHECK_IMPLIES(is_tail_call, returns == nullptr);
     const WasmFunction& inlinee = decoder->module_->functions[func_index];
     // In a corrupted sandbox, we can't trust the collected feedback.
@@ -9343,6 +9421,7 @@ class TurboshaftGraphBuildingInterface
 
   // The instance cache to use (may be owned or passed in).
   InstanceCache& instance_cache_;
+  std::optional<Variable> rr_counter_var_;
 
   // Yes, a *pointer* to a `unique_ptr`. The `unique_ptr` is allocated lazily
   // when adding the first assumption.

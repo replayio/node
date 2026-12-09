@@ -25,6 +25,7 @@
 #include "src/utils/ostreams.h"
 #include "src/utils/utils.h"
 #include "src/wasm/baseline/liftoff-assembler-inl.h"
+#include "src/wasm/record-replay-wasm-spike.h"
 #include "src/wasm/baseline/liftoff-register.h"
 #include "src/wasm/basic-block-calculator.h"
 #include "src/wasm/compilation-environment-inl.h"
@@ -1030,9 +1031,22 @@ class LiftoffCompiler {
     LiftoffRegList param_regs_;
   };
 
-  void StackCheck(FullDecoder* decoder, WasmCodePosition position) {
+  // Emits a stack check and, under --wasm-progress, a progress tick before
+  // it. Both branch to the same out-of-line call of the stack guard, which
+  // also notifies the record/replay driver when the tick reached the target
+  // progress (Runtime_WasmStackGuard). With {stack_check} false (loop headers
+  // when dynamic tiering checks interrupts at back edges instead), only the
+  // tick is emitted.
+  void StackCheck(FullDecoder* decoder, WasmCodePosition position,
+                  bool stack_check = true) {
     CODE_COMMENT("stack check");
-    if (!v8_flags.wasm_stack_checks) return;
+    stack_check = stack_check && v8_flags.wasm_stack_checks;
+    const bool tick = V8_UNLIKELY(v8_flags.wasm_progress);
+    if (!stack_check && !tick) return;
+    Register tick_tmp = no_reg;
+#if V8_TARGET_ARCH_ARM64
+    if (tick) tick_tmp = __ GetUnusedRegister(kGpReg, {}).gp();
+#endif
 
     LiftoffRegList regs_to_save = __ cache_state()->used_registers;
     // The cached instance data will be reloaded separately.
@@ -1065,7 +1079,8 @@ class LiftoffCompiler {
         zone_, position, regs_to_save, __ cache_state()->cached_instance_data,
         spilled_regs, safepoint_info, RegisterOOLDebugSideTableEntry(decoder)));
     OutOfLineCode& ool = out_of_line_code_.back();
-    __ StackCheck(ool.label.get());
+    if (tick) __ RecordReplayProgressTick(ool.label.get(), tick_tmp);
+    if (stack_check) __ StackCheck(ool.label.get());
     __ bind(ool.continuation.get());
   }
 
@@ -1508,6 +1523,19 @@ class LiftoffCompiler {
         }
       }
     }
+    if (!has_breakpoint && V8_UNLIKELY(GetRecordReplayWasmSpike().probes)) {
+      // M0 spike (R1b): a probe before every breakable opcode, which calls
+      // the debug break builtin when the function's probe flag is set.
+      CODE_COMMENT("probe");
+      Label no_probe;
+      {
+        FREEZE_STATE(probe_check);
+        __ RecordReplayProbeCheck(
+            &no_probe, declared_function_index(env_->module, func_index_));
+      }
+      EmitBreakpoint(decoder);
+      __ bind(&no_probe);
+    }
     if (has_breakpoint) {
       CODE_COMMENT("breakpoint");
       EmitBreakpoint(decoder);
@@ -1628,6 +1656,8 @@ class LiftoffCompiler {
       // check for interrupt requests; otherwise execute a stack check in the
       // loop header.
       StackCheck(decoder, decoder->position());
+    } else if (V8_UNLIKELY(v8_flags.wasm_progress)) {
+      StackCheck(decoder, decoder->position(), false);
     }
   }
 
