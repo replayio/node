@@ -258,20 +258,13 @@ static bool TryHandleWebAssemblyTrap(int signo, void* info, void* context) {
 
 // Whether V8 may rely on its WebAssembly trap handler, instead of bounds checks,
 // while recording or replaying. The driver offers faults to it before treating
-// them as crashes, and a replay follows the recording's decision. A replay only
-// registers the handler when the recording's driver could, because the linker
-// replaying it may not bind the call.
+// them as crashes, and a replay follows the recording's decision.
 //
 // Each WebAssembly memory then reserves 8 GiB, or 16 GiB if it is 64 bit, of
 // address space. Under an address space limit a recording could fail a
 // reservation which its replay doesn't, because those mappings aren't
 // recorded, so a limited recording keeps the bounds checks.
 bool RecordReplayEnableWasmTrapHandler() {
-  if (!v8::recordreplay::RecordReplayValue(
-          "RecordReplayHasSetSignalFaultCallback",
-          gSetSignalFaultCallback != nullptr)) {
-    return false;
-  }
   bool enable = gSetSignalFaultCallback(TryHandleWebAssemblyTrap);
   struct rlimit lim;
   enable = enable && getrlimit(RLIMIT_AS, &lim) == 0 &&
