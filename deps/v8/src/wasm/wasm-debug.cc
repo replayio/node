@@ -276,6 +276,12 @@ class DebugInfoImpl {
     DCHECK_NULL(result.assumptions);
     WasmCode* new_code =
         native_module_->PublishCode(native_module_->AddCompiledCode(result));
+    // Replay: code with breakpoints or for stepping exists because a debugger
+    // of the program is enabled, and it only replaces the code of frames that
+    // ran debugging code in the recording.
+    if (V8_UNLIKELY(v8_flags.record_replay_wasm_progress)) {
+      new_code->set_record_replay_only_debug(false);
+    }
 
     DCHECK(new_code->is_inspectable());
     if (generate_debug_sidetable) {
@@ -423,8 +429,11 @@ class DebugInfoImpl {
     // Replay: a frame entered before the isolate was debugged runs Liftoff or
     // TurboFan code depending on tier-up timing, which differs between the
     // recording and the replay. Treat its non-debug Liftoff code like TurboFan
-    // code so stepping out to it never pauses there, whatever the tier.
-    if (recordreplay::IsRecordingOrReplaying() && !code->for_debugging()) {
+    // code so stepping out to it never pauses there, whatever the tier. The
+    // replay runs debugging code from the start, so this goes by the code the
+    // recording ran.
+    if (recordreplay::IsRecordingOrReplaying() &&
+        !code->RecordReplayRecordedForDebugging()) {
       return;
     }
     FloodWithBreakpoints(frame, kAfterWasmCall);
@@ -732,6 +741,11 @@ class DebugInfoImpl {
     // The first return location is after the breakpoint, others are after wasm
     // calls.
     ReturnLocation return_location = kAfterBreakpoint;
+    if (V8_UNLIKELY(v8_flags.record_replay_wasm_progress)) {
+      return_location = RecordReplayTopReturnLocation(isolate);
+      RecordReplayUpdateSuspendedReturnAddresses(isolate, new_code,
+                                                 stepping_frame);
+    }
     for (DebuggableStackFrameIterator it(isolate); !it.done();
          it.Advance(), return_location = kAfterWasmCall) {
       // We still need the flooded function for stepping.
@@ -750,6 +764,43 @@ class DebugInfoImpl {
     }
   }
 
+  // Replay: debugging code runs while recording or replaying, from places
+  // other than breakpoints. A progress target or interrupt handled in the stack
+  // guard (where debugging code ticks and polls interrupts) can set breakpoints
+  // too, and there the top wasm frame is in that call, which is the last code
+  // for its byte offset, like a call to another wasm function.
+  static ReturnLocation RecordReplayTopReturnLocation(Isolate* isolate) {
+    for (StackFrameIterator it(isolate); !it.done(); it.Advance()) {
+      if (it.frame()->type() == StackFrame::WASM_DEBUG_BREAK) {
+        return kAfterBreakpoint;
+      }
+      if (it.frame()->is_wasm() || it.frame()->is_javascript()) break;
+    }
+    return kAfterWasmCall;
+  }
+
+  // Replay: frames on suspended JSPI stacks resume in the new code as well, as
+  // they do on the active stack, so a breakpoint set while a wasm function is
+  // suspended is hit after it resumes. Their top wasm frame is suspended in a
+  // call to an import.
+  void RecordReplayUpdateSuspendedReturnAddresses(Isolate* isolate,
+                                                  WasmCode* new_code,
+                                                  StackFrameId stepping_frame) {
+    for (const std::unique_ptr<StackMemory>& stack : isolate->wasm_stacks()) {
+      if (stack->IsActive()) continue;
+      for (StackFrameIterator it(isolate, stack.get()); !it.done();
+           it.Advance()) {
+        if (it.frame()->id() == stepping_frame) continue;
+        if (it.frame()->type() != StackFrame::WASM) continue;
+        WasmFrame* frame = WasmFrame::cast(it.frame());
+        if (frame->native_module() != new_code->native_module()) continue;
+        if (frame->function_index() != new_code->index()) continue;
+        if (!frame->wasm_code()->is_liftoff()) continue;
+        UpdateReturnAddress(frame, new_code, kAfterWasmCall);
+      }
+    }
+  }
+
   void UpdateReturnAddress(WasmFrame* frame, WasmCode* new_code,
                            ReturnLocation return_location) {
     DCHECK(new_code->is_liftoff());
@@ -761,7 +812,7 @@ class DebugInfoImpl {
     // differs between the recording and the replay (see PrepareStepOutTo), so
     // leave such frames alone everywhere to make their pauses tier-independent.
     if (recordreplay::IsRecordingOrReplaying() &&
-        !frame->wasm_code()->for_debugging()) {
+        !frame->wasm_code()->RecordReplayRecordedForDebugging()) {
       return;
     }
     Address new_pc = FindNewPC(frame, new_code, frame->generated_code_offset(),

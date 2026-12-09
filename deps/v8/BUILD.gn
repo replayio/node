@@ -6234,6 +6234,8 @@ v8_source_set("v8_base_without_compiler") {
     "src/replay/replay-runtime-weak-refs.cc",
     "src/replay/replayio.cc",
     "src/replay/replayio.h",
+    "src/replay/wasm-progress.cc",
+    "src/replay/wasm-progress.h",
     "src/replay/weak-refs.cc",
     "src/replay/weak-refs.h",
   ]

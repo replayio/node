@@ -2153,6 +2153,11 @@ DEFINE_BOOL(stress_wasm_memory_moving, false,
             "always move non-shared bounds-checked Wasm memory on grow")
 DEFINE_BOOL(flush_liftoff_code, true,
             "enable flushing Liftoff code on memory pressure signal")
+// Replay: set when recording or replaying (RecordReplayApplyFlagOverrides).
+// Being a flag puts it in the hash that wasm code caches check.
+DEFINE_BOOL(record_replay_wasm_progress, false,
+            "advance the record/replay progress counter in wasm code, at "
+            "function entries, loop headers and catch handlers in every tier")
 DEFINE_BOOL(stress_branch_hinting, false,
             "stress branch hinting by generating a random hint for each branch "
             "instruction")
