@@ -1181,6 +1181,7 @@ extern char gBuildId[];
 void InitializeRecordReplay(int* pargc, char*** pargv);
 void ApplyRecordReplayMaxOldSpace();
 void ApplyRecordReplayCpuFeatures();
+bool RecordReplayEnableWasmTrapHandler();
 static std::shared_ptr<InitializationResultImpl>
 InitializeOncePerProcessInternal(const std::vector<std::string>& args,
                                  ProcessInitializationFlags::Flags flags =
@@ -1444,10 +1445,14 @@ InitializeOncePerProcessInternal(const std::vector<std::string>& args,
     }
 #endif  // defined(_WIN32)
     is_wasm_trap_handler_configured.store(true);
-    // The recorder doesn't install handlers for fatal signals and treats every
-    // SIGSEGV as a crash, so when recording/replaying V8 keeps emitting the
-    // bounds checks.
-    if (!v8::recordreplay::IsRecordingOrReplaying()) {
+    // The recorder ignores the handler installed above. When recording or
+    // replaying, its driver offers faults to V8 instead where it can, and
+    // otherwise V8 keeps emitting the bounds checks.
+    if (!v8::recordreplay::IsRecordingOrReplaying()
+#if !defined(_WIN32)
+        || RecordReplayEnableWasmTrapHandler()
+#endif
+    ) {
       V8::EnableWebAssemblyTrapHandler(false);
     }
   }
