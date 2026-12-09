@@ -40,6 +40,16 @@ using ImportExportKey = std::pair<ImportExportKindCode, uint32_t>;
 
 enum ReturnLocation { kAfterBreakpoint, kAfterWasmCall };
 
+}  // namespace
+
+// M0 spike: set while arming a breakpoint from a wasm progress target, where
+// the top frame sits in the stack guard call shared by the tick and the stack
+// check, not at a breakpoint. That call is the last code for its byte offset,
+// as after a wasm call.
+bool gRecordReplayPatchingAtProgressHook = false;
+
+namespace {
+
 Address FindNewPC(WasmFrame* frame, WasmCode* wasm_code, int byte_offset,
                   ReturnLocation return_location) {
   base::Vector<const uint8_t> new_pos_table = wasm_code->source_positions();
@@ -730,7 +740,9 @@ class DebugInfoImpl {
                              StackFrameId stepping_frame) {
     // The first return location is after the breakpoint, others are after wasm
     // calls.
-    ReturnLocation return_location = kAfterBreakpoint;
+    ReturnLocation return_location = gRecordReplayPatchingAtProgressHook
+                                         ? kAfterWasmCall
+                                         : kAfterBreakpoint;
     for (DebuggableStackFrameIterator it(isolate); !it.done();
          it.Advance(), return_location = kAfterWasmCall) {
       // We still need the flooded function for stepping.

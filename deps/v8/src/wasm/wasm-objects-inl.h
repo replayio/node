@@ -216,6 +216,12 @@ PROTECTED_POINTER_ACCESSORS(WasmTrustedInstanceData, data_segments,
                             kProtectedDataSegmentsOffset)
 ACCESSORS(WasmTrustedInstanceData, element_segments, Tagged<FixedArray>,
           kElementSegmentsOffset)
+PRIMITIVE_ACCESSORS(WasmTrustedInstanceData, record_replay_progress_counter,
+                    uint64_t*, kRecordReplayProgressCounterOffset)
+PRIMITIVE_ACCESSORS(WasmTrustedInstanceData, record_replay_target_progress,
+                    uint64_t*, kRecordReplayTargetProgressOffset)
+PRIMITIVE_ACCESSORS(WasmTrustedInstanceData, record_replay_probe_flags,
+                    uint8_t*, kRecordReplayProbeFlagsOffset)
 PRIMITIVE_ACCESSORS(WasmTrustedInstanceData, break_on_entry, uint8_t,
                     kBreakOnEntryOffset)
 

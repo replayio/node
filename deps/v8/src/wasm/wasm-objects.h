@@ -520,6 +520,14 @@ class V8_EXPORT_PRIVATE WasmTrustedInstanceData : public ExposedTrustedObject {
   DECL_PRIMITIVE_ACCESSORS(jump_table_start, Address)
   DECL_PRIMITIVE_ACCESSORS(hook_on_function_call_address, Address)
   DECL_PRIMITIVE_ACCESSORS(tiering_budget_array, std::atomic<uint32_t>*)
+  // Under --wasm-progress, the progress counter and target progress that this
+  // instance's code ticks: the record/replay pair on the main thread once the
+  // first checkpoint was taken, a pair that never reaches its target
+  // otherwise.
+  DECL_PRIMITIVE_ACCESSORS(record_replay_progress_counter, uint64_t*)
+  DECL_PRIMITIVE_ACCESSORS(record_replay_target_progress, uint64_t*)
+  // M0 spike: per-function probe flags (record-replay-wasm-spike.h).
+  DECL_PRIMITIVE_ACCESSORS(record_replay_probe_flags, uint8_t*)
   DECL_PROTECTED_POINTER_ACCESSORS(memory_bases_and_sizes,
                                    TrustedFixedAddressArray)
   DECL_PROTECTED_POINTER_ACCESSORS(data_segments,
@@ -562,6 +570,9 @@ class V8_EXPORT_PRIVATE WasmTrustedInstanceData : public ExposedTrustedObject {
   /* Continue with system pointer size fields to maintain alignment. */   \
   V(kHookOnFunctionCallAddressOffset, kSystemPointerSize)                 \
   V(kTieringBudgetArrayOffset, kSystemPointerSize)                        \
+  V(kRecordReplayProgressCounterOffset, kSystemPointerSize)               \
+  V(kRecordReplayTargetProgressOffset, kSystemPointerSize)                \
+  V(kRecordReplayProbeFlagsOffset, kSystemPointerSize)                    \
   /* Less than system pointer size aligned fields are below. */           \
   V(kProtectedMemoryBasesAndSizesOffset, kTaggedSize)                     \
   V(kProtectedDataSegmentsOffset, kTaggedSize)                            \

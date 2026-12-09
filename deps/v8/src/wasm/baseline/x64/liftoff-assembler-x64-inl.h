@@ -4878,6 +4878,42 @@ void LiftoffAssembler::StackCheck(Label* ool_code) {
   j(below_equal, ool_code);
 }
 
+void LiftoffAssembler::RecordReplayProgressTick(Label* ool_code,
+                                                Register) {
+  Register instance_data = cache_state_.cached_instance_data;
+  if (instance_data == no_reg) {
+    instance_data = liftoff::kScratchRegister2;
+    LoadInstanceDataFromFrame(instance_data);
+  }
+  movq(kScratchRegister,
+       Operand{instance_data,
+               wasm::ObjectAccess::ToTagged(
+                   WasmTrustedInstanceData::kRecordReplayProgressCounterOffset)});
+  movq(liftoff::kScratchRegister2,
+       Operand{instance_data,
+               wasm::ObjectAccess::ToTagged(
+                   WasmTrustedInstanceData::kRecordReplayTargetProgressOffset)});
+  addq(Operand(kScratchRegister, 0), Immediate(1));
+  movq(kScratchRegister, Operand(kScratchRegister, 0));
+  cmpq(kScratchRegister, Operand(liftoff::kScratchRegister2, 0));
+  j(equal, ool_code);
+}
+
+void LiftoffAssembler::RecordReplayProbeCheck(Label* no_probe,
+                                              int declared_func_index) {
+  Register instance_data = cache_state_.cached_instance_data;
+  if (instance_data == no_reg) {
+    instance_data = kScratchRegister;
+    LoadInstanceDataFromFrame(instance_data);
+  }
+  movq(kScratchRegister,
+       Operand{instance_data,
+               wasm::ObjectAccess::ToTagged(
+                   WasmTrustedInstanceData::kRecordReplayProbeFlagsOffset)});
+  cmpb(Operand(kScratchRegister, declared_func_index), Immediate(0));
+  j(equal, no_probe);
+}
+
 void LiftoffAssembler::AssertUnreachable(AbortReason reason) {
   MacroAssembler::AssertUnreachable(reason);
 }

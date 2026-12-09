@@ -960,6 +960,15 @@ RUNTIME_FUNCTION(Runtime_IsWasmDebugFunction) {
                                     code->for_debugging());
 }
 
+extern uint64_t* gProgressCounter;
+
+// The record/replay progress counter, which --wasm-progress-for-testing ticks
+// even when not recording.
+RUNTIME_FUNCTION(Runtime_WasmProgressCounter) {
+  HandleScope scope(isolate);
+  return *isolate->factory()->NewNumber(static_cast<double>(*gProgressCounter));
+}
+
 RUNTIME_FUNCTION(Runtime_IsLiftoffFunction) {
   HandleScope scope(isolate);
   if (args.length() != 1 ||

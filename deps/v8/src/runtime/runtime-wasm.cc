@@ -36,6 +36,8 @@
 #include "src/wasm/wasm-stack-wrapper-cache.h"
 #include "src/wasm/wasm-subtyping.h"
 #include "src/wasm/wasm-value.h"
+#include "src/wasm/record-replay-wasm-spike.h"
+#include "include/replayio.h"
 
 #if V8_ENABLE_WEBASSEMBLY && V8_ENABLE_DRUMBRAKE
 #include "src/wasm/interpreter/wasm-interpreter.h"
@@ -349,6 +351,59 @@ RUNTIME_FUNCTION(Runtime_WasmReThrow) {
   return isolate->ReThrow(args[0]);
 }
 
+extern uint64_t* gProgressCounter;
+extern uint64_t gTargetProgress;
+extern void RecordReplayOnTargetProgressReached();
+
+namespace wasm {
+extern bool gRecordReplayPatchingAtProgressHook;
+uint64_t* GetRecordReplayWasmSpikeTarget() { return &gTargetProgress; }
+}
+
+namespace {
+// M0 spike: at a wasm progress target, arm the configured function (R1a: a
+// breakpoint, recompiling it and patching live frames; R1b: its probe flag).
+void RecordReplayWasmSpikeMaybeArm(Isolate* isolate) {
+  wasm::RecordReplayWasmSpike& spike = wasm::GetRecordReplayWasmSpike();
+  if (!spike.active || spike.armed || spike.arm_func < 0) return;
+  if (*gProgressCounter < spike.arm_progress) return;
+  spike.armed = true;
+  replayio::AutoDisallowEvents disallow("WasmSpikeArm");
+  StackFrameIterator it(isolate);
+  while (!it.done() && !it.frame()->is_wasm()) it.Advance();
+  if (it.done()) return;
+  WasmFrame* frame = WasmFrame::cast(it.frame());
+  wasm::NativeModule* native_module = frame->native_module();
+  int top_func = frame->function_index();
+  int declared = wasm::declared_function_index(native_module->module(),
+                                               spike.arm_func);
+  RR_SPIKE_PRINT("WasmSpikeArm progress=%llu topFunc=%d topPos=%d topTier=%s func=%d offset=%d",
+                 (unsigned long long)*gProgressCounter, top_func,
+                 frame->position(),
+                 frame->wasm_code()->is_liftoff()
+                     ? (frame->wasm_code()->for_debugging() ? "debug-liftoff"
+                                                            : "liftoff")
+                     : "turbofan",
+                 spike.arm_func, spike.arm_offset);
+  if (spike.probes) {
+    wasm::gRecordReplayWasmProbeFlags[declared] = 1;
+    return;
+  }
+  wasm::WasmCodeRefScope code_ref_scope;
+  wasm::gRecordReplayPatchingAtProgressHook = true;
+  native_module->GetDebugInfo()->SetBreakpoint(spike.arm_func,
+                                               spike.arm_offset, isolate);
+  wasm::gRecordReplayPatchingAtProgressHook = false;
+  RR_SPIKE_PRINT("WasmSpikeArmed topCode=%s",
+                 frame->wasm_code()->for_debugging() ? "debug" : "plain");
+}
+
+// The progress value at which wasm code last notified the driver, so that a
+// stack check sharing the call with a tick that reached the target doesn't
+// notify it again.
+uint64_t gWasmLastTargetProgressReached;
+}  // namespace
+
 RUNTIME_FUNCTION(Runtime_WasmStackGuard) {
   SealHandleScope shs(isolate);
   DCHECK_EQ(1, args.length());
@@ -359,6 +414,25 @@ RUNTIME_FUNCTION(Runtime_WasmStackGuard) {
   // Check if this is a real stack overflow.
   StackLimitCheck check(isolate);
   if (check.WasmHasOverflowed(gap)) return isolate->StackOverflow();
+
+  // Wasm progress ticks call the stack guard when they reach the target
+  // progress (see LiftoffAssembler::RecordReplayProgressTick).
+  if (V8_UNLIKELY(v8_flags.wasm_progress) &&
+      (recordreplay::IsRecordingOrReplaying()
+           ? !v8_flags.wasm_progress_for_testing && v8::IsMainThread()
+           : wasm::GetRecordReplayWasmSpike().active) &&
+      *gProgressCounter == gTargetProgress &&
+      gWasmLastTargetProgressReached != gTargetProgress) {
+    gWasmLastTargetProgressReached = gTargetProgress;
+    {
+      HandleScope scope(isolate);
+      if (recordreplay::IsRecordingOrReplaying()) {
+        RecordReplayOnTargetProgressReached();
+      }
+      RecordReplayWasmSpikeMaybeArm(isolate);
+    }
+    if (isolate->has_exception()) return ReadOnlyRoots(isolate).exception();
+  }
 
   return isolate->stack_guard()->HandleInterrupts(
       StackGuard::InterruptLevel::kAnyEffect);
@@ -1057,6 +1131,68 @@ RUNTIME_FUNCTION(Runtime_WasmDebugBreak) {
   WasmFrame* frame = frame_finder.frame();
   DirectHandle<WasmTrustedInstanceData> trusted_data{
       frame->trusted_instance_data(), isolate};
+
+  wasm::RecordReplayWasmSpike& spike = wasm::GetRecordReplayWasmSpike();
+  if (spike.active) {
+    // M0 spike: count hits of the armed offset and inspect the frame. Nothing
+    // here may record events or handle interrupts: the recording didn't.
+    spike.probe_calls++;
+    if (spike.probe_calls <= 3) {
+      RR_SPIKE_PRINT("WasmSpikeDebugBreak call=%llu func=%d pos=%d",
+                     (unsigned long long)spike.probe_calls,
+                     frame->function_index(), frame->position());
+    }
+    // Breakpoint offsets are relative to the function body, frame positions
+    // to the module.
+    int function_offset = static_cast<int>(
+        trusted_data->module()->functions[frame->function_index()].code.offset());
+    if (frame->function_index() != spike.arm_func ||
+        frame->position() - function_offset != spike.arm_offset) {
+      return ReadOnlyRoots(isolate).undefined_value();
+    }
+    uint64_t hit = ++spike.hits;
+    if (hit <= static_cast<uint64_t>(spike.log)) {
+      wasm::WasmCodeRefScope code_ref_scope;
+      auto* debug_info = trusted_data->native_module()->GetDebugInfo();
+      Address pc = frame->pc();
+      Address fp = frame->fp();
+      Address break_fp = frame->callee_fp();
+      std::string text;
+      int num_locals = debug_info->GetNumLocals(pc, isolate);
+      for (int i = 0; i < num_locals; i++) {
+        text += " local" + std::to_string(i) + "=" +
+                debug_info->GetLocalValue(i, pc, fp, break_fp, isolate)
+                    .to_string();
+      }
+      int depth = debug_info->GetStackDepth(pc, isolate);
+      for (int i = 0; i < depth; i++) {
+        text += " stack" + std::to_string(i) + "=" +
+                debug_info->GetStackValue(i, pc, fp, break_fp, isolate)
+                    .to_string();
+      }
+      const wasm::WasmModule* module = trusted_data->module();
+      for (size_t g = 0; g < module->globals.size(); g++) {
+        const wasm::WasmGlobal& global = module->globals[g];
+        if (global.type != wasm::kWasmI32) continue;
+        int32_t value =
+            global.mutability && global.imported
+                ? 0
+                : base::ReadUnalignedValue<int32_t>(
+                      reinterpret_cast<Address>(trusted_data->globals_start() +
+                                                global.offset));
+        text += " global" + std::to_string(g) + "=" + std::to_string(value);
+      }
+      RR_SPIKE_PRINT("WasmSpikeHit %llu progress=%llu func=%d pos=%d tier=%s%s",
+                     (unsigned long long)hit,
+                     (unsigned long long)*gProgressCounter,
+                     frame->function_index(), frame->position(),
+                     frame->wasm_code()->for_debugging() ? "debug-liftoff"
+                                                         : "other",
+                     text.c_str());
+    }
+    return ReadOnlyRoots(isolate).undefined_value();
+  }
+
   isolate->set_context(trusted_data->native_context());
 
   if (!ExecuteWasmDebugBreaks(isolate, trusted_data, frame)) {
