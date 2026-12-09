@@ -527,7 +527,21 @@ void WasmWrapperTSGraphBuilder<Assembler>::BuildWasmToJSWrapper(
 
   if (suspend == kSuspend) {
     DCHECK_IMPLIES(!suspender.valid(), __ generating_unreachable_operations());
+    // Replay: the stack's wasm frames leave the stack scans track.
+    if (V8_UNLIKELY(v8_flags.record_replay_wasm_progress)) {
+      __ WasmCallRuntime(__ phase_zone(), Runtime::kRecordReplayWasmSuspending,
+                         {}, native_context);
+    }
     call = BuildSuspend(call, ref, suspender, &old_sp, old_limit);
+    // Replay: the stack resumed with the promise's value, which ticks
+    // progress, and its wasm frames are back on the stack scans track.
+    // Resuming with a rejection throws from the resume builtin instead, without
+    // a tick, and scans then see the frames only when the exception is caught
+    // or after the stack was synced again.
+    if (V8_UNLIKELY(v8_flags.record_replay_wasm_progress)) {
+      __ WasmCallRuntime(__ phase_zone(), Runtime::kRecordReplayWasmResumed,
+                         {}, native_context);
+    }
   }
 
   // See Runtime_RecordReplayWasmImportReturned.

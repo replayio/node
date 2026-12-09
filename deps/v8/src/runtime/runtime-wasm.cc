@@ -21,6 +21,7 @@
 #include "src/objects/object-list-macros.h"
 #include "src/objects/objects-inl.h"
 #include "src/objects/property-descriptor.h"
+#include "src/replay/wasm-progress.h"
 #include "src/runtime/runtime-utils.h"
 #include "src/strings/unicode-inl.h"
 #include "src/trap-handler/trap-handler.h"
@@ -356,6 +357,17 @@ RUNTIME_FUNCTION(Runtime_WasmStackGuard) {
 
   uint32_t gap = args.positive_smi_value_at(0);
 
+  // Replay: a progress tick calls the stack guard when it reaches the target
+  // progress. Tell the driver before anything here throws, as it moves the
+  // target on only when told, and the counter would pass a target it was not
+  // told about without stopping again.
+  if (V8_UNLIKELY(v8_flags.record_replay_wasm_progress)) {
+    RecordReplayWasmMaybeInstrumentEntry(isolate);
+    if (!RecordReplayWasmStackGuard(isolate)) {
+      return ReadOnlyRoots(isolate).exception();
+    }
+  }
+
   // Check if this is a real stack overflow.
   StackLimitCheck check(isolate);
   if (check.WasmHasOverflowed(gap)) return isolate->StackOverflow();
@@ -613,6 +625,46 @@ RUNTIME_FUNCTION(Runtime_RecordReplayWasmImportReturned) {
     return isolate->TerminateExecution();
   }
   return ReadOnlyRoots(isolate).undefined_value();
+}
+
+// Called by a JSPI import wrapper when its stack resumed, while recording or
+// replaying.
+RUNTIME_FUNCTION(Runtime_RecordReplayWasmResumed) {
+  DCHECK_EQ(0, args.length());
+  RecordReplayWasmResumed(isolate);
+  if (isolate->has_exception()) return ReadOnlyRoots(isolate).exception();
+  return ReadOnlyRoots(isolate).undefined_value();
+}
+
+// Called by a JSPI import wrapper before its stack suspends, while recording
+// or replaying.
+RUNTIME_FUNCTION(Runtime_RecordReplayWasmSuspending) {
+  DCHECK_EQ(0, args.length());
+  RecordReplayWasmSuspending(isolate);
+  return ReadOnlyRoots(isolate).undefined_value();
+}
+
+// Called by debugging code compiled while replaying, at catch handlers (kind
+// 0), when their progress tick reaches the target progress or while the
+// replay's instrumentation is enabled, and at function exits (kind 1) while
+// the instrumentation is enabled.
+RUNTIME_FUNCTION(Runtime_RecordReplayWasmInstrumentation) {
+  DCHECK_EQ(1, args.length());
+  if (args.smi_value_at(0) == 1) {
+    RecordReplayWasmInstrumentExit(isolate);
+    return ReadOnlyRoots(isolate).undefined_value();
+  }
+  if (!RecordReplayWasmInstrumentCatch(isolate)) {
+    return ReadOnlyRoots(isolate).undefined_value();
+  }
+  // As Runtime_WasmStackGuard, which other code calls here.
+  if (!RecordReplayWasmStackGuard(isolate)) {
+    return ReadOnlyRoots(isolate).exception();
+  }
+  StackLimitCheck check(isolate);
+  if (check.WasmHasOverflowed(0)) return isolate->StackOverflow();
+  return isolate->stack_guard()->HandleInterrupts(
+      StackGuard::InterruptLevel::kAnyEffect);
 }
 
 RUNTIME_FUNCTION(Runtime_TierUpWasmToJSWrapper) {

@@ -40,6 +40,7 @@ extern runtime WasmTraceGlobal(NoContext, Smi): JSAny;
 extern runtime WasmTraceMemory(NoContext, Smi): JSAny;
 extern runtime WasmTraceEnter(Context): JSAny;
 extern runtime WasmTraceExit(Context, Smi): JSAny;
+extern runtime RecordReplayWasmInstrumentation(Context, Smi): JSAny;
 extern runtime WasmI32AtomicWait(
     Context, WasmTrustedInstanceData, Smi, Number, Number, BigInt): Smi;
 extern runtime WasmI64AtomicWait(
@@ -540,6 +541,19 @@ builtin WasmTraceEnter(): JSAny {
 
 builtin WasmTraceExit(info: Smi): JSAny {
   tail runtime::WasmTraceExit(LoadContextFromFrame(), info);
+}
+
+// Replay: calls from debugging code compiled while replaying at catch handlers
+// and function exits (see Runtime_RecordReplayWasmInstrumentation for the
+// kinds).
+builtin RecordReplayWasmCatch(): JSAny {
+  tail runtime::RecordReplayWasmInstrumentation(
+      LoadContextFromFrame(), SmiConstant(0));
+}
+
+builtin RecordReplayWasmExit(): JSAny {
+  tail runtime::RecordReplayWasmInstrumentation(
+      LoadContextFromFrame(), SmiConstant(1));
 }
 
 builtin WasmConfigureAllPrototypesOpt(buffer: Object, constructors: JSAny):

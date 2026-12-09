@@ -484,6 +484,12 @@ class V8_EXPORT_PRIVATE WasmEngine {
   struct IsolateInfo;
   struct NativeModuleInfo;
 
+  // Replay: Enter/LeaveDebuggingForIsolate for an isolate that runs debug code
+  // from the start. Returns false for any other isolate.
+  bool RecordReplayProgramDebugging(Isolate* isolate, bool enabled);
+  // Updates NativeModule::SetRecordReplayOnlyDebug. {mutex_} must be held.
+  void RecordReplayUpdateOnlyDebug(NativeModule* native_module);
+
   AsyncCompileJob* CreateAsyncCompileJob(
       WasmEnabledFeatures enabled, CompileTimeImports compile_imports,
       base::OwnedVector<const uint8_t> bytes, const char* api_method_name,

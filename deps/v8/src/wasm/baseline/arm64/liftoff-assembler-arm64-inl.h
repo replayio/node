@@ -4363,6 +4363,48 @@ void LiftoffAssembler::StackCheck(Label* ool_code) {
   B(ool_code, ls);
 }
 
+void LiftoffAssembler::RecordReplayProgressTick(Label* ool_code) {
+  UseScratchRegisterScope temps(this);
+  Register address = temps.AcquireX();
+  Register value = temps.AcquireX();
+  // Without a cached instance, the instance is loaded from the frame for each
+  // of its two fields, as only two scratch registers are free here.
+  const bool cached = cache_state_.cached_instance_data != no_reg;
+  Register instance_data = cached ? cache_state_.cached_instance_data : address;
+  if (!cached) LoadInstanceDataFromFrame(address);
+  Ldr(address,
+      MemOperand{instance_data,
+                 wasm::ObjectAccess::ToTagged(
+                     WasmTrustedInstanceData::kRecordReplayProgressCounterOffset)});
+  Ldr(value, MemOperand{address});
+  Add(value, value, 1);
+  Str(value, MemOperand{address});
+  if (!cached) LoadInstanceDataFromFrame(address);
+  Ldr(address,
+      MemOperand{instance_data,
+                 wasm::ObjectAccess::ToTagged(
+                     WasmTrustedInstanceData::kRecordReplayTargetProgressOffset)});
+  Ldr(address, MemOperand{address});
+  Cmp(value, address);
+  B(ool_code, eq);
+}
+
+void LiftoffAssembler::RecordReplayInstrumentationCheck(Label* ool_code) {
+  UseScratchRegisterScope temps(this);
+  Register address = temps.AcquireX();
+  Register instance_data = cache_state_.cached_instance_data;
+  if (instance_data == no_reg) {
+    instance_data = address;
+    LoadInstanceDataFromFrame(address);
+  }
+  Ldr(address, MemOperand{instance_data,
+                          wasm::ObjectAccess::ToTagged(
+                              WasmTrustedInstanceData::
+                                  kRecordReplayInstrumentationEnabledOffset)});
+  Ldrb(address.W(), MemOperand{address});
+  Cbnz(address.W(), ool_code);
+}
+
 void LiftoffAssembler::AssertUnreachable(AbortReason reason) {
   MacroAssembler::AssertUnreachable(reason);
 }

@@ -1500,6 +1500,10 @@ WasmCode* NativeModule::PublishCodeLocked(std::unique_ptr<WasmCode> owned_code,
   new_owned_code_.emplace_back(std::move(owned_code));
   DCHECK_NULL(owned_code);
 
+  if (V8_UNLIKELY(record_replay_only_debug_) && code->for_debugging()) {
+    code->set_record_replay_only_debug(true);
+  }
+
   // Add the code to the surrounding code ref scope, so the returned pointer is
   // guaranteed to be valid.
   WasmCodeRefScope::AddRef(code);
@@ -2865,6 +2869,23 @@ void NativeModule::RemoveCompiledCode(RemoveFilter filter) {
   if (filter == RemoveFilter::kRemoveDebugCode ||
       filter == RemoveFilter::kRemoveTurbofanCode) {
     compilation_state_->AllowAnotherTopTierJobForAllFunctions();
+  }
+}
+
+void NativeModule::RecordReplayRemoveOnlyDebugMismatches() {
+  const uint32_t num_imports = module_->num_imported_functions;
+  const uint32_t num_functions = module_->num_declared_functions;
+  base::RecursiveMutexGuard guard(&allocation_mutex_);
+  for (uint32_t i = 0; i < num_functions; i++) {
+    WasmCode* code = code_table_[i];
+    if (!code || !code->for_debugging() ||
+        code->record_replay_only_debug() == record_replay_only_debug_) {
+      continue;
+    }
+    code_table_[i] = nullptr;
+    WasmCodeRefScope::AddRef(code);
+    code->DecRefOnLiveCode();
+    UseLazyStubLocked(i + num_imports);
   }
 }
 
