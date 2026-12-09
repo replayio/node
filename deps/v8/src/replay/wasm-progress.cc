@@ -33,17 +33,22 @@ bool InstrumentationEnabled() {
          IsMainThread();
 }
 
-void Instrument(const char* kind, StackFrame* frame) {
-  std::string function_id = RecordReplayWasmFunctionId(frame);
+// Tells the instrumentation about the wasm frame which called into the
+// runtime, if {filter} accepts it.
+template <typename Filter>
+void InstrumentTopWasmFrame(Isolate* isolate, const char* kind, Filter filter) {
+  HandleScope scope(isolate);
+  std::string function_id;
+  {
+    // The iterator owns the frame objects it returns.
+    StackFrameIterator it(isolate);
+    while (!it.done() && it.frame()->type() != StackFrame::WASM) it.Advance();
+    CHECK(!it.done());
+    WasmFrame* frame = WasmFrame::cast(it.frame());
+    if (!filter(frame)) return;
+    function_id = RecordReplayWasmFunctionId(frame);
+  }
   RecordReplayInstrument(kind, function_id.c_str(), 0);
-}
-
-// The wasm frame which called into the runtime.
-WasmFrame* TopWasmFrame(Isolate* isolate) {
-  StackFrameIterator it(isolate);
-  while (!it.done() && it.frame()->type() != StackFrame::WASM) it.Advance();
-  CHECK(!it.done());
-  return WasmFrame::cast(it.frame());
 }
 
 // Calls {callback} with the instrumented wasm frames on the active stack, from
@@ -77,24 +82,26 @@ size_t RecordReplayHiddenWasmFrames() { return gHiddenWasmFrames; }
 
 void RecordReplayWasmMaybeInstrumentEntry(Isolate* isolate) {
   if (!InstrumentationEnabled()) return;
-  WasmFrame* frame = TopWasmFrame(isolate);
-  // The function-prologue stack check is at position 0 (see
-  // LiftoffCompiler::StartFunctionBody).
-  if (!frame->wasm_code()->for_debugging() ||
-      frame->generated_code_offset() != 0) {
-    return;
-  }
-  Instrument("main", frame);
+  InstrumentTopWasmFrame(isolate, "main", [](WasmFrame* frame) {
+    // The function-prologue stack check is at position 0 (see
+    // LiftoffCompiler::StartFunctionBody).
+    return frame->wasm_code()->for_debugging() &&
+           frame->generated_code_offset() == 0;
+  });
 }
 
 bool RecordReplayWasmInstrumentCatch(Isolate* isolate) {
-  if (InstrumentationEnabled()) Instrument("entry", TopWasmFrame(isolate));
+  if (InstrumentationEnabled()) {
+    InstrumentTopWasmFrame(isolate, "entry", [](WasmFrame*) { return true; });
+  }
   return IsMainThread() && *gProgressCounter == gTargetProgress &&
          *gProgressCounter != gRecordReplayLastTargetProgressReached;
 }
 
 void RecordReplayWasmInstrumentExit(Isolate* isolate) {
-  if (InstrumentationEnabled()) Instrument("exit", TopWasmFrame(isolate));
+  if (InstrumentationEnabled()) {
+    InstrumentTopWasmFrame(isolate, "exit", [](WasmFrame*) { return true; });
+  }
 }
 
 void RecordReplayWasmSuspending(Isolate* isolate) {

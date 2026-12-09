@@ -261,8 +261,10 @@ void StackGuard::FreeThreadResources() {
 // Replay: wasm debugging code's frames take up to about 3.5 times the stack of
 // optimized code's (a recursion overflows the default stack after ~18k debug
 // Liftoff frames and ~63k TurboFan frames). With the default --stack-size this
-// still fits in the main thread's usual 8 MB stack.
+// still fits in the main thread's usual 8 MB stack, and a larger --stack-size
+// gets no more than fits there.
 static constexpr uintptr_t kRecordReplayWasmStackFactor = 4;
+static constexpr uintptr_t kRecordReplayMaxStackSize = 6 * MB;
 
 void StackGuard::ThreadLocal::Initialize(Isolate* isolate,
                                          const ExecutionAccess& lock) {
@@ -273,7 +275,9 @@ void StackGuard::ThreadLocal::Initialize(Isolate* isolate,
   // larger than what the recording used, never limited by what it allowed.
   if (V8_UNLIKELY(v8_flags.record_replay_wasm_progress) &&
       recordreplay::IsReplaying() && IsMainThread()) {
-    kLimitSize *= kRecordReplayWasmStackFactor;
+    kLimitSize = std::max(
+        kLimitSize, std::min(kLimitSize * kRecordReplayWasmStackFactor,
+                             kRecordReplayMaxStackSize));
   }
   DCHECK_GT(base::Stack::GetStackStart(), kLimitSize);
   uintptr_t limit = base::Stack::GetStackStart() - kLimitSize;

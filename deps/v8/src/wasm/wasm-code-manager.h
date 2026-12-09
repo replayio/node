@@ -884,7 +884,8 @@ class V8_EXPORT_PRIVATE NativeModule final {
     return record_replay_only_debug_;
   }
   // Removes debugging code whose marking differs from the module's, so later
-  // calls compile code with the current marking.
+  // calls compile code with the current marking, as the recording recompiled
+  // whenever a debugger of the program was enabled or disabled.
   void RecordReplayRemoveOnlyDebugMismatches();
 
   // Check whether this modules is in debug state.
