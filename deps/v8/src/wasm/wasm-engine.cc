@@ -1091,6 +1091,9 @@ void WasmEngine::EnterDebuggingForIsolate(Isolate* isolate) {
   for (auto& native_module : native_modules) {
     native_module->RemoveCompiledCode(
         NativeModule::RemoveFilter::kRemoveNonDebugCode);
+    if (V8_UNLIKELY(v8_flags.record_replay_wasm_progress)) {
+      native_module->RecordReplayRemoveOnlyDebugMismatches();
+    }
   }
 }
 
@@ -1140,6 +1143,10 @@ void WasmEngine::LeaveDebuggingForIsolate(Isolate* isolate) {
       WasmCodeRefScope ref_scope;
       native_module->RemoveCompiledCode(
           NativeModule::RemoveFilter::kRemoveDebugCode);
+    }
+    if (V8_UNLIKELY(v8_flags.record_replay_wasm_progress)) {
+      WasmCodeRefScope ref_scope;
+      native_module->RecordReplayRemoveOnlyDebugMismatches();
     }
   }
 }
@@ -1837,6 +1844,10 @@ void WasmEngine::UseNativeModuleInIsolate(NativeModule* native_module,
     WasmCodeRefScope ref_scope;
     native_module->RemoveCompiledCode(
         NativeModule::RemoveFilter::kRemoveNonDebugCode);
+  }
+  if (V8_UNLIKELY(v8_flags.record_replay_wasm_progress)) {
+    WasmCodeRefScope ref_scope;
+    native_module->RecordReplayRemoveOnlyDebugMismatches();
   }
 }
 

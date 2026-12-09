@@ -76,6 +76,42 @@ Address FindNewPC(WasmFrame* frame, WasmCode* wasm_code, int byte_offset,
   }
 
   DCHECK_EQ(kAfterWasmCall, return_location);
+  // Replay: frames are also redirected from calls other than the last one for
+  // their byte offset: stack guard calls of progress ticks and calls to the
+  // replay's instrumentation, several of which can share a byte offset (the
+  // catch cases of a try_table are all at its end). Code with breakpoints only
+  // adds entries for breakpoints, which precede the instruction's other code,
+  // and out-of-line calls come after all of it. So return after the entry
+  // that has as many entries for the byte offset after it as the old one.
+  if (V8_UNLIKELY(v8_flags.record_replay_wasm_progress)) {
+    auto count_entries = [byte_offset](base::Vector<const uint8_t> table) {
+      int count = 0;
+      for (SourcePositionTableIterator count_it(table); !count_it.done();
+           count_it.Advance()) {
+        if (count_it.source_position().ScriptOffset() == byte_offset) count++;
+      }
+      return count;
+    };
+    int following = 0;
+    for (SourcePositionTableIterator old_entry(old_pos_table);
+         !old_entry.done(); old_entry.Advance()) {
+      if (old_entry.code_offset() > call_offset &&
+          old_entry.source_position().ScriptOffset() == byte_offset) {
+        following++;
+      }
+    }
+    int rank = count_entries(new_pos_table) - following - 1;
+    CHECK_LE(0, rank);
+    for (SourcePositionTableIterator new_entry(new_pos_table);
+         !new_entry.done(); new_entry.Advance()) {
+      if (new_entry.source_position().ScriptOffset() != byte_offset) continue;
+      if (rank-- == 0) {
+        return wasm_code->instruction_start() + new_entry.code_offset() +
+               call_instruction_size;
+      }
+    }
+    UNREACHABLE();
+  }
   int code_offset;
   do {
     code_offset = it.code_offset();
@@ -278,7 +314,8 @@ class DebugInfoImpl {
         native_module_->PublishCode(native_module_->AddCompiledCode(result));
     // Replay: code with breakpoints or for stepping exists because a debugger
     // of the program is enabled, and it only replaces the code of frames that
-    // ran debugging code in the recording.
+    // ran debugging code in the recording. Breakpoints of a replay's own
+    // debugger would need to keep the marking of the frames they replace.
     if (V8_UNLIKELY(v8_flags.record_replay_wasm_progress)) {
       new_code->set_record_replay_only_debug(false);
     }
