@@ -780,8 +780,6 @@ class DebugInfoImpl {
     ReturnLocation return_location = kAfterBreakpoint;
     if (recordreplay::IsRecordingOrReplaying()) {
       return_location = RecordReplayTopReturnLocation(isolate);
-      RecordReplayUpdateSuspendedReturnAddresses(isolate, new_code,
-                                                 stepping_frame);
     }
     for (DebuggableStackFrameIterator it(isolate); !it.done();
          it.Advance(), return_location = kAfterWasmCall) {
@@ -814,28 +812,6 @@ class DebugInfoImpl {
       if (it.frame()->is_wasm() || it.frame()->is_javascript()) break;
     }
     return kAfterWasmCall;
-  }
-
-  // Replay: frames on suspended JSPI stacks resume in the new code as well, as
-  // they do on the active stack, so a breakpoint set while a wasm function is
-  // suspended is hit after it resumes. Their top wasm frame is suspended in a
-  // call to an import.
-  void RecordReplayUpdateSuspendedReturnAddresses(Isolate* isolate,
-                                                  WasmCode* new_code,
-                                                  StackFrameId stepping_frame) {
-    for (const std::unique_ptr<StackMemory>& stack : isolate->wasm_stacks()) {
-      if (stack->IsActive()) continue;
-      for (StackFrameIterator it(isolate, stack.get()); !it.done();
-           it.Advance()) {
-        if (it.frame()->id() == stepping_frame) continue;
-        if (it.frame()->type() != StackFrame::WASM) continue;
-        WasmFrame* frame = WasmFrame::cast(it.frame());
-        if (frame->native_module() != new_code->native_module()) continue;
-        if (frame->function_index() != new_code->index()) continue;
-        if (!frame->wasm_code()->is_liftoff()) continue;
-        UpdateReturnAddress(frame, new_code, kAfterWasmCall);
-      }
-    }
   }
 
   void UpdateReturnAddress(WasmFrame* frame, WasmCode* new_code,
