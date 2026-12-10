@@ -42,10 +42,10 @@ inline bool RecordReplayWasmDebugging() { return gRecordReplayWasmDebugging; }
 // bytes compiled by the program are a separate module, which ticks and is
 // debugged as usual (CompileTimeImport::kRecordReplayInternal).
 //
-// A replay still keeps these modules in debug state with the rest, so on the
-// main thread they run debugging code, only without ticks or instrumentation
-// calls. JSPI resumes tick whatever the module, which node's internal modules
-// never use.
+// A replay doesn't keep these modules in debug state with the rest, so they run
+// the tiers they ran when recording, debugging code only while a debugger of
+// the program is enabled (WasmEngine's IsolateInfo::KeepsInDebugState). JSPI
+// resumes tick whatever the module, which node's internal modules never use.
 
 // Whether the JS calling a WebAssembly compile API is node's internal code, as
 // the innermost JS frame on the stack tells.
