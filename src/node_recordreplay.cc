@@ -11,8 +11,10 @@
 #include "util-inl.h"
 #include "v8-inspector.h"
 #include "v8.h"
+#include "v8-wasm-trap-handler-posix.h"
 
 #include <dlfcn.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
 #include <cstdio>
@@ -68,6 +70,7 @@ static void* (*gJSONCreateArray)(size_t, void**);
 static void* (*gJSONCreateObject)(size_t, const char**, void**);
 static char* (*gJSONToString)(void*);
 static void (*gJSONFree)(void*);
+static bool (*gSetSignalFaultCallback)(bool (*)(int, void*, void*));
 
 namespace recordreplay {
 
@@ -248,6 +251,31 @@ static void* OpenDriverHandle() {
   return handle;
 }
 
+static bool TryHandleWebAssemblyTrap(int signo, void* info, void* context) {
+  return v8::TryHandleWebAssemblyTrapPosix(
+      signo, static_cast<siginfo_t*>(info), context);
+}
+
+// Whether V8 may rely on its WebAssembly trap handler, instead of bounds checks,
+// while recording or replaying. The driver offers faults to it before treating
+// them as crashes, and a replay follows the recording's decision.
+//
+// Each WebAssembly memory then reserves 8 GiB, or 16 GiB if it is 64 bit, of
+// address space. Under an address space limit a recording could fail a
+// reservation which its replay doesn't, because those mappings aren't
+// recorded, so a limited recording keeps the bounds checks.
+bool RecordReplayEnableWasmTrapHandler() {
+  // getrlimit is recorded, so it is called whatever the driver returned, which
+  // isn't.
+  struct rlimit lim;
+  bool unlimited =
+      getrlimit(RLIMIT_AS, &lim) == 0 && lim.rlim_cur == RLIM_INFINITY;
+  bool enable =
+      gSetSignalFaultCallback(TryHandleWebAssemblyTrap) && unlimited;
+  return v8::recordreplay::RecordReplayValue("RecordReplayEnableWasmTrapHandler",
+                                             enable);
+}
+
 // The driver can give the JS heap a different old space limit when recording
 // and when replaying, e.g. to make the replay's GC run at other points. It is
 // applied as a V8 flag after the command line's, which it overrides, so that
@@ -365,6 +393,8 @@ void InitializeRecordReplay(int* pargc, char*** pargv) {
   RecordReplayLoadSymbol(handle, "RecordReplayJSONCreateObject", gJSONCreateObject);
   RecordReplayLoadSymbol(handle, "RecordReplayJSONToString", gJSONToString);
   RecordReplayLoadSymbol(handle, "RecordReplayJSONFree", gJSONFree);
+  RecordReplayLoadSymbol(handle, "RecordReplaySetSignalFaultCallback",
+                         gSetSignalFaultCallback);
 
   if (gRecordReplayAttach && gRecordReplayFinishRecording) {
     gRecordReplayAttach(gBuildId);
