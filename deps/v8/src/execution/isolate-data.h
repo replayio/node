@@ -422,14 +422,16 @@ class IsolateData final {
   // This is data that should be preserved on newly created continuations.
   Tagged<Object> continuation_preserved_embedder_data_ = Smi::zero();
 
-  // Replay: the counter this isolate's wasm code ticks, and a copy
-  // of the target progress it compares with, which never matches off the main
-  // thread. Both are reached through the root register, so that the code
-  // needn't keep their addresses live (see RecordReplayInitWasmProgress).
+  RootsTable roots_table_;
+
+  // Replay: the counter this isolate's wasm code ticks, and a copy of the
+  // target progress it compares with, which never matches off the main thread.
+  // Both are reached through the root register, so that the code needn't keep
+  // their addresses live (see RecordReplayInitWasmProgress). They come before
+  // the large tables so that arm64 loads can encode their offsets.
   uint64_t* record_replay_progress_counter_ = nullptr;
   uint64_t record_replay_target_progress_ = UINT64_MAX;
 
-  RootsTable roots_table_;
   ExternalReferenceTable external_reference_table_;
 
   // The entry points for builtins. This corresponds to
