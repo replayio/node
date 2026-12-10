@@ -1371,14 +1371,6 @@ InitializeOncePerProcessInternal(const std::vector<std::string>& args,
     CHECK(ncrypto::CSPRNG(nullptr, 0));
 
     V8::SetEntropySource([](unsigned char* buffer, size_t length) {
-      // V8 calls this while holding its entropy mutex, which isn't ordered
-      // when recording/replaying. OpenSSL's CSPRNG takes ordered locks, so two
-      // threads creating contexts could take them in a different order when
-      // replaying than when recording and hang. uv_random() takes no locks.
-      if (v8::recordreplay::IsRecordingOrReplaying()) {
-        CHECK_EQ(uv_random(nullptr, nullptr, buffer, length, 0, nullptr), 0);
-        return true;
-      }
       // V8 falls back to very weak entropy when this function fails
       // and /dev/urandom isn't available. That wouldn't be so bad if
       // the entropy was only used for Math.random() but it's also used for
