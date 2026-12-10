@@ -13171,6 +13171,9 @@ void recordreplay::SetRecordingOrReplaying(void* handle) {
   internal::gRecordReplayInstrumentNodeInternals = !!getenv("RECORD_REPLAY_INSTRUMENT_NODE");
   internal::InitializeRecordReplayAsserts();
   internal::FutexEmulation::RecordReplayInitialize();
+  if (IsRecordingOrReplaying()) {
+    base::RandomNumberGenerator::RecordReplayInitialize();
+  }
 
   // After the asserts, and before any isolate is created.
   internal::RecordReplayDependencyGraph::Initialize();

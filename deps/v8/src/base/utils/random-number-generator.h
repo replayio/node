@@ -42,6 +42,11 @@ class V8_BASE_EXPORT RandomNumberGenerator final {
   using EntropySource = bool (*)(unsigned char* buffer, size_t buflen);
   static void SetEntropySource(EntropySource entropy_source);
 
+  // Has seeding take an ordered lock when recording/replaying. Called at the
+  // driver attach, before any thread could construct a generator, so the lock
+  // is created at the same point when recording and when replaying.
+  static void RecordReplayInitialize();
+
   RandomNumberGenerator();
   explicit RandomNumberGenerator(int64_t seed) { SetSeed(seed); }
 

@@ -19,11 +19,57 @@
 #include "src/base/platform/time.h"
 #include "src/base/platform/wrappers.h"
 
+#if V8_OS_POSIX
+// Weak, as in OpenSSL's internal/record_replay.h: binaries such as torque link
+// base without the record/replay API that api.cc exports.
+extern "C" size_t V8RecordReplayCreateOrderedLock(const char* name)
+    __attribute__((weak));
+extern "C" void V8RecordReplayOrderedLock(int lock) __attribute__((weak));
+extern "C" void V8RecordReplayOrderedUnlock(int lock) __attribute__((weak));
+#endif
+
 namespace v8 {
 namespace base {
 
 static LazyMutex entropy_mutex = LAZY_MUTEX_INITIALIZER;
 static RandomNumberGenerator::EntropySource entropy_source = nullptr;
+static bool gRecordReplayEntropyOrdered = false;
+static int gRecordReplayEntropyLock = 0;
+
+// static
+void RandomNumberGenerator::RecordReplayInitialize() {
+#if V8_OS_POSIX
+  gRecordReplayEntropyLock = static_cast<int>(
+      V8RecordReplayCreateOrderedLock("RandomNumberGenerator entropy"));
+  gRecordReplayEntropyOrdered = true;
+#endif
+}
+
+namespace {
+
+// The embedder's entropy source can take ordered locks, as node's goes through
+// OpenSSL, and the entropy mutex isn't ordered. Taking the mutex in the
+// recorded order keeps a replay from waiting for an ordered lock while another
+// thread waits for the mutex.
+class RecordReplayEntropyOrder {
+ public:
+  RecordReplayEntropyOrder() {
+#if V8_OS_POSIX
+    if (gRecordReplayEntropyOrdered) {
+      V8RecordReplayOrderedLock(gRecordReplayEntropyLock);
+    }
+#endif
+  }
+  ~RecordReplayEntropyOrder() {
+#if V8_OS_POSIX
+    if (gRecordReplayEntropyOrdered) {
+      V8RecordReplayOrderedUnlock(gRecordReplayEntropyLock);
+    }
+#endif
+  }
+};
+
+}  // namespace
 
 // static
 void RandomNumberGenerator::SetEntropySource(EntropySource source) {
@@ -35,6 +81,7 @@ void RandomNumberGenerator::SetEntropySource(EntropySource source) {
 RandomNumberGenerator::RandomNumberGenerator() {
   // Check if embedder supplied an entropy source.
   {
+    RecordReplayEntropyOrder record_replay_order;
     MutexGuard lock_guard(entropy_mutex.Pointer());
     if (entropy_source != nullptr) {
       int64_t seed;
