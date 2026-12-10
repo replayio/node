@@ -4367,24 +4367,13 @@ void LiftoffAssembler::RecordReplayProgressTick(Label* ool_code) {
   UseScratchRegisterScope temps(this);
   Register address = temps.AcquireX();
   Register value = temps.AcquireX();
-  // Without a cached instance, the instance is loaded from the frame for each
-  // of its two fields, as only two scratch registers are free here.
-  const bool cached = cache_state_.cached_instance_data != no_reg;
-  Register instance_data = cached ? cache_state_.cached_instance_data : address;
-  if (!cached) LoadInstanceDataFromFrame(address);
-  Ldr(address,
-      MemOperand{instance_data,
-                 wasm::ObjectAccess::ToTagged(
-                     WasmTrustedInstanceData::kRecordReplayProgressCounterOffset)});
+  Ldr(address, MemOperand(kRootRegister,
+                          IsolateData::record_replay_progress_counter_offset()));
   Ldr(value, MemOperand{address});
   Add(value, value, 1);
   Str(value, MemOperand{address});
-  if (!cached) LoadInstanceDataFromFrame(address);
-  Ldr(address,
-      MemOperand{instance_data,
-                 wasm::ObjectAccess::ToTagged(
-                     WasmTrustedInstanceData::kRecordReplayTargetProgressOffset)});
-  Ldr(address, MemOperand{address});
+  Ldr(address, MemOperand(kRootRegister,
+                          IsolateData::record_replay_target_progress_offset()));
   Cmp(value, address);
   B(ool_code, eq);
 }

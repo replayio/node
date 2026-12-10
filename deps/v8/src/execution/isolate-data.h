@@ -422,6 +422,13 @@ class IsolateData final {
   // This is data that should be preserved on newly created continuations.
   Tagged<Object> continuation_preserved_embedder_data_ = Smi::zero();
 
+  // Replay: the counter this isolate's wasm code ticks, and a copy
+  // of the target progress it compares with, which never matches off the main
+  // thread. Both are reached through the root register, so that the code
+  // needn't keep their addresses live (see RecordReplayInitWasmProgress).
+  uint64_t* record_replay_progress_counter_ = nullptr;
+  uint64_t record_replay_target_progress_ = UINT64_MAX;
+
   RootsTable roots_table_;
   ExternalReferenceTable external_reference_table_;
 
@@ -456,13 +463,6 @@ class IsolateData final {
 
   // Counts deopt points if deopt_every_n_times is enabled.
   uint64_t stress_deopt_count_ = 0;
-
-  // Replay: the counter this isolate's optimized wasm code ticks, and a copy
-  // of the target progress it compares with, which never matches off the main
-  // thread. Both are reached through the root register, so that the code
-  // needn't keep their addresses live (see RecordReplayInitWasmProgress).
-  uint64_t* record_replay_progress_counter_ = nullptr;
-  uint64_t record_replay_target_progress_ = UINT64_MAX;
 
 #if !V8_STATIC_DISPATCH_HANDLES_BOOL
   // The entries in this array are dispatch handles for builtins with SFI's.
