@@ -1122,6 +1122,14 @@ class LiftoffCompiler {
     }
   }
 
+  // Replay: tells the instrumentation that this frame reached a breakable
+  // instruction, which scans record as breakpoint hits.
+  void RecordReplayBreakpointSite(FullDecoder* decoder) {
+    if (!RecordReplayInstrumentation()) return;
+    StackCheck(decoder, decoder->position(), false, false, true,
+               Builtin::kRecordReplayWasmBreakpoint);
+  }
+
   // Replay: tells the instrumentation that this frame returns, or is replaced
   // by a tail call.
   void RecordReplayExit(FullDecoder* decoder) {
@@ -1368,7 +1376,8 @@ class LiftoffCompiler {
         ool->builtin == Builtin::kWasmStackGuard ||
         ool->builtin == Builtin::kWasmGrowableStackGuard ||
         ool->builtin == Builtin::kRecordReplayWasmCatch ||
-        ool->builtin == Builtin::kRecordReplayWasmExit;
+        ool->builtin == Builtin::kRecordReplayWasmExit ||
+        ool->builtin == Builtin::kRecordReplayWasmBreakpoint;
     const bool is_tierup = ool->builtin == Builtin::kWasmTriggerTierUp;
 
     if (!ool->regs_to_save.is_empty()) {
@@ -1390,6 +1399,16 @@ class LiftoffCompiler {
       __ LoadConstant(LiftoffRegister(param_reg),
                       WasmValue::ForUintPtr(descriptor_->ParameterSlotCount() *
                                             kSystemPointerSize));
+    }
+
+    if (ool->builtin == Builtin::kRecordReplayWasmBreakpoint) {
+      CallInterfaceDescriptor descriptor =
+          Builtins::CallInterfaceDescriptorFor(ool->builtin);
+      DCHECK_EQ(2, descriptor.GetRegisterParameterCount());
+      __ LoadConstant(LiftoffRegister(descriptor.GetRegisterParameter(0)),
+                      WasmValue::ForUintPtr(func_index_));
+      __ LoadConstant(LiftoffRegister(descriptor.GetRegisterParameter(1)),
+                      WasmValue::ForUintPtr(ool->position));
     }
 
     source_position_table_builder_.AddPosition(
@@ -1611,6 +1630,7 @@ class LiftoffCompiler {
       EmitBreakpoint(decoder);
       __ bind(&cont);
     }
+    RecordReplayBreakpointSite(decoder);
     if (V8_UNLIKELY(max_steps_ != nullptr)) {
       CheckMaxSteps(decoder);
     }
