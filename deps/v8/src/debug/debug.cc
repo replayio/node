@@ -4378,12 +4378,13 @@ static void RecordReplayAnnounceScript(Isolate* isolate,
   Handle<String> idStr = GetProtocolSourceId(isolate, script);
   std::unique_ptr<char[]> id = Cast<String>(*idStr)->ToCString();
 
-  // A replay asks for the source's contents and map URL here, which runs
-  // Replay's own JS (Target.getSourceMapURL). A wasm script can be created where
-  // the program's JS may not run, like a module deserialized from a message
-  // (ValueDeserializer::ReadObject), and is announced there in the recording
-  // too. As in DoProcessCompileEvent, which runs the debugger's handlers for
-  // the same compile, JS is allowed for these.
+  // A replay asks for the source's map URL here, which runs Replay's own JS
+  // (Target.getSourceMapURL). A wasm module read from a message is announced
+  // inside ValueDeserializer::ReadObject, which disallows JS. Upstream allows JS
+  // at the same point for the debugger's handlers of this compile
+  // (DoProcessCompileEvent), where an in-process inspector session runs the
+  // program's own scriptParsed listener. This doesn't lift an embedder's
+  // throw-on-failure scope, under which the command would fail its result check.
   AllowJavascriptExecution allow_js(isolate);
   RecordReplayOnNewSource(isolate, id.get(), "scriptSource", url.length() ? url.c_str() : nullptr);
 }
