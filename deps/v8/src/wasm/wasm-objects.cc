@@ -1778,7 +1778,7 @@ DirectHandle<WasmTrustedInstanceData> WasmTrustedInstanceData::New(
         *isolate->factory()->empty_fixed_array());
     trusted_data->set_tiering_budget_array(
         native_module->tiering_budget_array());
-    if (V8_UNLIKELY(v8_flags.record_replay_wasm_progress)) {
+    if (recordreplay::IsRecordingOrReplaying()) {
       RecordReplayInitWasmProgress(isolate, *trusted_data);
     }
     trusted_data->set_break_on_entry(module_object->script()->break_on_entry());

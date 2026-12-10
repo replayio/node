@@ -999,7 +999,7 @@ struct JSWasmInliningPhase {
     // function entry, so only the wrappers are inlined when wasm ticks.
     JSInliningHeuristic::Mode mode =
         (v8_flags.turboshaft_wasm_in_js_inlining ||
-         v8_flags.record_replay_wasm_progress)
+         recordreplay::IsRecordingOrReplaying())
             ? JSInliningHeuristic::kWasmWrappersOnly
             : JSInliningHeuristic::kWasmFullInlining;
     JSInliningHeuristic inlining(&graph_reducer, temp_zone, data->info(),

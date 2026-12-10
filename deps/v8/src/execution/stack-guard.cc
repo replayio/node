@@ -273,8 +273,7 @@ void StackGuard::ThreadLocal::Initialize(Isolate* isolate,
   // larger than those of optimized code. A stack overflow invalidates the
   // recording (Isolate::StackOverflow), so the stack a replay needs is only
   // larger than what the recording used, never limited by what it allowed.
-  if (V8_UNLIKELY(v8_flags.record_replay_wasm_progress) &&
-      recordreplay::IsReplaying() && IsMainThread()) {
+  if (recordreplay::IsReplaying() && IsMainThread()) {
     kLimitSize = std::max(
         kLimitSize, std::min(kLimitSize * kRecordReplayWasmStackFactor,
                              kRecordReplayMaxStackSize));

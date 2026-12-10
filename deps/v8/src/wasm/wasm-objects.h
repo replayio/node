@@ -521,7 +521,7 @@ class V8_EXPORT_PRIVATE WasmTrustedInstanceData : public ExposedTrustedObject {
   DECL_PRIMITIVE_ACCESSORS(hook_on_function_call_address, Address)
   DECL_PRIMITIVE_ACCESSORS(tiering_budget_array, std::atomic<uint32_t>*)
   // Replay: the progress counter and target progress which this instance's
-  // code ticks when recording or replaying (see RecordReplayWasmProgress).
+  // code ticks when recording or replaying (see RecordReplayInitWasmProgress).
   DECL_PRIMITIVE_ACCESSORS(record_replay_progress_counter, uint64_t*)
   DECL_PRIMITIVE_ACCESSORS(record_replay_target_progress, const uint64_t*)
   // Replay: whether the replay's instrumentation is enabled, which debugging

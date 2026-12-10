@@ -1062,7 +1062,7 @@ void WasmEngine::CompileFunction(NativeModule* native_module,
 
 void WasmEngine::EnterDebuggingForIsolate(Isolate* isolate) {
   if (v8_flags.wasm_jitless) return;
-  if (V8_UNLIKELY(v8_flags.record_replay_wasm_progress) &&
+  if (recordreplay::IsRecordingOrReplaying() &&
       RecordReplayProgramDebugging(isolate, true)) {
     return;
   }
@@ -1082,7 +1082,7 @@ void WasmEngine::EnterDebuggingForIsolate(Isolate* isolate) {
         native_modules.emplace_back(std::move(shared_ptr));
       }
       native_module->SetDebugState(kDebugging);
-      if (V8_UNLIKELY(v8_flags.record_replay_wasm_progress)) {
+      if (recordreplay::IsRecordingOrReplaying()) {
         RecordReplayUpdateOnlyDebug(native_module);
       }
     }
@@ -1091,7 +1091,7 @@ void WasmEngine::EnterDebuggingForIsolate(Isolate* isolate) {
   for (auto& native_module : native_modules) {
     native_module->RemoveCompiledCode(
         NativeModule::RemoveFilter::kRemoveNonDebugCode);
-    if (V8_UNLIKELY(v8_flags.record_replay_wasm_progress)) {
+    if (recordreplay::IsRecordingOrReplaying()) {
       native_module->RecordReplayRemoveOnlyDebugMismatches();
     }
   }
@@ -1102,7 +1102,7 @@ void WasmEngine::LeaveDebuggingForIsolate(Isolate* isolate) {
   // deadlocks because of lock inversion. The bool tells whether the module
   // needs recompilation for tier up.
   std::vector<std::pair<std::shared_ptr<NativeModule>, bool>> native_modules;
-  if (V8_UNLIKELY(v8_flags.record_replay_wasm_progress) &&
+  if (recordreplay::IsRecordingOrReplaying() &&
       RecordReplayProgramDebugging(isolate, false)) {
     return;
   }
@@ -1126,7 +1126,7 @@ void WasmEngine::LeaveDebuggingForIsolate(Isolate* isolate) {
       // down state.
       bool remove_debug_code = can_remove_debug_code(native_module);
       if (remove_debug_code) native_module->SetDebugState(kNotDebugging);
-      if (V8_UNLIKELY(v8_flags.record_replay_wasm_progress)) {
+      if (recordreplay::IsRecordingOrReplaying()) {
         RecordReplayUpdateOnlyDebug(native_module);
       }
       native_modules.emplace_back(std::move(shared_ptr), remove_debug_code);
@@ -1144,7 +1144,7 @@ void WasmEngine::LeaveDebuggingForIsolate(Isolate* isolate) {
       native_module->RemoveCompiledCode(
           NativeModule::RemoveFilter::kRemoveDebugCode);
     }
-    if (V8_UNLIKELY(v8_flags.record_replay_wasm_progress)) {
+    if (recordreplay::IsRecordingOrReplaying()) {
       WasmCodeRefScope ref_scope;
       native_module->RecordReplayRemoveOnlyDebugMismatches();
     }
@@ -1451,8 +1451,7 @@ void WasmEngine::AddIsolate(Isolate* isolate) {
     auto isolate_info = std::make_unique<IsolateInfo>(isolate, log_code);
     // Replay: the main thread's wasm runs debug code from the start, see
     // IsolateInfo::record_replay_debugs_from_start.
-    if (V8_UNLIKELY(v8_flags.record_replay_wasm_progress) &&
-        recordreplay::IsReplaying() && IsMainThread()) {
+    if (recordreplay::IsReplaying() && IsMainThread()) {
       isolate_info->keep_in_debug_state = true;
       isolate_info->record_replay_debugs_from_start = true;
     }
@@ -1824,7 +1823,7 @@ void WasmEngine::UseNativeModuleInIsolate(NativeModule* native_module,
         remove_all_code = true;
         native_module->SetDebugState(kDebugging);
       }
-      if (V8_UNLIKELY(v8_flags.record_replay_wasm_progress)) {
+      if (recordreplay::IsRecordingOrReplaying()) {
         RecordReplayUpdateOnlyDebug(native_module);
       }
       if (isolate_info->log_codes && !native_module->log_code()) {
@@ -1845,7 +1844,7 @@ void WasmEngine::UseNativeModuleInIsolate(NativeModule* native_module,
     native_module->RemoveCompiledCode(
         NativeModule::RemoveFilter::kRemoveNonDebugCode);
   }
-  if (V8_UNLIKELY(v8_flags.record_replay_wasm_progress)) {
+  if (recordreplay::IsRecordingOrReplaying()) {
     WasmCodeRefScope ref_scope;
     native_module->RecordReplayRemoveOnlyDebugMismatches();
   }

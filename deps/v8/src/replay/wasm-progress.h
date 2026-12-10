@@ -15,11 +15,10 @@ class StackFrame;
 class WasmTrustedInstanceData;
 
 // When recording or replaying, wasm code advances the progress counter as JS
-// does, at function entries, loop headers and catch handlers, in every tier
-// (--record-replay-wasm-progress), so that checkpoints and API interrupts can
-// land inside long wasm calls. Code compiled for a module is shared by every
-// isolate using it, so each instance holds the addresses of the counter and
-// target progress that its code ticks.
+// does, at function entries, loop headers and catch handlers, in every tier, so
+// that checkpoints and API interrupts can land inside long wasm calls. Code
+// compiled for a module is shared by every isolate using it, so each instance
+// holds the addresses of the counter and target progress that its code ticks.
 
 // Sets the counter and target progress of a new instance.
 void RecordReplayInitWasmProgress(Isolate* isolate,

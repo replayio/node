@@ -13058,12 +13058,10 @@ static void RecordReplayApplyFlagOverrides() {
   // GCs, which is what node 24's page pool did with no timer at all.
   internal::v8_flags.memory_pool_timeout = 0;
 
-  // Advance the progress counter in wasm code as in JS, so checkpoints and
-  // API interrupts can land inside long wasm calls. Wasm bodies inlined into
-  // JS would skip their entry tick, so only JS-to-wasm wrappers are inlined
-  // (see the JSInliningHeuristic mode in the TurboFan pipeline), and
-  // Turboshaft's body inlining stays off.
-  internal::v8_flags.record_replay_wasm_progress = true;
+  // Wasm code advances the progress counter, and wasm bodies inlined into JS
+  // would skip their entry tick. TurboFan only inlines JS-to-wasm wrappers when
+  // recording or replaying (see the JSInliningHeuristic mode in its pipeline),
+  // and Turboshaft's body inlining stays off.
   internal::v8_flags.turboshaft_wasm_in_js_inlining = false;
 }
 

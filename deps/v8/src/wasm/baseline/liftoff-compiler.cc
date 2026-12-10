@@ -1034,7 +1034,7 @@ class LiftoffCompiler {
   // entries, loop headers and catch handlers. Only x64 and arm64 implement it.
   static bool RecordReplayProgressTicks() {
 #if V8_TARGET_ARCH_X64 || V8_TARGET_ARCH_ARM64
-    return V8_UNLIKELY(v8_flags.record_replay_wasm_progress);
+    return recordreplay::IsRecordingOrReplaying();
 #else
     return false;
 #endif
