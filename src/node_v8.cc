@@ -304,7 +304,7 @@ void StartCpuProfile(const FunctionCallbackInfo<Value>& args) {
       Environment::CpuProfileStartError(isolate, result.status);
   if (!error.IsEmpty()) {
     // As THROW_* does.
-    v8::recordreplay::Assert("ThrowException CpuProfileStartError %d",
+    v8::recordreplay::Assert("ThrowException.CpuProfileStartError %d",
                              static_cast<int>(result.status));
     isolate->ThrowException(error);
     return;
@@ -860,7 +860,7 @@ void GCProfiler::Stop(const FunctionCallbackInfo<v8::Value>& args) {
   // profile at the point it is handed to JavaScript, as a diagnostic report
   // is recorded in node_report.cc, so the program reads the profile of the
   // heap it was recorded on.
-  size_t length = v8::recordreplay::RecordReplayValue("GCProfiler::Stop length",
+  size_t length = v8::recordreplay::RecordReplayValue("GCProfiler::Stop.length",
                                                       string.length());
   string.resize(length);
   if (length) {

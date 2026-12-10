@@ -752,7 +752,7 @@ void Reference::RecordReplayTrack() {
     return;
   }
   _record_replay_id = ++_record_replay_env->record_replay_last_ref_id;
-  v8::recordreplay::Assert("napi_ref created %d", _record_replay_id);
+  v8::recordreplay::Assert("napi_ref created=%d", _record_replay_id);
   _record_replay_env->record_replay_refs[_record_replay_id] = this;
   if (v8::recordreplay::IsReplaying() && refcount() == 0) {
     // The constructor made the value weak; hold it strongly instead, until the
@@ -772,7 +772,7 @@ void Reference::RecordReplayTrack() {
     // and from it the stub follows the module's finalizer wherever node takes
     // it, see RecordReplayFinalizerStub.
     bool recorded_has_finalizer = v8::recordreplay::RecordReplayValue(
-        "napi_ref has finalizer", RecordReplayHasUserFinalizer());
+        "napi_ref.has.finalizer", RecordReplayHasUserFinalizer());
     if (recorded_has_finalizer && !RecordReplayHasUserFinalizer()) {
       RecordReplaySetFinalizerStub();
     }
@@ -802,11 +802,11 @@ void Reference::RecordReplayFlushClearedRefs(napi_env env) {
   std::vector<int> cleared(env->record_replay_cleared_refs.begin(),
                            env->record_replay_cleared_refs.end());
   size_t count =
-      v8::recordreplay::RecordReplayValue("napi_ref cleared", cleared.size());
+      v8::recordreplay::RecordReplayValue("napi_ref.cleared", cleared.size());
   cleared.resize(count);
   if (count) {
     v8::recordreplay::RecordReplayBytes(
-        "napi_ref cleared ids", cleared.data(), count * sizeof(int));
+        "napi_ref.cleared.ids", cleared.data(), count * sizeof(int));
   }
   if (v8::recordreplay::IsReplaying()) {
     for (int id : cleared) {
@@ -2873,7 +2873,7 @@ napi_create_external(napi_env env,
     // module's pointer as null (see RecordReplayFinalizerStub), so the branch
     // below has to follow the recording rather than this call's arguments.
     has_finalizer = v8::recordreplay::RecordReplayValue(
-        "napi_create_external has finalizer", has_finalizer);
+        "napi_create_external.has.finalizer", has_finalizer);
   }
 
   if (has_finalizer) {

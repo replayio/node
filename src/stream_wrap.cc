@@ -294,7 +294,7 @@ Maybe<void> LibuvStreamWrap::OnUvRead(ssize_t nread, const uv_buf_t* buf) {
   // uv_close() on the handle.
   CHECK_EQ(persistent().IsEmpty(), false);
 
-  v8::recordreplay::Assert("LibuvStreamWrap::OnUvRead Type %d",
+  v8::recordreplay::Assert("LibuvStreamWrap::OnUvRead.Type %d",
                            static_cast<int>(type));
 
   if (nread > 0) {

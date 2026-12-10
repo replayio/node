@@ -504,9 +504,9 @@ void uv__signal_event(uv_loop_t* loop, uv__io_t* w, unsigned int events) {
           fprintf(stderr, "uv__signal_event: Missing pointer ID for message handle\n");
           abort();
         }
-        V8RecordReplayValue("uv__signal_event handle", id);
+        V8RecordReplayValue("uv__signal_event.handle", id);
       } else if (V8RecordReplayIsReplaying()) {
-        int id = V8RecordReplayValue("uv__signal_event handle", 0);
+        int id = V8RecordReplayValue("uv__signal_event.handle", 0);
         handle = V8RecordReplayIdPointer(id);
       }
 

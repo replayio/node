@@ -11273,7 +11273,7 @@ void String::ValueView::CheckOneByte(bool is_one_byte) const {
       }                                                                       \
       auto message = Utils::OpenDirectHandle(*raw_message);                   \
       std::unique_ptr<char[]> message_str = message->ToCString();             \
-      recordreplay::Assert("CreateException %s %s", #NAME,                    \
+      recordreplay::Assert("CreateException." #NAME " %s",                    \
                            message_str.get());                               \
       i::DirectHandle<i::JSFunction> constructor =                            \
           i_isolate->name##_function();                                       \
@@ -12419,6 +12419,14 @@ void recordreplay::AssertMaybeEventsDisallowed(const char* format, ...) {
   }
 }
 
+// The closing assert extends the opening one's label, which ends at the first
+// space, so the pair stays distinguishable by label alone.
+static std::string DoneLabel(const std::string& msg) {
+  std::string done = msg;
+  done.insert(std::min(done.find(' '), done.size()), ".Done");
+  return done;
+}
+
 recordreplay::AutoAssertMaybeEventsDisallowed::AutoAssertMaybeEventsDisallowed(
     const char* format, ...) {
   if (!HasAsserts()) {
@@ -12434,7 +12442,7 @@ recordreplay::AutoAssertMaybeEventsDisallowed::AutoAssertMaybeEventsDisallowed(
 }
 
 recordreplay::AutoAssertMaybeEventsDisallowed::~AutoAssertMaybeEventsDisallowed() {
-  AssertMaybeEventsDisallowed("%s", msg_.c_str());
+  AssertMaybeEventsDisallowed("%s", DoneLabel(msg_).c_str());
 }
 
 extern "C" void V8RecordReplayAssertMaybeEventsDisallowed(const char* format, ...) {

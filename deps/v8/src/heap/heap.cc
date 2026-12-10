@@ -4344,7 +4344,7 @@ void Heap::RecordReplayOnProgressInterrupt() {
   }
   if (recordreplay::IsRecordingOrReplaying("interrupts")) {
     size_t calls = recordreplay::RecordReplayValue(
-        "Heap::RecordReplayOnProgressInterrupt NearHeapLimitCalls",
+        "Heap::RecordReplayOnProgressInterrupt.NearHeapLimitCalls",
         record_replay_near_heap_limit_calls_);
     record_replay_near_heap_limit_calls_ = 0;
     for (size_t i = 0; i < calls && near_heap_limit_callbacks_.size(); i++) {

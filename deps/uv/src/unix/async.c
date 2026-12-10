@@ -271,8 +271,8 @@ void uv__async_io(uv_loop_t* loop, uv__io_t* w, unsigned int events) {
        * instead, which is what makes the replay take the recorded branch
        * without that thread. */
       was_pending = atomic_exchange(pending, 0);
-      was_pending = (int) V8RecordReplayValue("uv__async_io was_pending",
-                                              (uintptr_t) was_pending);
+      was_pending = (int)V8RecordReplayValue("uv__async_io.was_pending",
+                                             (uintptr_t)was_pending);
     } else {
       /* uv_async_send sets this flag under the handle's ordered lock, so
        * clear it under the lock too: which of the two got there first then
