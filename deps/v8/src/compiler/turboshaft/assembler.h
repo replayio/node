@@ -5309,10 +5309,8 @@ class AssemblerOpInterface : public Next {
     return ReduceIfReachableWasmIncCoverageCounter(counter_addr);
   }
 
-  void RecordReplayWasmProgressTick(V<WordPtr> progress_counter,
-                                    V<WordPtr> target_progress) {
-    ReduceIfReachableRecordReplayWasmProgressTick(progress_counter,
-                                                  target_progress);
+  void RecordReplayWasmProgressTick(V<WordPtr> progress_counter) {
+    ReduceIfReachableRecordReplayWasmProgressTick(progress_counter);
   }
 
   V<WordPtr> WasmFXArgBuffer() { return ReduceIfReachableWasmFXArgBuffer(); }
