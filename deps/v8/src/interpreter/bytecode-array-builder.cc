@@ -847,7 +847,11 @@ BytecodeArrayBuilder& BytecodeArrayBuilder::LoadContextSlot(
       }
     }
   }
-  RecordReplayAssertValue("LoadContextSlot");
+  // A recording loads a variable the replay moved from the stack with Ldar,
+  // which has no assert (see Variable::RecordReplayIsForced).
+  if (!variable->RecordReplayIsMovedFromStack()) {
+    RecordReplayAssertValue("LoadContextSlot");
+  }
   return *this;
 }
 
