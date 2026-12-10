@@ -340,7 +340,8 @@ String16 scopeType(v8::debug::ScopeIterator::ScopeType type) {
 
 Response buildScopes(v8::Isolate* isolate, v8::debug::ScopeIterator* iterator,
                      InjectedScript* injectedScript,
-                     std::unique_ptr<Array<Scope>>* scopes) {
+                     std::unique_ptr<Array<Scope>>* scopes,
+                     int frameScriptId) {
   *scopes = std::make_unique<Array<Scope>>();
   if (!injectedScript) return Response::Success();
   if (iterator->Done()) return Response::Success();
@@ -354,11 +355,10 @@ Response buildScopes(v8::Isolate* isolate, v8::debug::ScopeIterator* iterator,
   // user or the program attached still gets them, as upstream does.
   if (v8::replayio::CheckReplayOwned()) {
     // A wasm frame's scope iterator has no script and answers -1 (see
-    // DebugWasmScopeIterator in debug/debug-wasm-objects.cc), which stands for
-    // no script rather than naming one, so there is nothing to ask about.
-    // Those frames are ignored as well: Replay ignores every wasm script, so
-    // getStackFrames drops a wasm frame from the stack it reports.
+    // DebugWasmScopeIterator in debug/debug-wasm-objects.cc), so a wasm
+    // frame is asked about by its own script.
     int scopeScriptId = iterator->GetScriptId();
+    if (scopeScriptId < 0) scopeScriptId = frameScriptId;
     if (scopeScriptId < 0 ||
         v8::debug::RecordReplayIgnoreScript(isolate, scopeScriptId)) {
       return Response::Success();
@@ -1915,8 +1915,10 @@ Response V8DebuggerAgentImpl::currentCallFrames(
 
     std::unique_ptr<Array<Scope>> scopes;
     auto scopeIterator = iterator->GetScopeIterator();
-    Response res =
-        buildScopes(m_isolate, scopeIterator.get(), injectedScript, &scopes);
+    v8::Local<v8::debug::Script> frameScript = iterator->GetScript();
+    Response res = buildScopes(m_isolate, scopeIterator.get(), injectedScript,
+                               &scopes,
+                               frameScript.IsEmpty() ? -1 : frameScript->Id());
     if (!res.IsSuccess()) return res;
 
     std::unique_ptr<RemoteObject> protocolReceiver;
