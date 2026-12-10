@@ -14,11 +14,35 @@ class Isolate;
 class StackFrame;
 class WasmTrustedInstanceData;
 
+namespace wasm {
+class NativeModule;
+}  // namespace wasm
+
 // When recording or replaying, wasm code advances the progress counter as JS
 // does, at function entries, loop headers and catch handlers, in every tier, so
 // that checkpoints and API interrupts can land inside long wasm calls. Code
 // compiled for a module is shared by every isolate using it, so each instance
 // holds the addresses of the counter and target progress that its code ticks.
+
+// Wasm that node's internals compile, like the SWC module that strips types
+// from TypeScript or undici's HTTP parser behind fetch, is hidden like their
+// JS, which has no record/replay instrumentation at all: its code doesn't
+// advance progress, its script isn't announced as a source, its frames aren't
+// on the instrumentation's stack and scans get no callbacks from it. The same
+// bytes compiled by the program are a separate module, which ticks and is
+// debugged as usual (CompileTimeImport::kRecordReplayInternal).
+//
+// A replay still keeps these modules in debug state with the rest, so on the
+// main thread they run debugging code, only without ticks or instrumentation
+// calls. JSPI resumes tick whatever the module, which node's internal modules
+// never use.
+
+// Whether the JS calling a WebAssembly compile API is node's internal code, as
+// the innermost JS frame on the stack tells.
+bool RecordReplayIsNodeInternalWasmCompile(Isolate* isolate);
+
+// Whether a module was compiled by node's internals.
+bool RecordReplayIsNodeInternalWasm(const wasm::NativeModule* native_module);
 
 // Sets the counter and target progress of a new instance.
 void RecordReplayInitWasmProgress(Isolate* isolate,
