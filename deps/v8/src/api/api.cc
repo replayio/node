@@ -12190,13 +12190,8 @@ void RecordReplaySetTargetProgress(uint64_t progress) {
   gTargetProgress = progress;
 }
 
-// The progress at which the driver was last told that the target progress was
-// reached, see RecordReplayWasmStackGuard.
-uint64_t gRecordReplayLastTargetProgressReached;
-
 void RecordReplayOnTargetProgressReached() {
   CHECK(IsMainThread());
-  gRecordReplayLastTargetProgressReached = *gProgressCounter;
   if (recordreplay::AreEventsDisallowed()) {
     // We should not have progress updates when events disallowed.
     if (!recordreplay::HasDivergedFromRecording()) {

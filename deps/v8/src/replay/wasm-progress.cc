@@ -14,7 +14,6 @@ namespace internal {
 
 extern uint64_t* gProgressCounter;
 extern uint64_t gTargetProgress;
-extern uint64_t gRecordReplayLastTargetProgressReached;
 extern bool gRecordReplayHasCheckpoint;
 extern void RecordReplayOnTargetProgressReached();
 extern bool gRecordReplayInstrumentationEnabled;
@@ -94,8 +93,7 @@ bool RecordReplayWasmInstrumentCatch(Isolate* isolate) {
   if (InstrumentationEnabled()) {
     InstrumentTopWasmFrame(isolate, "entry", [](WasmFrame*) { return true; });
   }
-  return IsMainThread() && *gProgressCounter == gTargetProgress &&
-         *gProgressCounter != gRecordReplayLastTargetProgressReached;
+  return IsMainThread() && *gProgressCounter == gTargetProgress;
 }
 
 void RecordReplayWasmInstrumentExit(Isolate* isolate) {
@@ -142,15 +140,10 @@ void RecordReplayInitWasmProgress(
 
 bool RecordReplayWasmStackGuard(Isolate* isolate) {
   if (!recordreplay::IsRecordingOrReplaying() || !IsMainThread()) return true;
-  // The stack guard also runs for stack checks, which can follow a tick that
-  // already told the driver, before the counter advances again. The driver
-  // then still targets the current progress: it moves the target on only
-  // when told, and always targets a progress after the current one.
-  uint64_t progress = *gProgressCounter;
-  if (progress != gTargetProgress ||
-      progress == gRecordReplayLastTargetProgressReached) {
-    return true;
-  }
+  // The stack guard also runs for stack checks and interrupts, so it reports
+  // only when the counter is at the target. Only a tick can make that true,
+  // because once told, the driver always moves the target past the counter.
+  if (*gProgressCounter != gTargetProgress) return true;
   HandleScope scope(isolate);
   RecordReplayOnTargetProgressReached();
   return !isolate->has_exception();
