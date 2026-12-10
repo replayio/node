@@ -13172,9 +13172,7 @@ void recordreplay::SetRecordingOrReplaying(void* handle) {
   internal::InitializeRecordReplayAsserts();
   internal::FutexEmulation::RecordReplayInitialize();
   if (IsRecordingOrReplaying()) {
-    base::RandomNumberGenerator::RecordReplayInitialize(
-        static_cast<int>(CreateOrderedLock("RandomNumberGenerator entropy")),
-        gRecordReplayOrderedLock, gRecordReplayOrderedUnlock);
+    base::RandomNumberGenerator::RecordReplayInitialize();
   }
 
   // After the asserts, and before any isolate is created.
