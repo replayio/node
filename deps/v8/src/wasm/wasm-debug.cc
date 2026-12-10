@@ -83,7 +83,7 @@ Address FindNewPC(WasmFrame* frame, WasmCode* wasm_code, int byte_offset,
   // adds entries for breakpoints, which precede the instruction's other code,
   // and out-of-line calls come after all of it. So return after the entry
   // that has as many entries for the byte offset after it as the old one.
-  if (V8_UNLIKELY(v8_flags.record_replay_wasm_progress)) {
+  if (recordreplay::IsRecordingOrReplaying()) {
     auto count_entries = [byte_offset](base::Vector<const uint8_t> table) {
       int count = 0;
       for (SourcePositionTableIterator count_it(table); !count_it.done();
@@ -316,7 +316,7 @@ class DebugInfoImpl {
     // of the program is enabled, and it only replaces the code of frames that
     // ran debugging code in the recording. Breakpoints of a replay's own
     // debugger would need to keep the marking of the frames they replace.
-    if (V8_UNLIKELY(v8_flags.record_replay_wasm_progress)) {
+    if (recordreplay::IsRecordingOrReplaying()) {
       new_code->set_record_replay_only_debug(false);
     }
 
@@ -778,7 +778,7 @@ class DebugInfoImpl {
     // The first return location is after the breakpoint, others are after wasm
     // calls.
     ReturnLocation return_location = kAfterBreakpoint;
-    if (V8_UNLIKELY(v8_flags.record_replay_wasm_progress)) {
+    if (recordreplay::IsRecordingOrReplaying()) {
       return_location = RecordReplayTopReturnLocation(isolate);
       RecordReplayUpdateSuspendedReturnAddresses(isolate, new_code,
                                                  stepping_frame);

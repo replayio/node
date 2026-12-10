@@ -361,7 +361,7 @@ RUNTIME_FUNCTION(Runtime_WasmStackGuard) {
   // progress. Tell the driver before anything here throws, as it moves the
   // target on only when told, and the counter would pass a target it was not
   // told about without stopping again.
-  if (V8_UNLIKELY(v8_flags.record_replay_wasm_progress)) {
+  if (recordreplay::IsRecordingOrReplaying()) {
     RecordReplayWasmMaybeInstrumentEntry(isolate);
     if (!RecordReplayWasmStackGuard(isolate)) {
       return ReadOnlyRoots(isolate).exception();
