@@ -175,7 +175,7 @@ void OOMErrorHandler(const char* location, const v8::OOMDetails& details);
   inline void THROW_##code(                                                    \
       v8::Isolate* isolate, std::string_view format, Args&&... args) {         \
     v8::recordreplay::Assert(                                                  \
-        "ThrowException %.*s", (int)format.size(), format.data());             \
+        "ThrowException." #code " %.*s", (int)format.size(), format.data());   \
     isolate->ThrowException(                                                   \
         code(isolate, format, std::forward<Args>(args)...));                   \
   }                                                                            \

@@ -49,7 +49,7 @@ Maybe<ExitCode> SpinEventLoopInternal(Environment* env) {
       platform->DrainTasks(isolate);
 
       more = uv_loop_alive(env->event_loop());
-      v8::recordreplay::Assert("SpinEventLoop After %d", more);
+      v8::recordreplay::Assert("SpinEventLoop.After %d", more);
       if (more && !env->is_stopping()) continue;
 
       if (EmitProcessBeforeExit(env).IsNothing())

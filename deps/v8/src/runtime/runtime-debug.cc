@@ -1472,8 +1472,8 @@ RUNTIME_FUNCTION(Runtime_RecordReplayAssertValue) {
 
   std::string contents = RecordReplayBasicValueContents(value);
 
-  recordreplay::Assert("%s %s Value %s", site.location_.c_str(),
-                       site.desc_.c_str(), contents.c_str());
+  recordreplay::Assert("JS.%s Value=%s at=%s", site.desc_.c_str(),
+                       contents.c_str(), site.location_.c_str());
   return *value;
 }
 
@@ -1669,7 +1669,7 @@ RUNTIME_FUNCTION(Runtime_RecordReplayBaselineInstrumentationGenerator) {
 void recordreplay::AssertScriptedCaller(Isolate* isolate, const char* why) {
   if (recordreplay::IsRecordingOrReplaying()) {
     std::string location = GetStackContents((internal::Isolate*)isolate, 20);
-    recordreplay::Assert("ScriptedCaller %s %s", why, location.c_str());
+    recordreplay::Assert("ScriptedCaller.%s at=%s", why, location.c_str());
   }
 }
 

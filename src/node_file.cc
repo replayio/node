@@ -1186,7 +1186,8 @@ static void InternalModuleStat(const FunctionCallbackInfo<Value>& args) {
   ToNamespacedPath(env, &path);
 
   v8::recordreplay::Assert("fs::InternalModuleStat %zu", path.length());
-  v8::recordreplay::AssertBytes("fs::InternalModuleStat Path", *path, path.length());
+  v8::recordreplay::AssertBytes(
+      "fs::InternalModuleStat.Path", *path, path.length());
 
   uv_fs_t req;
   int rc = uv_fs_stat(env->event_loop(), &req, *path, nullptr);
@@ -1196,7 +1197,7 @@ static void InternalModuleStat(const FunctionCallbackInfo<Value>& args) {
   }
   uv_fs_req_cleanup(&req);
 
-  v8::recordreplay::Assert("fs::InternalModuleStat Result %d", rc);
+  v8::recordreplay::Assert("fs::InternalModuleStat.Result %d", rc);
   args.GetReturnValue().Set(rc);
 }
 
@@ -1969,8 +1970,8 @@ static void RmSync(const FunctionCallbackInfo<Value>& args) {
   });
   if (recorded) {
     file_type = static_cast<std::filesystem::file_type>(
-        v8::recordreplay::RecordReplayValue(
-            "RmSync file type", static_cast<uintptr_t>(file_type)));
+        v8::recordreplay::RecordReplayValue("RmSync.file.type",
+                                            static_cast<uintptr_t>(file_type)));
   }
 
   if (file_type == std::filesystem::file_type::not_found) {
@@ -2093,10 +2094,10 @@ static void RmSync(const FunctionCallbackInfo<Value>& args) {
   });
   if (recorded) {
     const size_t length = v8::recordreplay::RecordReplayValue(
-        "RmSync message length", detail.length());
+        "RmSync.message.length", detail.length());
     detail.resize(length);
     if (length) {
-      v8::recordreplay::RecordReplayBytes("RmSync message", &detail[0], length);
+      v8::recordreplay::RecordReplayBytes("RmSync.message", &detail[0], length);
     }
   }
   std::string message = "Unknown error: " + detail;

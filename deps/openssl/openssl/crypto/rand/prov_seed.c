@@ -34,7 +34,7 @@ size_t ossl_rand_get_entropy(ossl_unused OSSL_LIB_CTX *ctx,
         return 0;
     }
 
-    RecordReplayAssertFromC("ossl_rand_get_entropy #1");
+    RecordReplayAssertFromC("ossl_rand_get_entropy.1");
 
     /* Get entropy by polling system entropy sources. */
     entropy_available = ossl_pool_acquire_entropy(pool);

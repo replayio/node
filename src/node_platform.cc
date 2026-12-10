@@ -424,16 +424,16 @@ bool PerIsolatePlatformData::RunRecordReplayOrderedTasks() {
     tasks = record_replay_ordered_tasks_.PopAll();
   }
   size_t count = v8::recordreplay::RecordReplayValue(
-      "RunRecordReplayOrderedTasks count", tasks.size());
+      "RunRecordReplayOrderedTasks.count", tasks.size());
   if (v8::recordreplay::IsReplaying()) {
     for (size_t i = 0; i < count; i++) {
       uint64_t id = v8::recordreplay::RecordReplayValue(
-          "RunRecordReplayOrderedTasks id", 0);
+          "RunRecordReplayOrderedTasks.id", 0);
       tasks.push_back(record_replay_ordered_tasks_.Take(id));
     }
   } else {
     for (const std::unique_ptr<Task>& task : tasks) {
-      v8::recordreplay::RecordReplayValue("RunRecordReplayOrderedTasks id",
+      v8::recordreplay::RecordReplayValue("RunRecordReplayOrderedTasks.id",
                                           task->RecordReplayOrderedId());
     }
   }

@@ -111,14 +111,14 @@ void ReplayGCPoll::Poll(i::Isolate* isolate) {
   flags = recordreplay::RecordReplayValue("GC.poll", flags);
 
   if (flags & kCollectedRegistries) {
-    RecordReplayIds("GC.poll collected registries", &collected_registries);
+    RecordReplayIds("GC.poll.collected.registries", &collected_registries);
     if (recordreplay::IsReplaying()) {
       ReplayFinalizationRegistries::ReleaseCollected(isolate,
                                                      collected_registries);
     }
   }
   if (flags & kClearedWeakRefs) {
-    RecordReplayIds("GC.poll cleared WeakRefs", &cleared_weak_refs);
+    RecordReplayIds("GC.poll.cleared.WeakRefs", &cleared_weak_refs);
     if (recordreplay::IsReplaying()) {
       ReplayWeakRefs::ClearTargets(isolate, cleared_weak_refs);
     }
@@ -129,7 +129,7 @@ void ReplayGCPoll::Poll(i::Isolate* isolate) {
   // Before the participants, whose own cleanup can depend on it: node delivers
   // the GC's performance entries after the cleanup of what it collected.
   if (flags & kCollectedGCReleases) {
-    RecordReplayIds("GC.poll collected releases", &collected_gc_releases);
+    RecordReplayIds("GC.poll.collected.releases", &collected_gc_releases);
     RunGCReleases(isolate, collected_gc_releases);
   }
   if (flags & kEmbedderPending) {
@@ -258,7 +258,7 @@ void PollReplayGCReleases(Isolate* v8_isolate) {
   data->set_is_gc_polling(true);
   std::vector<int> ids;
   if (recordreplay::IsRecording()) TakeCollectedGCReleases(data, &ids);
-  RecordReplayIds("GC releases", &ids);
+  RecordReplayIds("GC.releases", &ids);
   RunGCReleases(isolate, ids);
   data->set_is_gc_polling(false);
 }

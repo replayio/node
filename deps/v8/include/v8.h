@@ -108,10 +108,14 @@ static void Diagnostic(const char* format, ...);
 static void Warning(const char* kind,
                     std::initializer_list<RecordReplayWarningField> fields = {});
 static bool HasAsserts();
+// Assert text starts with a static label without whitespace, such as
+// "Class::Method.step", followed by space-separated values, written key=value
+// where a value needs a name. Why strings follow the same label rules.
 static void Assert(const char* format, ...);
 static void AssertMaybeEventsDisallowed(const char* format, ...);
-// Asserts the message both when constructed and when destroyed, unless events
-// are disallowed, so the recording orders entering and leaving the scope.
+// Asserts the message when constructed and its label with ".Done" appended
+// when destroyed, unless events are disallowed, so the recording orders
+// entering and leaving the scope.
 struct AutoAssertMaybeEventsDisallowed {
   AutoAssertMaybeEventsDisallowed(const char* format, ...);
   ~AutoAssertMaybeEventsDisallowed();

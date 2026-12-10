@@ -862,7 +862,7 @@ static void DLOpenImpl(const FunctionCallbackInfo<Value>& args,
     const bool is_opened = dlib->Open();
     image.AfterOpen(is_opened, is_opened ? dlib->handle_ : nullptr);
 
-    v8::recordreplay::Assert("DLOpen Callback #1 %d", is_opened);
+    v8::recordreplay::Assert("DLOpen.Callback.1 %d", is_opened);
 
     // Objects containing v14 or later modules will have registered themselves
     // on the pending list.  Activate all of them now.  At present, only one
@@ -884,12 +884,14 @@ static void DLOpenImpl(const FunctionCallbackInfo<Value>& args,
     // When replaying binary modules do not run, so mp won't be set.
     // Reconstruct mp's contents.
     if (v8::recordreplay::IsRecordingOrReplaying()) {
-      bool hasModule = v8::recordreplay::RecordReplayValue("DLOpen HasModule", !!mp);
+      bool hasModule =
+          v8::recordreplay::RecordReplayValue("DLOpen.HasModule", !!mp);
       if (hasModule) {
         if (v8::recordreplay::IsReplaying()) {
           mp = new node_module;
         }
-        v8::recordreplay::RecordReplayBytes("DLOpen ModuleContents", mp, sizeof(node_module));
+        v8::recordreplay::RecordReplayBytes(
+            "DLOpen.ModuleContents", mp, sizeof(node_module));
       }
     }
 
@@ -919,7 +921,7 @@ static void DLOpenImpl(const FunctionCallbackInfo<Value>& args,
         }
         if (v8::recordreplay::IsRecordingOrReplaying()) {
           module_api_version = v8::recordreplay::RecordReplayValue(
-              "DLOpen ModuleApiVersion", module_api_version);
+              "DLOpen.ModuleApiVersion", module_api_version);
         }
         napi_module_register_by_symbol(
             exports, module, context, napi_callback, module_api_version);

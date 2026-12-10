@@ -4755,9 +4755,9 @@ void FunctionCallbackRecordReplayAssert(const FunctionCallbackInfo<Value>& callA
     std::unique_ptr<char[]> contents = i::Cast<i::String>(*value)->ToCString();
     size_t len = strlen(contents.get());
     if (len < 2000) {
-      recordreplay::Assert("AssertValue StringContents %s", contents.get());
+      recordreplay::Assert("AssertValue.StringContents %s", contents.get());
     } else {
-      recordreplay::AssertBytes("AssertValue StringBytes", contents.get(), len);
+      recordreplay::AssertBytes("AssertValue.StringBytes", contents.get(), len);
     }
   } else {
     // The object IDs in these contents only match the replay's under JS value

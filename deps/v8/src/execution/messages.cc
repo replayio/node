@@ -386,7 +386,7 @@ MaybeDirectHandle<Object> ErrorUtils::FormatStackTrace(
   DirectHandle<Object> result;
   bool is_string = maybe_result.ToHandle(&result) && IsString(*result);
   bool recorded_string = recordreplay::RecordReplayValue(
-      "ErrorUtils::FormatStackTrace IsString", is_string);
+      "ErrorUtils::FormatStackTrace.IsString", is_string);
   if (!recorded_string) {
     return maybe_result;
   }

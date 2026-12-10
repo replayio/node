@@ -4146,12 +4146,12 @@ MaybeDirectHandle<SharedFunctionInfo> GetSharedFunctionInfoForScriptImpl(
         }
       }
       script_id = (int)recordreplay::RecordReplayValue(
-          "GetSharedFunctionInfoForScriptImpl script_id", script_id);
+          "GetSharedFunctionInfoForScriptImpl.script_id", script_id);
       if (script_id != v8::UnboundScript::kNoScriptId) {
         // Whether the hit had compiled code, so that the recording compiled
         // nothing.
         compile_into_recorded_hit = recordreplay::RecordReplayValue(
-            "GetSharedFunctionInfoForScriptImpl compiled hit",
+            "GetSharedFunctionInfoForScriptImpl.compiled.hit",
             !maybe_result.is_null());
         if (recordreplay::IsReplaying()) {
           Handle<Script> found =

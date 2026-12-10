@@ -1639,7 +1639,7 @@ void Environment::RunAndClearInterrupts() {
   while (true) {
     NativeImmediateQueue queue;
     {
-      v8::recordreplay::Assert("native_immediates_threadsafe_mutex #1");
+      v8::recordreplay::Assert("native_immediates_threadsafe_mutex.1");
       Mutex::ScopedLock lock(native_immediates_threadsafe_mutex_);
       if (native_immediates_interrupts_.size() == 0) {
         break;
@@ -1720,7 +1720,7 @@ void Environment::RunAndClearNativeImmediates(bool only_refed) {
   // This is intentionally placed after the `ref_count` handling, because when
   // refed threadsafe immediates are created, they are not counted towards the
   // count in immediate_info() either.
-  v8::recordreplay::Assert("native_immediates_threadsafe_mutex #2");
+  v8::recordreplay::Assert("native_immediates_threadsafe_mutex.2");
   NativeImmediateQueue threadsafe_immediates;
   {
     Mutex::ScopedLock lock(native_immediates_threadsafe_mutex_);
@@ -1888,7 +1888,7 @@ void Environment::CheckImmediate(uv_check_t* handle) {
     return;
 
   do {
-    v8::recordreplay::Assert("Environment::CheckImmediate Callback");
+    v8::recordreplay::Assert("Environment::CheckImmediate.Callback");
     MakeCallback(env->isolate(),
                  env->process_object(),
                  env->immediate_callback_function(),

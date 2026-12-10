@@ -191,7 +191,7 @@ static std::string RecordedNodeReport(Isolate* isolate,
     }
   }
   size_t length =
-      v8::recordreplay::RecordReplayValue("NodeReport length", text.length());
+      v8::recordreplay::RecordReplayValue("NodeReport.length", text.length());
   text.resize(length);
   if (length) {
     v8::recordreplay::RecordReplayBytes("NodeReport", &text[0], length);
