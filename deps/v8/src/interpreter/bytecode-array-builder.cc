@@ -847,7 +847,6 @@ BytecodeArrayBuilder& BytecodeArrayBuilder::LoadContextSlot(
       }
     }
   }
-  RecordReplayAssertValue("LoadContextSlot");
   return *this;
 }
 
@@ -1077,7 +1076,6 @@ BytecodeArrayBuilder& BytecodeArrayBuilder::LoadClassFieldsInitializer(
     Register constructor, int feedback_slot) {
   size_t name_index = ClassFieldsSymbolConstantPoolEntry();
   OutputGetNamedProperty(constructor, name_index, feedback_slot);
-  RecordReplayAssertValue("LoadClassFieldsInitializer");
   return *this;
 }
 
