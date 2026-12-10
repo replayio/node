@@ -118,6 +118,7 @@ using Variable = SnapshotTable<OpIndex, VariableData>::Key;
 #define TURBOSHAFT_WASM_OPERATION_LIST(V) \
   V(WasmStackCheck)                       \
   V(WasmIncCoverageCounter)               \
+  V(RecordReplayWasmProgressTick)         \
   V(GlobalGet)                            \
   V(GlobalSet)                            \
   V(RootConstant)                         \
@@ -7106,6 +7107,35 @@ struct WasmIncCoverageCounterOp
 
   auto options() const { return std::tuple{counter_addr}; }
   void PrintOptions(std::ostream& os) const;
+};
+
+// Replay: a wasm progress tick (see TurboshaftGraphBuildingInterface::
+// RecordReplayProgressTick), which increments the counter at
+// {progress_counter} and calls the stack guard when it reaches the value at
+// {target_progress}. It's lowered with the stack checks, after loop unrolling,
+// which leaves loops containing calls alone.
+struct RecordReplayWasmProgressTickOp
+    : FixedArityOperationT<2, RecordReplayWasmProgressTickOp> {
+  // The stack guard can run any interrupt, so the tick is a call as far as
+  // the operations around it are concerned.
+  static constexpr OpEffects effects = OpEffects().CanCallAnything();
+
+  V<WordPtr> progress_counter() const { return input<WordPtr>(0); }
+  V<WordPtr> target_progress() const { return input<WordPtr>(1); }
+
+  RecordReplayWasmProgressTickOp(V<WordPtr> progress_counter,
+                                 V<WordPtr> target_progress)
+      : Base(progress_counter, target_progress) {}
+
+  base::Vector<const RegisterRepresentation> outputs_rep() const { return {}; }
+
+  base::Vector<const MaybeRegisterRepresentation> inputs_rep(
+      ZoneVector<MaybeRegisterRepresentation>& storage) const {
+    return MaybeRepVector<MaybeRegisterRepresentation::WordPtr(),
+                          MaybeRegisterRepresentation::WordPtr()>();
+  }
+
+  auto options() const { return std::tuple{}; }
 };
 
 struct GlobalSetOp : FixedArityOperationT<2, GlobalSetOp> {

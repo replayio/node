@@ -700,6 +700,12 @@ void WasmLoadEliminationAnalyzer::ProcessBlock(const Block& block,
         DCHECK(!op.Effects().can_write());
         break;
 
+      case Opcode::kRecordReplayWasmProgressTick:
+        // Replay: the tick can call the stack guard, which invalidates memory
+        // as a call does.
+        memory_.InvalidateMaybeAliasing();
+        break;
+
       case Opcode::kDeoptimize:
       case Opcode::kReturn:
         // We explicitly break for these opcodes so that we don't call

@@ -8014,37 +8014,17 @@ class TurboshaftGraphBuildingInterface
 
   // The tick Liftoff emits (LiftoffAssembler::RecordReplayProgressTick):
   // increment the instance's progress counter and, at its target progress,
-  // call the stack guard, which tells the record/replay driver.
+  // call the stack guard, which tells the record/replay driver. It's lowered
+  // late (RecordReplayWasmProgressTickOp), so that its call doesn't stop
+  // loops from being unrolled.
   void RecordReplayProgressTick() {
     if (!env_->record_replay_ticks) return;
-    V<Word64> next = __ Word64Add(
-        __ Load(record_replay_progress_counter_, LoadOp::Kind::RawAligned(),
-                MemoryRepresentation::Uint64()),
-        1);
-    __ Store(record_replay_progress_counter_, next,
-             StoreOp::Kind::RawAligned(), MemoryRepresentation::Uint64(),
-             compiler::kNoWriteBarrier);
-    V<Word64> target =
-        __ Load(record_replay_target_progress_, LoadOp::Kind::RawAligned(),
-                MemoryRepresentation::Uint64());
-    IF (UNLIKELY(__ Word64Equal(next, target))) {
-      // The call the function-entry stack check makes (see
-      // StackCheckLoweringReducer). The driver can run API interrupt
-      // callbacks here, whose JS may write to the module's memory, globals and
-      // tables or grow its memory, so nothing loaded before may be reused
-      // after it: replay runs Liftoff code, which reloads them.
-      const CallDescriptor* call_descriptor =
-          compiler::Linkage::GetStubCallDescriptor(
-              __ graph_zone(), NoContextDescriptor{}, 0,
-              CallDescriptor::kNoFlags, Operator::kNoProperties,
-              StubCallMode::kCallWasmRuntimeStub);
-      const TSCallDescriptor* ts_call_descriptor = TSCallDescriptor::Create(
-          call_descriptor, compiler::CanThrow::kNo,
-          compiler::LazyDeoptOnThrow::kNo, __ graph_zone());
-      __ Call(__ RelocatableWasmBuiltinCallTarget(Builtin::kWasmStackGuard),
-              {}, ts_call_descriptor, OpEffects().CanCallAnything());
-      instance_cache_.ReloadCachedMemory();
-    }
+    __ RecordReplayWasmProgressTick(record_replay_progress_counter_,
+                                    record_replay_target_progress_);
+    // The driver can run API interrupt callbacks in the stack guard, whose JS
+    // may grow the module's memory, so the memory isn't assumed unchanged
+    // after a tick: replay runs Liftoff code, which reloads it.
+    instance_cache_.ReloadCachedMemory();
   }
 
  private:

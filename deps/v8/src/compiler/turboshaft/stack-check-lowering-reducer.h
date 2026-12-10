@@ -138,6 +138,33 @@ class StackCheckLoweringReducer : public Next {
     }
     return V<None>::Invalid();
   }
+
+  // Replay: see RecordReplayWasmProgressTickOp.
+  V<None> REDUCE(RecordReplayWasmProgressTick)(V<WordPtr> progress_counter,
+                                               V<WordPtr> target_progress) {
+    V<Word64> next = __ Word64Add(
+        __ Load(progress_counter, LoadOp::Kind::RawAligned(),
+                MemoryRepresentation::Uint64()),
+        1);
+    __ Store(progress_counter, next, StoreOp::Kind::RawAligned(),
+             MemoryRepresentation::Uint64(), compiler::kNoWriteBarrier);
+    V<Word64> target = __ Load(target_progress, LoadOp::Kind::RawAligned(),
+                               MemoryRepresentation::Uint64());
+    IF (UNLIKELY(__ Word64Equal(next, target))) {
+      // The call the function-entry stack check makes.
+      const CallDescriptor* call_descriptor =
+          compiler::Linkage::GetStubCallDescriptor(
+              __ graph_zone(), NoContextDescriptor{}, 0,
+              CallDescriptor::kNoFlags, Operator::kNoProperties,
+              StubCallMode::kCallWasmRuntimeStub);
+      const TSCallDescriptor* ts_call_descriptor = TSCallDescriptor::Create(
+          call_descriptor, compiler::CanThrow::kNo,
+          compiler::LazyDeoptOnThrow::kNo, __ graph_zone());
+      __ Call(__ RelocatableWasmBuiltinCallTarget(Builtin::kWasmStackGuard),
+              {}, ts_call_descriptor, OpEffects().CanCallAnything());
+    }
+    return V<None>::Invalid();
+  }
 #endif  // V8_ENABLE_WEBASSEMBLY
 
  private:
