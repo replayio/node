@@ -12186,8 +12186,15 @@ void RecordReplayChangeInstrument(bool enabled) {
 
 uint64_t gTargetProgress;
 
+// The main isolate's data once its wasm ticks the driver's counter, whose
+// copy of the target progress follows gTargetProgress.
+IsolateData* gRecordReplayMainIsolateData;
+
 void RecordReplaySetTargetProgress(uint64_t progress) {
   gTargetProgress = progress;
+  if (gRecordReplayMainIsolateData) {
+    gRecordReplayMainIsolateData->set_record_replay_target_progress(progress);
+  }
 }
 
 void RecordReplayOnTargetProgressReached() {

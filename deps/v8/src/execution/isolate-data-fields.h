@@ -89,6 +89,11 @@ static constexpr int kFastCCallAlignmentPaddingCount = 1;
   PADDING_FIELD(kDoubleSize, V, RawArgumentsPadding, raw_arguments_padding)    \
   V(RawArguments, 2 * kDoubleSize, raw_arguments)                              \
   V(StressDeoptCount, kUInt64Size, stress_deopt_count)                         \
+  /* Replay: the progress counter wasm ticks and the target it compares */    \
+  /* with, see RecordReplayInitWasmProgress. */                                \
+  V(RecordReplayProgressCounter, kSystemPointerSize,                           \
+    record_replay_progress_counter)                                            \
+  V(RecordReplayTargetProgress, kUInt64Size, record_replay_target_progress)    \
   ISOLATE_DATA_FIELDS_TIERING(V)
 
 #ifdef V8_COMPRESS_POINTERS

@@ -21,6 +21,7 @@ extern uint64_t gTargetProgress;
 extern bool gRecordReplayHasCheckpoint;
 extern void RecordReplayOnTargetProgressReached();
 extern bool gRecordReplayInstrumentationEnabled;
+extern IsolateData* gRecordReplayMainIsolateData;
 extern void RecordReplayInstrument(const char* kind, const char* function,
                                    int function_index);
 extern bool RecordReplayIgnoreScriptByURL(const char* url);
@@ -202,6 +203,11 @@ void RecordReplayInitWasmProgress(
     trusted_data->set_record_replay_target_progress(&gTargetProgress);
     trusted_data->set_record_replay_instrumentation_enabled(
         &gRecordReplayInstrumentationEnabled);
+    isolate->isolate_data()->set_record_replay_progress_counter(
+        gProgressCounter);
+    isolate->isolate_data()->set_record_replay_target_progress(
+        gTargetProgress);
+    gRecordReplayMainIsolateData = isolate->isolate_data();
   } else {
     trusted_data->set_record_replay_progress_counter(
         isolate->EnsureReplayData()->wasm_progress_counter());
@@ -209,6 +215,10 @@ void RecordReplayInitWasmProgress(
         &kNeverReachedTargetProgress);
     trusted_data->set_record_replay_instrumentation_enabled(
         &kInstrumentationNeverEnabled);
+    if (!isolate->isolate_data()->record_replay_progress_counter()) {
+      isolate->isolate_data()->set_record_replay_progress_counter(
+          isolate->EnsureReplayData()->wasm_progress_counter());
+    }
   }
 }
 
