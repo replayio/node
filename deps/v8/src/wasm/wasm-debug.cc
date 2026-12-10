@@ -79,10 +79,12 @@ Address FindNewPC(WasmFrame* frame, WasmCode* wasm_code, int byte_offset,
   // Replay: frames are also redirected from calls other than the last one for
   // their byte offset: stack guard calls of progress ticks and calls to the
   // replay's instrumentation, several of which can share a byte offset (the
-  // catch cases of a try_table are all at its end). Code with breakpoints only
-  // adds entries for breakpoints, which precede the instruction's other code,
-  // and out-of-line calls come after all of it. So return after the entry
-  // that has as many entries for the byte offset after it as the old one.
+  // catch cases of a try_table are all at its end, and an instruction's
+  // breakpoint site shares it with the instruction's own calls and exit). Code
+  // with breakpoints only adds entries for breakpoints, which precede the
+  // instruction's other code, and out-of-line calls come after all of it. So
+  // return after the entry that has as many entries for the byte offset after
+  // it as the old one.
   if (recordreplay::IsRecordingOrReplaying()) {
     auto count_entries = [byte_offset](base::Vector<const uint8_t> table) {
       int count = 0;

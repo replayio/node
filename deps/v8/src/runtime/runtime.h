@@ -751,6 +751,7 @@ constexpr bool CanTriggerGC(T... properties) {
   F(RecordReplayWasmResumed, 0, 1)                               \
   F(RecordReplayWasmSuspending, 0, 1)                            \
   F(RecordReplayWasmInstrumentation, 1, 1)                       \
+  F(RecordReplayWasmBreakpoint, 3, 1)                            \
   F(WasmTriggerTierUp, 1, 1)                                     \
   F(WasmDebugBreak, 0, 1)                                        \
   F(WasmAllocateDescriptorStruct, 4, 1)                          \

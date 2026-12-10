@@ -60,7 +60,8 @@ void RecordReplayWasmResumed(Isolate* isolate);
 // Scans track the frames on the stack with the replay's instrumentation, which
 // wasm debugging code compiled while replaying calls at function entries
 // (Runtime_WasmStackGuard), exits and catch handlers
-// (Runtime_RecordReplayWasmInstrumentation), and which JSPI calls when a stack
+// (Runtime_RecordReplayWasmInstrumentation), breakpoint sites
+// (Runtime_RecordReplayWasmBreakpoint), and which JSPI calls when a stack
 // suspends or resumes. Every wasm function frame on the main thread is on the
 // instrumentation's stack, as the main thread's wasm runs debugging code from
 // the start when replaying. Its function id is
@@ -92,6 +93,15 @@ void RecordReplayWasmMaybeInstrumentEntry(Isolate* isolate);
 // progress, where code compiled otherwise calls the stack guard.
 bool RecordReplayWasmInstrumentCatch(Isolate* isolate);
 void RecordReplayWasmInstrumentExit(Isolate* isolate);
+
+// Called at every breakable instruction of debugging code compiled while
+// replaying, while the instrumentation is enabled, with the instruction's byte
+// offset in the function body, as in the possible breakpoints the runtime
+// reports for wasm scripts. The code passes its instance and function, as
+// finding its frame for them would cost more than the rest of the call.
+void RecordReplayWasmInstrumentBreakpoint(
+    Isolate* isolate, Tagged<WasmTrustedInstanceData> trusted_data,
+    int function_index, int offset);
 
 // Called by a JSPI import wrapper before its stack suspends.
 void RecordReplayWasmSuspending(Isolate* isolate);
