@@ -5309,6 +5309,12 @@ class AssemblerOpInterface : public Next {
     return ReduceIfReachableWasmIncCoverageCounter(counter_addr);
   }
 
+  void RecordReplayWasmProgressTick(V<WordPtr> progress_counter,
+                                    V<WordPtr> target_progress) {
+    ReduceIfReachableRecordReplayWasmProgressTick(progress_counter,
+                                                  target_progress);
+  }
+
   V<WordPtr> WasmFXArgBuffer() { return ReduceIfReachableWasmFXArgBuffer(); }
 #endif  // V8_ENABLE_WEBASSEMBLY
 
