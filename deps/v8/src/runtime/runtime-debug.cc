@@ -1425,25 +1425,13 @@ struct AssertionSite {
 typedef std::vector<AssertionSite> AssertionSiteVector;
 static AssertionSiteVector* gAssertionSites;
 
-// The description becomes the JS value assert's label, which must not contain
-// whitespace, while property names can.
-static std::string AssertValueSiteLabel(const std::string& desc) {
-  std::string label = desc;
-  for (char& c : label) {
-    if (isspace(static_cast<unsigned char>(c))) {
-      c = '_';
-    }
-  }
-  return label;
-}
-
 int RegisterAssertValueSite(const std::string& desc, int source_position) {
   CHECK(IsMainThread());
   if (!gAssertionSites) {
     gAssertionSites = new AssertionSiteVector();
   }
   int index = (int)gAssertionSites->size();
-  gAssertionSites->push_back({AssertValueSiteLabel(desc), source_position, ""});
+  gAssertionSites->push_back({ desc, source_position, "" });
   return index + BytecodeSiteOffset;
 }
 
