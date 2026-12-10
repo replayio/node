@@ -1032,11 +1032,12 @@ class LiftoffCompiler {
   };
 
   // Replay: when debugging wasm, wasm code advances the record/replay progress
-  // counter at function entries, loop headers and catch handlers. Only x64 and
-  // arm64 implement it.
-  static bool RecordReplayProgressTicks() {
+  // counter at function entries, loop headers and catch handlers, except node's
+  // internal modules (CompilationEnv::record_replay_ticks). Only x64 and arm64
+  // implement it.
+  bool RecordReplayProgressTicks() const {
 #if V8_TARGET_ARCH_X64 || V8_TARGET_ARCH_ARM64
-    return RecordReplayWasmDebugging();
+    return env_->record_replay_ticks;
 #else
     return false;
 #endif
