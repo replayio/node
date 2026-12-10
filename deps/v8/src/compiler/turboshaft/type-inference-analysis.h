@@ -166,6 +166,7 @@ class TypeInferenceAnalysis {
 #if V8_ENABLE_WEBASSEMBLY
         case Opcode::kGlobalSet:
         case Opcode::kWasmIncCoverageCounter:
+        case Opcode::kRecordReplayWasmProgressTick:
         case Opcode::kTrapIf:
 #endif
         case Opcode::kCheckException:
