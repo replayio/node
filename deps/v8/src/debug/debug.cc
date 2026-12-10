@@ -3486,9 +3486,52 @@ Handle<Script> GetScript(Isolate* isolate, int script_id) {
   return MaybeGetScript(isolate, script_id).ToHandleChecked();
 }
 
+#if V8_ENABLE_WEBASSEMBLY
+// Joins the disassembler's lines, one instruction per line, as DevTools joins
+// the chunks of Debugger.disassembleWasmModule.
+class RecordReplayWasmTextCollector : public debug::DisassemblyCollector {
+ public:
+  void ReserveLineCount(size_t count) override {}
+  void AddLine(const char* src, size_t length,
+               uint32_t bytecode_offset) override {
+    if (!first_line_) {
+      text_ += '\n';
+    }
+    first_line_ = false;
+    text_.append(src, length);
+  }
+  const std::string& text() const { return text_; }
+
+ private:
+  std::string text_;
+  bool first_line_ = true;
+};
+
+// A wasm script's source is the module's WAT disassembly, the text DevTools
+// shows for it. The disassembler reads the module's wire bytes, so the text is
+// the same whichever tiers the module's code is in.
+static Handle<Object> RecordReplayGetWasmSourceContents(
+    Isolate* isolate, DirectHandle<Script> script) {
+  RecordReplayWasmTextCollector collector;
+  debug::WasmScript::Cast(*ToApiHandle<debug::Script>(script))
+      ->Disassemble(&collector, nullptr);
+
+  Handle<JSObject> obj = NewPlainObject(isolate);
+  SetProperty(isolate, obj, "contents", collector.text().c_str());
+  SetProperty(isolate, obj, "contentType", "text/wasm");
+  return obj;
+}
+#endif  // V8_ENABLE_WEBASSEMBLY
+
 Handle<Object> RecordReplayGetSourceContents(Isolate* isolate, Handle<Object> params) {
   int script_id = GetSourceIdProperty(isolate, params);
   Handle<Script> script = GetScript(isolate, script_id);
+
+#if V8_ENABLE_WEBASSEMBLY
+  if (script->type() == Script::Type::kWasm) {
+    return RecordReplayGetWasmSourceContents(isolate, script);
+  }
+#endif  // V8_ENABLE_WEBASSEMBLY
 
   Script::PositionInfo info;
   Script::GetPositionInfo(script, 0, &info, Script::OffsetFlag::kWithOffset);
@@ -4142,7 +4185,7 @@ static void RecordReplayAnnounceScript(Isolate* isolate,
                                        DirectHandle<Script> script) {
   std::string url = RecordReplayScriptURL(*script);
   // Scripts are registered where they are compiled or instantiated, which only
-  // happens for instrumented scripts with events allowed; announcing would
+  // happens for announced scripts with events allowed; announcing would
   // record an event. A script skipped here stays registered but its source
   // stays unknown.
   if (recordreplay::AreEventsDisallowed()) {
@@ -4202,7 +4245,17 @@ static void RecordReplayRegisterScript(DirectHandle<Script> script) {
       gRegisteredScripts = new ScriptIdSet;
     }
     gRegisteredScripts->insert(script->id());
+  }
 
+  // Wasm scripts are announced as sources too, with their disassembly as the
+  // text. Like every main-thread script registered here, a wasm script is kept
+  // alive by gRecordReplayScripts, so compiling the same bytes again finds it
+  // and never creates (and announces) another at a point that depends on GC.
+  bool announce = script->record_replay_instrumented();
+#if V8_ENABLE_WEBASSEMBLY
+  announce = announce || script->type() == Script::Type::kWasm;
+#endif  // V8_ENABLE_WEBASSEMBLY
+  if (announce) {
     if (!gRecordReplayHasCheckpoint) {
       if (!gRecordReplayScriptsBeforeFirstCheckpoint) {
         gRecordReplayScriptsBeforeFirstCheckpoint = new std::vector<int>;
