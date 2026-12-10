@@ -12313,6 +12313,7 @@ bool RecordReplayShouldAssertForSource(const char* source) {
 bool gRecordReplayHasCheckpoint;
 
 extern void RecordReplayRegisterScriptsBeforeFirstCheckpoint();
+extern void RecordReplayWasmProgressAtFirstCheckpoint();
 
 // The recording starts the progress counter from zero at the first checkpoint,
 // and nothing should advance it before: node takes the first checkpoint
@@ -12601,6 +12602,7 @@ void recordreplay::NewCheckpoint() {
     internal::gRecordReplayHasCheckpoint = true;
     gRecordReplayNewCheckpoint();
     if (first) {
+      internal::RecordReplayWasmProgressAtFirstCheckpoint();
       internal::RecordReplayRegisterScriptsBeforeFirstCheckpoint();
     }
   }
@@ -12615,6 +12617,7 @@ void RecordReplayNewCheckpointFlushed() {
     internal::gRecordReplayHasCheckpoint = true;
     gRecordReplayNewCheckpointFlushed();
     if (first) {
+      internal::RecordReplayWasmProgressAtFirstCheckpoint();
       internal::RecordReplayRegisterScriptsBeforeFirstCheckpoint();
     }
   }

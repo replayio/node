@@ -8009,7 +8009,7 @@ class TurboshaftGraphBuildingInterface
   }
 
   // The tick Liftoff emits (LiftoffAssembler::RecordReplayProgressTick):
-  // increment the instance's progress counter and, at its target progress,
+  // increment the isolate's progress counter and, at its target progress,
   // call the stack guard, which tells the record/replay driver. It's lowered
   // late (RecordReplayWasmProgressTickOp), so that its call doesn't stop
   // loops from being unrolled.
