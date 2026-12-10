@@ -4364,6 +4364,11 @@ void LiftoffAssembler::StackCheck(Label* ool_code) {
 }
 
 void LiftoffAssembler::RecordReplayProgressTick(Label* ool_code) {
+  // Both scratch registers are taken, so the loads can't materialize offsets.
+  static_assert(IsImmLSScaled(
+      IsolateData::record_replay_progress_counter_offset(), 3));
+  static_assert(
+      IsImmLSScaled(IsolateData::record_replay_target_progress_offset(), 3));
   UseScratchRegisterScope temps(this);
   Register address = temps.AcquireX();
   Register value = temps.AcquireX();
