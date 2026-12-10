@@ -258,7 +258,7 @@ void uv__async_io(uv_loop_t* loop, uv__io_t* w, unsigned int events) {
   while (!uv__queue_empty(&queue)) {
     q = uv__queue_head(&queue);
     h = uv__queue_data(q, uv_async_t, queue);
-    V8RecordReplayAssert("uv__async_io #2");
+    V8RecordReplayAssert("uv__async_io.2");
 
     uv__queue_remove(q);
     uv__queue_insert_tail(&loop->async_handles, q);
@@ -284,11 +284,11 @@ void uv__async_io(uv_loop_t* loop, uv__io_t* w, unsigned int events) {
       V8RecordReplayOrderedUnlock(h->ordered_lock_id);
     }
     if (was_pending == 0) {
-      V8RecordReplayAssert("uv__async_io #3");
+      V8RecordReplayAssert("uv__async_io.3");
       continue;  /* Not pending. */
     }
 
-    V8RecordReplayAssert("uv__async_io #4");
+    V8RecordReplayAssert("uv__async_io.4");
 
     if (h->async_cb == NULL)
       continue;
@@ -296,7 +296,7 @@ void uv__async_io(uv_loop_t* loop, uv__io_t* w, unsigned int events) {
     h->async_cb(h);
   }
 
-  V8RecordReplayAssert("uv__async_io Done");
+  V8RecordReplayAssert("uv__async_io.Done");
 }
 
 

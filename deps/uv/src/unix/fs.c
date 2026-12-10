@@ -389,7 +389,7 @@ static ssize_t uv__fs_open(uv_fs_t* req) {
     r = uv__close(r);
     if (r != 0)
       abort();
-    V8RecordReplayAssert("uv__fs_open #1");
+    V8RecordReplayAssert("uv__fs_open.1");
     r = -1;
   }
 
@@ -535,20 +535,20 @@ static ssize_t uv__fs_read(uv_fs_t* req) {
   if (nbufs > iovmax)
     nbufs = iovmax;
 
-  V8RecordReplayAssert("uv__fs_read start %d %u %d",
+  V8RecordReplayAssert("uv__fs_read.start %d %u %d",
                        fd, (unsigned int) nbufs, (int) off);
 
   r = 0;
   if (off < 0) {
     if (nbufs == 1) {
-      V8RecordReplayAssert("uv__fs_read read %d %lu", fd, bufs->iov_len);
+      V8RecordReplayAssert("uv__fs_read.read %d %lu", fd, bufs->iov_len);
       r = read(fd, bufs->iov_base, bufs->iov_len);
     }
     else if (nbufs > 1)
       r = readv(fd, bufs, nbufs);
   } else {
     if (nbufs == 1) {
-      V8RecordReplayAssert("uv__fs_read pread %d %lu %lu", fd, bufs->iov_len,
+      V8RecordReplayAssert("uv__fs_read.pread %d %lu %lu", fd, bufs->iov_len,
                            (unsigned long) off);
       r = pread(fd, bufs->iov_base, bufs->iov_len, off);
     }
@@ -904,11 +904,11 @@ static ssize_t uv__fs_sendfile_emul(uv_fs_t* req) {
 
     do
       if (use_pread) {
-        V8RecordReplayAssert("uv__fs_sendfile_emul pread %d %lu %lu",
+        V8RecordReplayAssert("uv__fs_sendfile_emul.pread %d %lu %lu",
                              in_fd, buflen, offset);
         nread = pread(in_fd, buf, buflen, offset);
       } else {
-        V8RecordReplayAssert("uv__fs_sendfile_emul read %d %lu", in_fd,
+        V8RecordReplayAssert("uv__fs_sendfile_emul.read %d %lu", in_fd,
                              buflen);
         nread = read(in_fd, buf, buflen);
       }
@@ -1237,7 +1237,7 @@ static ssize_t uv__fs_write(uv_fs_t* req) {
   nbufs = req->nbufs;
 
   // https://github.com/RecordReplay/backend/issues/4792
-  V8RecordReplayAssert("uv__fs_write start %d %d %d %d",
+  V8RecordReplayAssert("uv__fs_write.start %d %d %d %d",
                        fd, (int) off, (int) nbufs,
                        nbufs ? (int) bufs->iov_len : -1);
 
@@ -1671,7 +1671,7 @@ static ssize_t uv__fs_write_all(uv_fs_t* req) {
   ssize_t result;
 
   // https://github.com/RecordReplay/backend/issues/4792
-  V8RecordReplayAssert("uv__fs_write_all start");
+  V8RecordReplayAssert("uv__fs_write_all.start");
 
   iovmax = uv__getiovmax();
   nbufs = req->nbufs;
@@ -1687,7 +1687,7 @@ static ssize_t uv__fs_write_all(uv_fs_t* req) {
       result = uv__fs_write(req);
 
       // https://github.com/RecordReplay/backend/issues/4792
-      V8RecordReplayAssert("uv__fs_write_all #1 %d", (int)result);
+      V8RecordReplayAssert("uv__fs_write_all.1 %d", (int)result);
     } while (result < 0 && errno == EINTR);
 
     if (result <= 0) {
@@ -1712,7 +1712,7 @@ static ssize_t uv__fs_write_all(uv_fs_t* req) {
   req->nbufs = 0;
 
   // https://github.com/RecordReplay/backend/issues/4792
-  V8RecordReplayAssert("uv__fs_write_all done %d", (int)total);
+  V8RecordReplayAssert("uv__fs_write_all.done %d", (int)total);
 
   return total;
 }
@@ -1778,7 +1778,7 @@ static void uv__fs_work(struct uv__work* w) {
     }
 #undef X
 
-    V8RecordReplayAssert("uv__fs_work #1 %d", r);
+    V8RecordReplayAssert("uv__fs_work.1 %d", r);
   } while (r == -1 && errno == EINTR && retry_on_eintr);
 
   if (r == -1)
@@ -1786,7 +1786,7 @@ static void uv__fs_work(struct uv__work* w) {
   else
     req->result = r;
 
-  V8RecordReplayAssert("uv__fs_work #2 %d %d", r, req->result);
+  V8RecordReplayAssert("uv__fs_work.2 %d %d", r, req->result);
 
   if (r == 0 && (req->fs_type == UV_FS_STAT ||
                  req->fs_type == UV_FS_FSTAT ||
@@ -2059,7 +2059,7 @@ int uv_fs_open(uv_loop_t* loop,
   if (cb != NULL)
     if (uv__iou_fs_open(loop, req))
       return 0;
-  V8RecordReplayAssert("uv_fs_open START_POST %d", !!cb);
+  V8RecordReplayAssert("uv_fs_open.START_POST %d", !!cb);
   POST;
 }
 

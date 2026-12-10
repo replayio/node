@@ -76,7 +76,7 @@ extern void V8RecordReplayDiagnostic(const char* format, ...);
 
 #ifdef UV_USE_SIGCHLD
 static void uv__chld(uv_signal_t* handle, int signum) {
-  V8RecordReplayAssert("uv__chld start");
+  V8RecordReplayAssert("uv__chld.start");
 
   assert(signum == SIGCHLD);
   uv__wait_children(handle->loop);
