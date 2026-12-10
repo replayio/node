@@ -4384,7 +4384,7 @@ static void RecordReplayAnnounceScript(Isolate* isolate,
   // at the same point for the debugger's handlers of this compile
   // (DoProcessCompileEvent), where an in-process inspector session runs the
   // program's own scriptParsed listener. This doesn't lift an embedder's
-  // throw-on-failure scope, under which the command would fail its result check.
+  // throw-on-failure scope, under which the command would crash.
   AllowJavascriptExecution allow_js(isolate);
   RecordReplayOnNewSource(isolate, id.get(), "scriptSource", url.length() ? url.c_str() : nullptr);
 }
