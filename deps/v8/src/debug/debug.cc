@@ -3488,9 +3488,12 @@ Handle<Script> GetScript(Isolate* isolate, int script_id) {
 }
 
 #if V8_ENABLE_WEBASSEMBLY
-// Joins the disassembler's lines, one instruction per line, as DevTools joins
-// the chunks of Debugger.disassembleWasmModule, and keeps the module byte
-// offset each line shows.
+// Joins the disassembler's lines, one instruction per line, and keeps the
+// module byte offset each line shows. DevTools keeps the lines of
+// Debugger.disassembleWasmModule as an array, but Replay's source is one text,
+// so a line must not break. The disassembler prints names from the name section
+// raw, and they may hold line terminators. Those are escaped the way the
+// disassembler escapes the bytes of strings it prints, e.g. "\0a".
 class RecordReplayWasmTextCollector : public debug::DisassemblyCollector {
  public:
   void ReserveLineCount(size_t count) override {}
@@ -3499,7 +3502,27 @@ class RecordReplayWasmTextCollector : public debug::DisassemblyCollector {
     if (!line_offsets_.empty()) {
       text_ += '\n';
     }
-    text_.append(src, length);
+    for (size_t i = 0; i < length; i++) {
+      // U+2028 and U+2029 are E2 80 A8 and E2 80 A9 in UTF-8.
+      size_t escaped = 0;
+      if (src[i] == '\n' || src[i] == '\r') {
+        escaped = 1;
+      } else if (i + 2 < length && src[i] == '\xE2' && src[i + 1] == '\x80' &&
+                 (src[i + 2] == '\xA8' || src[i + 2] == '\xA9')) {
+        escaped = 3;
+      }
+      if (!escaped) {
+        text_ += src[i];
+        continue;
+      }
+      for (size_t j = 0; j < escaped; j++) {
+        uint8_t byte = static_cast<uint8_t>(src[i + j]);
+        text_ += '\\';
+        text_ += "0123456789abcdef"[byte >> 4];
+        text_ += "0123456789abcdef"[byte & 0xF];
+      }
+      i += escaped - 1;
+    }
     line_offsets_.push_back(bytecode_offset);
   }
   const std::string& text() const { return text_; }
