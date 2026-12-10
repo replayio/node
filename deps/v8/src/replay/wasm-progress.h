@@ -47,6 +47,15 @@ std::string RecordReplayWasmFunctionId(StackFrame* frame);
 
 // The number of frames at the top of the stack the instrumentation is not told
 // about yet, while telling it about a resumed stack's frames one at a time.
+//
+// A resumed JS generator or async function is a single frame, which reports
+// its own resume from its bytecode while it is the top frame, so the stack
+// counted then ends with it. A JSPI resume instead brings back every wasm frame
+// between the promising export and the suspending import at once, and the
+// import wrapper reports them outermost first. When the outer frames are
+// reported, the inner ones are already on the stack, so counting skips them.
+// Otherwise an outer frame's resume would get an inner frame's depth, and the
+// instrumentation would repair its stack (FixBrokenStack) at every resume.
 size_t RecordReplayHiddenWasmFrames();
 
 // Called by the stack guard of debugging code compiled while replaying. Tells

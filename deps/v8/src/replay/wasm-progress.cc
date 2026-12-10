@@ -160,7 +160,7 @@ void RecordReplayWasmResumed(Isolate* isolate) {
   }
   // Tell the instrumentation about the resumed frames from the outermost, as
   // they were entered. The frames not told about yet are left out of the
-  // stack it counts meanwhile.
+  // stack it counts meanwhile (see RecordReplayHiddenWasmFrames).
   if (InstrumentationEnabled()) {
     // The iterator reuses its frame objects, so keep the function ids.
     std::vector<std::string> function_ids;
