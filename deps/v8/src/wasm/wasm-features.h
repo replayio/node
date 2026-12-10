@@ -148,6 +148,11 @@ enum class CompileTimeImport {
   kJsPrototypes,
   // Not really an import, but needs the same handling as compile-time imports.
   kDisableDenormalFloats,
+  // Replay: the module is compiled by node's internals, and so its code doesn't
+  // advance the progress counter or call the replay's instrumentation (see
+  // src/replay/wasm-progress.h). Like the flags above, it's part of the key
+  // that shares compiled modules, so the program's own copy is compiled apart.
+  kRecordReplayInternal,
 };
 
 inline std::ostream& operator<<(std::ostream& os, CompileTimeImport imp) {

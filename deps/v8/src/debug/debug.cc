@@ -4248,12 +4248,14 @@ static void RecordReplayRegisterScript(DirectHandle<Script> script) {
   }
 
   // Wasm scripts are announced as sources too, with their disassembly as the
-  // text. Like every main-thread script registered here, a wasm script is kept
+  // text, except node's internal ones (src/replay/wasm-progress.h). Like every main-thread script registered here, a wasm script is kept
   // alive by gRecordReplayScripts, so compiling the same bytes again finds it
   // and never creates (and announces) another at a point that depends on GC.
   bool announce = script->record_replay_instrumented();
 #if V8_ENABLE_WEBASSEMBLY
-  announce = announce || script->type() == Script::Type::kWasm;
+  announce = announce || (script->type() == Script::Type::kWasm &&
+                          !RecordReplayIsNodeInternalWasm(
+                              script->wasm_native_module()));
 #endif  // V8_ENABLE_WEBASSEMBLY
   if (announce) {
     if (!gRecordReplayHasCheckpoint) {

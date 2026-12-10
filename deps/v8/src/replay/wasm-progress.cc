@@ -2,6 +2,8 @@
 
 #include "src/replay/wasm-progress.h"
 
+#include <cstring>
+
 #include "include/replayio.h"
 #include "src/execution/frames-inl.h"
 #include "src/execution/isolate.h"
@@ -19,6 +21,7 @@ extern void RecordReplayOnTargetProgressReached();
 extern bool gRecordReplayInstrumentationEnabled;
 extern void RecordReplayInstrument(const char* kind, const char* function,
                                    int function_index);
+extern bool RecordReplayIgnoreScriptByURL(const char* url);
 
 namespace {
 // The target progress of counters nothing reads, which is never reached.
@@ -26,6 +29,11 @@ const uint64_t kNeverReachedTargetProgress = UINT64_MAX;
 const bool kInstrumentationNeverEnabled = false;
 
 size_t gHiddenWasmFrames;
+
+// Node's bundled dependencies, which are the internals that bring their own
+// wasm. Other internal code compiles wasm only for the program, like the ESM
+// loader compiling the program's .wasm imports.
+const char kNodeInternalDepsPrefix[] = "node:internal/deps/";
 
 bool InstrumentationEnabled() {
   return gRecordReplayInstrumentationEnabled && recordreplay::IsReplaying() &&
@@ -64,9 +72,39 @@ void ForEachInstrumentedFrameOnActiveStack(Isolate* isolate,
 }
 }  // namespace
 
+bool RecordReplayIsNodeInternalWasmCompile(Isolate* isolate) {
+  // Frames are summarized so that a function inlined into its caller, which
+  // depends on tier-up timing, is still found.
+  HandleScope scope(isolate);
+  for (JavaScriptStackFrameIterator it(isolate); !it.done(); it.Advance()) {
+    FrameSummaries summaries = it.frame()->Summarize();
+    for (auto summary = summaries.frames.rbegin();
+         summary != summaries.frames.rend(); ++summary) {
+      Tagged<Object> script = *summary->script();
+      if (!IsScript(script)) continue;
+      Tagged<Object> name = Cast<Script>(script)->name();
+      if (!IsString(name)) return false;
+      std::unique_ptr<char[]> url = Cast<String>(name)->ToCString();
+      return !strncmp(url.get(), kNodeInternalDepsPrefix,
+                      sizeof(kNodeInternalDepsPrefix) - 1) &&
+             RecordReplayIgnoreScriptByURL(url.get());
+    }
+  }
+  return false;
+}
+
+bool RecordReplayIsNodeInternalWasm(const wasm::NativeModule* native_module) {
+  return native_module->compile_imports().contains(
+      wasm::CompileTimeImport::kRecordReplayInternal);
+}
+
 bool RecordReplayIsInstrumentedWasmFrame(StackFrame* frame) {
-  return RecordReplayWasmDebugging() && frame->type() == StackFrame::WASM &&
-         WasmFrame::cast(frame)->wasm_code()->for_debugging();
+  if (!RecordReplayWasmDebugging() || frame->type() != StackFrame::WASM) {
+    return false;
+  }
+  WasmFrame* wasm_frame = WasmFrame::cast(frame);
+  return wasm_frame->wasm_code()->for_debugging() &&
+         !RecordReplayIsNodeInternalWasm(wasm_frame->native_module());
 }
 
 std::string RecordReplayWasmFunctionId(StackFrame* frame) {
@@ -84,7 +122,7 @@ void RecordReplayWasmMaybeInstrumentEntry(Isolate* isolate) {
   InstrumentTopWasmFrame(isolate, "main", [](WasmFrame* frame) {
     // The function-prologue stack check is at position 0 (see
     // LiftoffCompiler::StartFunctionBody).
-    return frame->wasm_code()->for_debugging() &&
+    return RecordReplayIsInstrumentedWasmFrame(frame) &&
            frame->generated_code_offset() == 0;
   });
 }

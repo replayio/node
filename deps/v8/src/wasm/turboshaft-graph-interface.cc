@@ -273,7 +273,7 @@ class TurboshaftGraphBuildingInterface
             index + 1, RepresentationFor(decoder->sig_->GetParam(index)));
       }
       instance_cache_.Initialize(trusted_instance_data, decoder->module_);
-      if (RecordReplayWasmDebugging()) {
+      if (env_->record_replay_ticks) {
         RecordReplayLoadProgressAddresses(trusted_instance_data);
       }
     } else {
@@ -8017,7 +8017,7 @@ class TurboshaftGraphBuildingInterface
   // increment the instance's progress counter and, at its target progress,
   // call the stack guard, which tells the record/replay driver.
   void RecordReplayProgressTick() {
-    if (!RecordReplayWasmDebugging()) return;
+    if (!env_->record_replay_ticks) return;
     V<Word64> next = __ Word64Add(
         __ Load(record_replay_progress_counter_, LoadOp::Kind::RawAligned(),
                 MemoryRepresentation::Uint64()),
@@ -9141,7 +9141,7 @@ class TurboshaftGraphBuildingInterface
     inlinee_decoder.interface().set_inlining_id(
         static_cast<uint8_t>(inlining_positions_->size() - 1));
     inlinee_decoder.interface().set_parent_position(call_position);
-    if (RecordReplayWasmDebugging()) {
+    if (env_->record_replay_ticks) {
       inlinee_decoder.interface().RecordReplaySetProgressAddresses(
           record_replay_progress_counter_, record_replay_target_progress_);
     }
