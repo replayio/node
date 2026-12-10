@@ -24,6 +24,40 @@ namespace base {
 
 static LazyMutex entropy_mutex = LAZY_MUTEX_INITIALIZER;
 static RandomNumberGenerator::EntropySource entropy_source = nullptr;
+static int gRecordReplayEntropyLock;
+static void (*gRecordReplayOrderedLock)(int);
+static void (*gRecordReplayOrderedUnlock)(int);
+
+// static
+void RandomNumberGenerator::RecordReplayInitialize(int ordered_lock,
+                                                   void (*lock)(int),
+                                                   void (*unlock)(int)) {
+  gRecordReplayEntropyLock = ordered_lock;
+  gRecordReplayOrderedLock = lock;
+  gRecordReplayOrderedUnlock = unlock;
+}
+
+namespace {
+
+// The embedder's entropy source can take ordered locks, as node's goes through
+// OpenSSL, and the entropy mutex isn't ordered. Taking the mutex in the
+// recorded order keeps a replay from waiting for an ordered lock while another
+// thread waits for the mutex.
+class RecordReplayEntropyOrder {
+ public:
+  RecordReplayEntropyOrder() {
+    if (gRecordReplayOrderedLock) {
+      gRecordReplayOrderedLock(gRecordReplayEntropyLock);
+    }
+  }
+  ~RecordReplayEntropyOrder() {
+    if (gRecordReplayOrderedUnlock) {
+      gRecordReplayOrderedUnlock(gRecordReplayEntropyLock);
+    }
+  }
+};
+
+}  // namespace
 
 // static
 void RandomNumberGenerator::SetEntropySource(EntropySource source) {
@@ -35,6 +69,7 @@ void RandomNumberGenerator::SetEntropySource(EntropySource source) {
 RandomNumberGenerator::RandomNumberGenerator() {
   // Check if embedder supplied an entropy source.
   {
+    RecordReplayEntropyOrder record_replay_order;
     MutexGuard lock_guard(entropy_mutex.Pointer());
     if (entropy_source != nullptr) {
       int64_t seed;
