@@ -585,6 +585,8 @@ inline int persist_standard_stream(int fd) {
   return flags;
 }
 
+extern void RecordReplayFinishRecording();
+
 static void Execve(const FunctionCallbackInfo<Value>& args) {
   Environment* env = Environment::GetCurrent(args);
   Isolate* isolate = env->isolate();
@@ -660,6 +662,11 @@ static void Execve(const FunctionCallbackInfo<Value>& args) {
   // any in-memory side effects of AtExit callbacks are lost anyway. On
   // failure we want to leave the environment intact so the thrown exception
   // can be observed and handled by JS code.
+  //
+  // A successful execve(2) ends this image's recording, as exit does, with
+  // nothing of this image left to finish it afterwards. After a failed one the
+  // process continues unrecorded.
+  RecordReplayFinishRecording();
   execve(*executable, argv.data(), envp.data());
 
   // If execve returned, it failed. Restore the FD_CLOEXEC flags we cleared
