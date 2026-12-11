@@ -3968,7 +3968,7 @@ CompileTimeImports WasmJs::CompileTimeImportsFromArgument(
   if (base::FPU::GetFlushDenormals()) {
     result.Add(CompileTimeImport::kDisableDenormalFloats);
   }
-  if (V8_UNLIKELY(recordreplay::IsRecordingOrReplaying()) &&
+  if (V8_UNLIKELY(RecordReplayWasmDebugging()) &&
       RecordReplayIsNodeInternalWasmCompile(isolate)) {
     result.Add(CompileTimeImport::kRecordReplayInternal);
   }
