@@ -3602,9 +3602,7 @@ namespace {
 
 double ComputeMutatorUtilizationImpl(double mutator_speed,
                                      std::optional<double> gc_speed) {
-  constexpr double kMinMutatorUtilization = 0.0;
   constexpr double kConservativeGcSpeedInBytesPerMillisecond = 200000;
-  if (mutator_speed == 0) return kMinMutatorUtilization;
   if (!gc_speed) gc_speed = kConservativeGcSpeedInBytesPerMillisecond;
   // Derivation:
   // mutator_utilization = mutator_time / (mutator_time + gc_time)
@@ -4346,7 +4344,7 @@ void Heap::RecordReplayOnProgressInterrupt() {
   }
   if (recordreplay::IsRecordingOrReplaying("interrupts")) {
     size_t calls = recordreplay::RecordReplayValue(
-        "Heap::RecordReplayOnProgressInterrupt NearHeapLimitCalls",
+        "Heap::RecordReplayOnProgressInterrupt.NearHeapLimitCalls",
         record_replay_near_heap_limit_calls_);
     record_replay_near_heap_limit_calls_ = 0;
     for (size_t i = 0; i < calls && near_heap_limit_callbacks_.size(); i++) {

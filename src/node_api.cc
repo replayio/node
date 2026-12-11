@@ -431,15 +431,22 @@ class ThreadSafeFunction {
     }
   }
 
+  // Runs on JS thread.
   void MaybeDelete() {
+    CHECK_EQ(state, kClosing);
+    // Release the resources like napi_env reference and maybe call into
+    // user code. `state` must be `kClosing` when calling into user code here
+    // to avoid the `delete` below racing with re-entrant finalization.
+    ReleaseResources();
+
     {
       node::Mutex::ScopedLock lock(this->mutex);
+      // Mark the TSFN as ready to be deleted.
+      state = kClosed;
       if (thread_count > 0) {
         // At this point this TSFN is effectively done, but we need to keep
         // it alive for other threads that still have pointers to it until
         // they release them.
-        // But we already release all the resources that we can at this point
-        ReleaseResources();
         return;
       }
     }
@@ -515,9 +522,10 @@ class ThreadSafeFunction {
   inline void* Context() { return context; }
 
  protected:
+  // This calls into user code via `env->Unref()`, which may trigger finalizers,
+  // and calls back into `napi_release_threadsafe_function`.
   void ReleaseResources() {
     if (state != kClosed) {
-      state = kClosed;
       ref.Reset();
       node::RemoveEnvironmentCleanupHook(env->isolate, Cleanup, this);
       env->Unref();
@@ -1360,7 +1368,7 @@ napi_create_external_buffer(napi_env env,
   // CallModuleFinalizer.
   if (v8impl::RecordReplayInModuleCallback() &&
       v8::recordreplay::RecordReplayValue(
-          "napi_create_external_buffer has finalizer",
+          "napi_create_external_buffer.has.finalizer",
           finalize_cb != nullptr) &&
       finalize_cb == nullptr) {
     finalize_cb = [](napi_env env, void* data, void* hint) {};
@@ -1713,7 +1721,7 @@ napi_call_threadsafe_function(napi_threadsafe_function func,
       status = ts_fn->Push(data, is_blocking);
     }
     return static_cast<napi_status>(v8::recordreplay::RecordReplayValue(
-        "napi_call_threadsafe_function status", status));
+        "napi_call_threadsafe_function.status", status));
   }
   return ts_fn->Push(data, is_blocking);
 }
@@ -1732,7 +1740,7 @@ napi_acquire_threadsafe_function(napi_threadsafe_function func) {
       status = ts_fn->Acquire();
     }
     return static_cast<napi_status>(v8::recordreplay::RecordReplayValue(
-        "napi_acquire_threadsafe_function status", status));
+        "napi_acquire_threadsafe_function.status", status));
   }
   return ts_fn->Acquire();
 }
@@ -1750,7 +1758,7 @@ napi_status NAPI_CDECL napi_release_threadsafe_function(
       status = ts_fn->Release(mode);
     }
     return static_cast<napi_status>(v8::recordreplay::RecordReplayValue(
-        "napi_release_threadsafe_function status", status));
+        "napi_release_threadsafe_function.status", status));
   }
   return ts_fn->Release(mode);
 }

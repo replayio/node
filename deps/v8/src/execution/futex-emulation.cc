@@ -185,7 +185,7 @@ bool RecordReplayFoundOtherValue(bool found_other_value, const char* label) {
   }
   recordreplay::EndDisallowEvents();
   found_other_value = recordreplay::RecordReplayValue(
-      "FutexEmulation found another value", found_other_value);
+      "FutexEmulation.found.another.value", found_other_value);
   recordreplay::BeginDisallowEventsWithLabel(label);
   return found_other_value;
 }
@@ -497,7 +497,7 @@ Tagged<Object> FutexEmulation::Wait(Isolate* isolate, WaitMode mode,
     }
   }
 
-  recordreplay::AutoAssertMaybeEventsDisallowed assrt("[RUN-2378] FutexEmulation::Wait");
+  recordreplay::AutoAssertMaybeEventsDisallowed assrt("FutexEmulation::Wait");
 
   if (mode == WaitMode::kSync) {
     return WaitSync(isolate, FutexWaitList::ToWaitLocation(*array_buffer, addr),
@@ -719,7 +719,7 @@ Tagged<Object> FutexEmulation::WaitSync(Isolate* isolate, void* wait_location,
       recordreplay::EndDisallowEvents();
       if (pending_termination) {
         took_termination = recordreplay::RecordReplayValue(
-            "Futex wait took termination", took_termination);
+            "Futex.wait.took.termination", took_termination);
       }
       if (took_termination) {
         isolate->stack_guard()->ClearTerminateExecution();

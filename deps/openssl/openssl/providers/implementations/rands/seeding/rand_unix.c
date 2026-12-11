@@ -665,7 +665,8 @@ size_t ossl_pool_acquire_entropy(RAND_POOL *pool)
         int attempts = 3;
 
         bytes_needed = ossl_rand_pool_bytes_needed(pool, 1 /*entropy_factor*/);
-        RecordReplayAssertFromC("rand_pool_acquire_entropy #1 %lu", bytes_needed);
+        RecordReplayAssertFromC("rand_pool_acquire_entropy.1 %lu",
+                                bytes_needed);
         while (bytes_needed != 0 && attempts-- > 0) {
             buffer = ossl_rand_pool_add_begin(pool, bytes_needed);
             bytes = syscall_random(buffer, bytes_needed);

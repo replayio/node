@@ -133,7 +133,7 @@ void Environment::ResetPromiseHooks(Local<Function> init,
 void AsyncHooks::push_async_context(
     double async_id,
     double trigger_async_id,
-    std::variant<Local<Object>*, Global<Object>*> resource) {
+    const std::variant<Local<Object>*, Global<Object>*>& resource) {
   std::visit([](auto* ptr) { CHECK_IMPLIES(ptr != nullptr, !ptr->IsEmpty()); },
              resource);
 
@@ -162,9 +162,13 @@ void AsyncHooks::push_async_context(
   // False positive: https://github.com/cpplint/cpplint/issues/410
   // NOLINTNEXTLINE(whitespace/newline)
   if (std::visit([](auto* ptr) { return ptr != nullptr; }, resource)) {
-    native_execution_async_resources_.resize(offset + 1);
     // Caveat: This is a v8::Local<>* assignment, we do not keep a v8::Global<>!
-    native_execution_async_resources_[offset] = resource;
+    if (native_execution_async_resources_.size() == offset) {
+      native_execution_async_resources_.push_back(resource);
+    } else {
+      native_execution_async_resources_.resize(offset + 1);
+      native_execution_async_resources_[offset] = resource;
+    }
   }
 }
 
@@ -198,7 +202,11 @@ bool AsyncHooks::pop_async_context(double async_id) {
                  native_execution_async_resources_[i]);
     }
 #endif
-    native_execution_async_resources_.resize(offset);
+    if (native_execution_async_resources_.size() == offset + 1) {
+      native_execution_async_resources_.pop_back();
+    } else {
+      native_execution_async_resources_.resize(offset);
+    }
     native_execution_async_resources_.shrink_to_fit();
   }
 
@@ -1166,7 +1174,7 @@ Environment::Environment(IsolateData* isolate_data,
         }
       }
 
-      if (first_argv != "inspect") {
+      if (!first_argv.empty() && first_argv != "-" && first_argv != "inspect") {
         options_->allow_fs_read.push_back(first_argv);
       }
     }
@@ -1631,7 +1639,7 @@ void Environment::RunAndClearInterrupts() {
   while (true) {
     NativeImmediateQueue queue;
     {
-      v8::recordreplay::Assert("native_immediates_threadsafe_mutex #1");
+      v8::recordreplay::Assert("native_immediates_threadsafe_mutex.1");
       Mutex::ScopedLock lock(native_immediates_threadsafe_mutex_);
       if (native_immediates_interrupts_.size() == 0) {
         break;
@@ -1712,7 +1720,7 @@ void Environment::RunAndClearNativeImmediates(bool only_refed) {
   // This is intentionally placed after the `ref_count` handling, because when
   // refed threadsafe immediates are created, they are not counted towards the
   // count in immediate_info() either.
-  v8::recordreplay::Assert("native_immediates_threadsafe_mutex #2");
+  v8::recordreplay::Assert("native_immediates_threadsafe_mutex.2");
   NativeImmediateQueue threadsafe_immediates;
   {
     Mutex::ScopedLock lock(native_immediates_threadsafe_mutex_);
@@ -1880,7 +1888,7 @@ void Environment::CheckImmediate(uv_check_t* handle) {
     return;
 
   do {
-    v8::recordreplay::Assert("Environment::CheckImmediate Callback");
+    v8::recordreplay::Assert("Environment::CheckImmediate.Callback");
     MakeCallback(env->isolate(),
                  env->process_object(),
                  env->immediate_callback_function(),
@@ -2500,15 +2508,31 @@ size_t Environment::HeapSnapshotNearHeapLimitCallback(
     return new_limit;
   }
 
-  // Take the snapshot synchronously.
-  env->is_in_heapsnapshot_heap_limit_callback_ = true;
-
   std::string dir = env->options()->diagnostic_dir;
   if (dir.empty()) {
     dir = Environment::GetCwd(env->exec_path_);
   }
   DiagnosticFilename name(env, "Heap", "heapsnapshot");
   std::string filename = dir + kPathSeparator + (*name);
+
+  auto* permissions = env->permission();
+  // V8 may not allow JavaScript here, so check without publishing to the
+  // diagnostics channel.
+  if (!permissions->is_granted_quiet(
+          env, permission::PermissionScope::kFileSystemWrite, filename) &&
+      !permissions->warning_only()) {
+    env->RemoveHeapSnapshotNearHeapLimitCallback(0);
+    // Defer throwing to avoid interfering with V8's heap-limit handling.
+    env->SetImmediate([filename = std::move(filename)](Environment* env) {
+      HandleScope handle_scope(env->isolate());
+      permission::Permission::ThrowAccessDenied(
+          env, permission::PermissionScope::kFileSystemWrite, filename);
+    });
+    return new_limit;
+  }
+
+  // Take the snapshot synchronously.
+  env->is_in_heapsnapshot_heap_limit_callback_ = true;
 
   Debug(env, DebugCategory::DIAGNOSTICS, "Start generating %s...\n", *name);
 

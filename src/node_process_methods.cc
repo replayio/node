@@ -356,7 +356,8 @@ static void GetActiveRequests(const FunctionCallbackInfo<Value>& args) {
 static bool IsHandleOwnerAlive(HandleWrap* w) {
   bool alive = !w->persistent().IsEmpty();
   if (recordreplay::AreEventsRecorded()) {
-    alive = v8::recordreplay::RecordReplayValue("HandleWrap owner alive", alive);
+    alive =
+        v8::recordreplay::RecordReplayValue("HandleWrap.owner.alive", alive);
     CHECK(!alive || !w->persistent().IsEmpty());
   }
   return alive;

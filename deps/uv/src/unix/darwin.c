@@ -222,9 +222,9 @@ int uv_cpu_info(uv_cpu_info_t** cpu_infos, int* count) {
        * from Apple, but we can hard-code it here to a plausible value. */
       cpuspeed = 2400000000U;
     V8RecordReplayEndPassThroughEvents();
-    V8RecordReplayValue("uv__get_cpu_speed cpuspeed", cpuspeed);
+    V8RecordReplayValue("uv__get_cpu_speed.cpuspeed", cpuspeed);
   } else {
-    cpuspeed = V8RecordReplayValue("uv__get_cpu_speed cpuspeed", 0);
+    cpuspeed = V8RecordReplayValue("uv__get_cpu_speed.cpuspeed", 0);
   }
 
   if (host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO, &numcpus,

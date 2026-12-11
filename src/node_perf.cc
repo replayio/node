@@ -386,7 +386,7 @@ void GCPerformanceEntries::Flush() {
   entries.resize(v8::recordreplay::RecordReplayValue(
       "GCPerformanceEntries.flush", entries.size()));
   if (entries.empty()) return;
-  v8::recordreplay::RecordReplayBytes("GCPerformanceEntries.flush entries",
+  v8::recordreplay::RecordReplayBytes("GCPerformanceEntries.flush.entries",
                                       entries.data(),
                                       entries.size() * sizeof(Recorded));
 

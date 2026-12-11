@@ -769,7 +769,7 @@ static int uv__try_write(uv_stream_t* stream,
   // https://linear.app/replay/issue/RUN-650
   V8RecordReplayAssert("uv__try_write %d %u", uv__stream_fd(stream), nbufs);
   if (nbufs == 1) {
-    V8RecordReplayAssert("uv__try_write #1 %u", iov[0].iov_len);
+    V8RecordReplayAssert("uv__try_write.1 %u", iov[0].iov_len);
   }
 
   iovmax = uv__getiovmax();
@@ -1064,7 +1064,7 @@ static void uv__read(uv_stream_t* stream) {
 
     if (!is_ipc) {
       do {
-        V8RecordReplayAssert("uv__read read %d %lu", uv__stream_fd(stream), buf.len);
+        V8RecordReplayAssert("uv__read.read %d %lu", uv__stream_fd(stream), buf.len);
         nread = read(uv__stream_fd(stream), buf.base, buf.len);
       }
       while (nread < 0 && errno == EINTR);

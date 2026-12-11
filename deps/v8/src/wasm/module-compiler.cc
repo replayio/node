@@ -2616,7 +2616,7 @@ void AsyncCompileJob::FinishCompile(
     std::shared_ptr<NativeModule> native_module,
     DirectHandle<WasmModuleObject> deserialized_module_object,
     bool cache_hit) && {
-  recordreplay::Assert("AsyncCompileJob::FinishCompile Start");
+  recordreplay::Assert("AsyncCompileJob::FinishCompile.Start");
   TRACE_EVENT0(TRACE_DISABLED_BY_DEFAULT("v8.wasm.detailed"),
                "wasm.FinishAsyncCompile");
   Isolate* isolate = isolate_specific_info_.isolate_;
@@ -2756,7 +2756,7 @@ void AsyncCompileJob::FinishCompile(
     resolver_->OnCompilationSucceeded(module_object);
   }
   GetWasmEngine()->RemoveCompileJob(this);
-  recordreplay::Assert("AsyncCompileJob::FinishCompile Done");
+  recordreplay::Assert("AsyncCompileJob::FinishCompile.Done");
 }
 
 void AsyncCompileJob::Failed() && {
@@ -3885,13 +3885,13 @@ void CompilationStateImpl::InitializeCompilationProgressAfterDeserialization(
 
 void CompilationStateImpl::AddCallback(
     std::unique_ptr<CompilationEventCallback> callback) {
-  recordreplay::Assert("CompilationStateImpl::AddCallback Start");
+  recordreplay::Assert("CompilationStateImpl::AddCallback.Start");
   base::MutexGuard callbacks_guard(&callbacks_mutex_);
   // Immediately trigger events that already happened.
   for (auto event : {CompilationEvent::kFinishedBaselineCompilation,
                      CompilationEvent::kFailedCompilation}) {
     if (finished_events_.contains(event)) {
-      recordreplay::Assert("CompilationStateImpl::AddCallback #1");
+      recordreplay::Assert("CompilationStateImpl::AddCallback.1");
       callback->call(event);
     }
   }
@@ -3900,7 +3900,7 @@ void CompilationStateImpl::AddCallback(
   if (!finished_events_.contains_any(kFinalEvents)) {
     callbacks_.emplace_back(std::move(callback));
   }
-  recordreplay::Assert("CompilationStateImpl::AddCallback Done");
+  recordreplay::Assert("CompilationStateImpl::AddCallback.Done");
 }
 
 void CompilationStateImpl::CommitCompilationUnits(
