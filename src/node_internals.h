@@ -568,26 +568,10 @@ int TrackGCRelease(v8::Isolate* isolate, const char* label, F run) {
       isolate, std::make_unique<Release>(std::move(run)), label);
 }
 
-// What the main thread runs, as StartExecution() in node.cc selects it.
-enum class RunMode {
-  kScript,
-  kInlineCode,
-  kTestRunner,
-  kBenchRunner,
-  kWatch,
-  kCheckSyntax,
-  kInspect,
-  kProfProcess,
-  kRepl,
-  kStdin,
-};
-
-// Adds the recording's title for the run mode. script is the script target
-// as given, for RunMode::kScript. Upload tools prefer the title over one
-// derived from the command line, which has Node's own options in it.
-void AddTitleMetadata(Environment* env,
-                      RunMode mode,
-                      std::string_view script = {});
+// Adds the recording's title: the main script's path, or the runtime's name
+// when no script runs. Upload tools prefer it over one derived from the
+// command line, which has Node's own options in it.
+void AddTitleMetadata(std::optional<std::string_view> script);
 
 }  // namespace recordreplay
 }  // namespace node

@@ -250,10 +250,15 @@ void Environment::InitializeDiagnostics() {
   }
 }
 
-static
-MaybeLocal<Value> StartExecution(Environment* env, const char* main_script_id) {
+static MaybeLocal<Value> StartExecution(
+    Environment* env,
+    const char* main_script_id,
+    std::optional<std::string_view> script = std::nullopt) {
   EscapableHandleScope scope(env->isolate());
   CHECK_NOT_NULL(main_script_id);
+  if (env->is_main_thread()) {
+    recordreplay::AddTitleMetadata(script);
+  }
   Realm* realm = env->principal_realm();
 
   return scope.EscapeMaybe(realm->ExecuteBootstrapper(main_script_id));
@@ -371,7 +376,6 @@ MaybeLocal<Value> StartExecution(Environment* env,
   }
 
   if (first_argv == "inspect") {
-    recordreplay::AddTitleMetadata(env, recordreplay::RunMode::kInspect);
     return StartExecution(env, "internal/main/inspect");
   }
 
@@ -380,58 +384,45 @@ MaybeLocal<Value> StartExecution(Environment* env,
   }
 
   if (env->options()->prof_process) {
-    recordreplay::AddTitleMetadata(env, recordreplay::RunMode::kProfProcess);
     return StartExecution(env, "internal/main/prof_process");
   }
 
   // -e/--eval without -i/--interactive
   if (env->options()->has_eval_string && !env->options()->force_repl) {
-    recordreplay::AddTitleMetadata(env, recordreplay::RunMode::kInlineCode);
     return StartExecution(env, "internal/main/eval_string");
   }
 
   if (env->options()->syntax_check_only) {
-    recordreplay::AddTitleMetadata(env, recordreplay::RunMode::kCheckSyntax);
     return StartExecution(env, "internal/main/check_syntax");
   }
 
   if (env->options()->bench_runner) {
-    recordreplay::AddTitleMetadata(env, recordreplay::RunMode::kBenchRunner);
     return StartExecution(env, "internal/main/bench_runner");
   }
 
   if (env->options()->test_runner) {
-    recordreplay::AddTitleMetadata(env, recordreplay::RunMode::kTestRunner);
     return StartExecution(env, "internal/main/test_runner");
   }
 
   if (env->options()->watch_mode) {
-    recordreplay::AddTitleMetadata(env, recordreplay::RunMode::kWatch);
     return StartExecution(env, "internal/main/watch_mode");
   }
 
   // --vfs-load takes the entry point from the source it names, mounted in
   // prepareExecution(), so route to run_main_module even with no positional
-  // argument rather than falling through to the REPL/stdin. A positional
-  // argument is then the program's own.
-  std::optional<std::string_view> script;
-  if (env->options()->vfs_load) {
-    script = env->options()->vfs_load_source;
-  } else if (!first_argv.empty() && first_argv != "-") {
-    script = first_argv;
-  }
-  if (script) {
-    recordreplay::AddTitleMetadata(
-        env, recordreplay::RunMode::kScript, *script);
-    return StartExecution(env, "internal/main/run_main_module");
+  // argument rather than falling through to the REPL/stdin.
+  if ((!first_argv.empty() && first_argv != "-") || env->options()->vfs_load) {
+    // Under --vfs-load, a positional argument is the program's own.
+    std::string_view script = env->options()->vfs_load
+                                  ? env->options()->vfs_load_source
+                                  : first_argv;
+    return StartExecution(env, "internal/main/run_main_module", script);
   }
 
   if (env->options()->force_repl || uv_guess_handle(STDIN_FILENO) == UV_TTY) {
-    recordreplay::AddTitleMetadata(env, recordreplay::RunMode::kRepl);
     return StartExecution(env, "internal/main/repl");
   }
 
-  recordreplay::AddTitleMetadata(env, recordreplay::RunMode::kStdin);
   return StartExecution(env, "internal/main/eval_stdin");
 }
 

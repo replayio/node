@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -218,60 +219,28 @@ static void AddArgvMetadata(int argc, char** argv) {
 
 namespace recordreplay {
 
-static constexpr char kRuntimeName[] = "node";
-
 // A relative path names the script within the directory it ran in, an
 // absolute one is reduced to its last component.
-static std::string ScriptTitle(std::string_view script) {
-  if (!IsAbsoluteFilePath(script)) {
-    return std::string(script);
+static std::string Title(std::optional<std::string_view> script) {
+  if (!script) {
+    return "node";
   }
-  std::filesystem::path path(script);
+  if (!IsAbsoluteFilePath(*script)) {
+    return std::string(*script);
+  }
+  std::filesystem::path path(*script);
   if (!path.has_filename()) {
     path = path.parent_path();
   }
   return path.filename().string();
 }
 
-static std::string RuntimeTitle(const char* mode) {
-  return std::string(kRuntimeName) + " " + mode;
-}
-
-static std::string Title(Environment* env,
-                         RunMode mode,
-                         std::string_view script) {
-  switch (mode) {
-    case RunMode::kScript:
-      return ScriptTitle(script);
-    case RunMode::kInlineCode:
-      return RuntimeTitle(env->options()->print_eval ? "-p" : "-e");
-    case RunMode::kTestRunner:
-      return RuntimeTitle("--test");
-    case RunMode::kBenchRunner:
-      return RuntimeTitle("--bench");
-    case RunMode::kWatch:
-      return RuntimeTitle("--watch");
-    case RunMode::kCheckSyntax:
-      return RuntimeTitle("--check");
-    case RunMode::kInspect:
-      return RuntimeTitle("inspect");
-    case RunMode::kProfProcess:
-      return RuntimeTitle("--prof-process");
-    case RunMode::kRepl:
-      return RuntimeTitle("(REPL)");
-    case RunMode::kStdin:
-      return RuntimeTitle("(stdin)");
-  }
-  UNREACHABLE();
-}
-
-void AddTitleMetadata(Environment* env, RunMode mode, std::string_view script) {
+void AddTitleMetadata(std::optional<std::string_view> script) {
   if (!v8::recordreplay::IsRecordingOrReplaying() ||
       !gRecordReplayAddMetadata) {
     return;
   }
-  std::string title = Title(env, mode, script);
-  AddMetadata("title", gJSONCreateString(title.c_str()));
+  AddMetadata("title", gJSONCreateString(Title(script).c_str()));
 }
 
 }  // namespace recordreplay
