@@ -4319,7 +4319,8 @@ void RecordReplayAbortWatchCallback(size_t frame_depth, uint64_t frame_location)
 // the abort point's depth is the abort point's for the same reason.
 //
 // A site reached with events disallowed counts as any other. The driver ends
-// the replay once they are allowed again.
+// the replay once they are allowed again, and a progress increment there
+// leaves the hits and frames as they were before it (IncrementProgressCounter).
 bool RecordReplayIsPastAbortPoint(Isolate* isolate, bool is_exit) {
   if (!IsMainThread() || recordreplay::HasDivergedFromRecording()) {
     return false;
