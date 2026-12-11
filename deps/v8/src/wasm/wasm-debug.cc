@@ -14,6 +14,7 @@
 #include "src/debug/debug.h"
 #include "src/execution/frames-inl.h"
 #include "src/heap/factory.h"
+#include "src/replay/wasm-progress.h"
 #include "src/wasm/baseline/liftoff-compiler.h"
 #include "src/wasm/baseline/liftoff-register.h"
 #include "src/wasm/compilation-environment-inl.h"
@@ -83,7 +84,7 @@ Address FindNewPC(WasmFrame* frame, WasmCode* wasm_code, int byte_offset,
   // adds entries for breakpoints, which precede the instruction's other code,
   // and out-of-line calls come after all of it. So return after the entry
   // that has as many entries for the byte offset after it as the old one.
-  if (recordreplay::IsRecordingOrReplaying()) {
+  if (RecordReplayWasmDebugging()) {
     auto count_entries = [byte_offset](base::Vector<const uint8_t> table) {
       int count = 0;
       for (SourcePositionTableIterator count_it(table); !count_it.done();
@@ -316,7 +317,7 @@ class DebugInfoImpl {
     // of the program is enabled, and it only replaces the code of frames that
     // ran debugging code in the recording. Breakpoints of a replay's own
     // debugger would need to keep the marking of the frames they replace.
-    if (recordreplay::IsRecordingOrReplaying()) {
+    if (RecordReplayWasmDebugging()) {
       new_code->set_record_replay_only_debug(false);
     }
 
@@ -778,7 +779,7 @@ class DebugInfoImpl {
     // The first return location is after the breakpoint, others are after wasm
     // calls.
     ReturnLocation return_location = kAfterBreakpoint;
-    if (recordreplay::IsRecordingOrReplaying()) {
+    if (RecordReplayWasmDebugging()) {
       return_location = RecordReplayTopReturnLocation(isolate);
     }
     for (DebuggableStackFrameIterator it(isolate); !it.done();

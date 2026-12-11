@@ -13,6 +13,7 @@
 // Include the non-inl header before the rest of the headers.
 
 #include "src/heap/factory-base-inl.h"
+#include "src/replay/wasm-progress.h"
 
 namespace v8::internal::wasm {
 
@@ -528,7 +529,7 @@ void WasmWrapperTSGraphBuilder<Assembler>::BuildWasmToJSWrapper(
   if (suspend == kSuspend) {
     DCHECK_IMPLIES(!suspender.valid(), __ generating_unreachable_operations());
     // Replay: the stack's wasm frames leave the stack scans track.
-    if (recordreplay::IsRecordingOrReplaying()) {
+    if (RecordReplayWasmDebugging()) {
       __ WasmCallRuntime(__ phase_zone(), Runtime::kRecordReplayWasmSuspending,
                          {}, native_context);
     }
@@ -538,7 +539,7 @@ void WasmWrapperTSGraphBuilder<Assembler>::BuildWasmToJSWrapper(
     // Resuming with a rejection throws from the resume builtin instead, without
     // a tick, and scans then see the frames only when the exception is caught
     // or after the stack was synced again.
-    if (recordreplay::IsRecordingOrReplaying()) {
+    if (RecordReplayWasmDebugging()) {
       __ WasmCallRuntime(__ phase_zone(), Runtime::kRecordReplayWasmResumed,
                          {}, native_context);
     }

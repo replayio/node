@@ -106,6 +106,7 @@
 #include "src/objects/code-kind.h"
 #include "src/objects/shared-function-info.h"
 #include "src/objects/string-inl.h"
+#include "src/replay/wasm-progress.h"
 #include "src/tracing/trace-event.h"
 #include "src/utils/ostreams.h"
 #include "src/utils/utils.h"
@@ -999,7 +1000,7 @@ struct JSWasmInliningPhase {
     // function entry, so only the wrappers are inlined when wasm ticks.
     JSInliningHeuristic::Mode mode =
         (v8_flags.turboshaft_wasm_in_js_inlining ||
-         recordreplay::IsRecordingOrReplaying())
+         RecordReplayWasmDebugging())
             ? JSInliningHeuristic::kWasmWrappersOnly
             : JSInliningHeuristic::kWasmFullInlining;
     JSInliningHeuristic inlining(&graph_reducer, temp_zone, data->info(),

@@ -361,7 +361,7 @@ RUNTIME_FUNCTION(Runtime_WasmStackGuard) {
   // progress. Tell the driver before anything here throws, as it moves the
   // target on only when told, and the counter would pass a target it was not
   // told about without stopping again.
-  if (recordreplay::IsRecordingOrReplaying()) {
+  if (RecordReplayWasmDebugging()) {
     RecordReplayWasmMaybeInstrumentEntry(isolate);
     if (!RecordReplayWasmStackGuard(isolate)) {
       return ReadOnlyRoots(isolate).exception();
@@ -627,8 +627,8 @@ RUNTIME_FUNCTION(Runtime_RecordReplayWasmImportReturned) {
   return ReadOnlyRoots(isolate).undefined_value();
 }
 
-// Called by a JSPI import wrapper when its stack resumed, while recording or
-// replaying.
+// Called by a JSPI import wrapper when its stack resumed, while debugging wasm
+// (RecordReplayWasmDebugging).
 RUNTIME_FUNCTION(Runtime_RecordReplayWasmResumed) {
   DCHECK_EQ(0, args.length());
   RecordReplayWasmResumed(isolate);
@@ -636,8 +636,8 @@ RUNTIME_FUNCTION(Runtime_RecordReplayWasmResumed) {
   return ReadOnlyRoots(isolate).undefined_value();
 }
 
-// Called by a JSPI import wrapper before its stack suspends, while recording
-// or replaying.
+// Called by a JSPI import wrapper before its stack suspends, while debugging
+// wasm (RecordReplayWasmDebugging).
 RUNTIME_FUNCTION(Runtime_RecordReplayWasmSuspending) {
   DCHECK_EQ(0, args.length());
   RecordReplayWasmSuspending(isolate);
