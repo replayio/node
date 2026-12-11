@@ -17,6 +17,8 @@ namespace v8 {
 namespace internal {
 namespace wasm {
 
+int gRecordReplayWasmMaxIndentation = std::numeric_limits<int>::max();
+
 ////////////////////////////////////////////////////////////////////////////////
 // Public interface.
 

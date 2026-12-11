@@ -53,6 +53,7 @@
 #if V8_ENABLE_WEBASSEMBLY
 #include "src/replay/wasm-progress.h"
 #include "src/wasm/wasm-debug.h"
+#include "src/wasm/wasm-disassembler.h"
 #include "src/wasm/wasm-objects-inl.h"
 #include "src/wasm/wasm-opcodes-inl.h"
 #endif  // V8_ENABLE_WEBASSEMBLY
@@ -3494,12 +3495,20 @@ Handle<Script> GetScript(Isolate* isolate, int script_id) {
 // so a line must not break. The disassembler prints names from the name section
 // raw, and they may hold line terminators. Those are escaped the way the
 // disassembler escapes the bytes of strings it prints, e.g. "\0a".
+// Lines that would make the text longer than {max_text_length} are left out of
+// it, and a collector building only the line table keeps no text.
 class RecordReplayWasmTextCollector : public debug::DisassemblyCollector {
  public:
+  explicit RecordReplayWasmTextCollector(size_t max_text_length)
+      : max_text_length_(max_text_length) {}
+
   void ReserveLineCount(size_t count) override {}
   void AddLine(const char* src, size_t length,
                uint32_t bytecode_offset) override {
-    if (!line_offsets_.empty()) {
+    line_offsets_.push_back(bytecode_offset);
+    if (truncated_ || max_text_length_ == 0) return;
+    size_t start = text_.size();
+    if (line_offsets_.size() > 1) {
       text_ += '\n';
     }
     for (size_t i = 0; i < length; i++) {
@@ -3523,15 +3532,33 @@ class RecordReplayWasmTextCollector : public debug::DisassemblyCollector {
       }
       i += escaped - 1;
     }
-    line_offsets_.push_back(bytecode_offset);
+    if (text_.size() > max_text_length_) {
+      text_.resize(start);
+      truncated_ = true;
+    }
   }
-  const std::string& text() const { return text_; }
+  std::string& text() { return text_; }
+  bool truncated() const { return truncated_; }
   std::vector<uint32_t>& line_offsets() { return line_offsets_; }
 
  private:
+  size_t max_text_length_;
+  bool truncated_ = false;
   std::string text_;
   std::vector<uint32_t> line_offsets_;
 };
+
+// Disassembles a wasm script into {collector}, indenting its lines by at most
+// {max_indentation} spaces: real modules nest blocks thousands deep (esbuild's
+// WAT text is nearly all spaces).
+static void RecordReplayDisassembleWasm(DirectHandle<Script> script,
+                                        RecordReplayWasmTextCollector* collector,
+                                        int max_indentation) {
+  wasm::gRecordReplayWasmMaxIndentation = max_indentation;
+  debug::WasmScript::Cast(*ToApiHandle<debug::Script>(script))
+      ->Disassemble(collector, nullptr);
+  wasm::gRecordReplayWasmMaxIndentation = std::numeric_limits<int>::max();
+}
 
 // Replay: a location in a wasm script is a line of its WAT text, at column 0.
 // An instruction is on its own line, and a function's entry is on its
@@ -3585,9 +3612,8 @@ static const RecordReplayWasmLines& GetWasmLines(DirectHandle<Script> script) {
   std::unique_ptr<RecordReplayWasmLines>& lines =
       (*gRecordReplayWasmLines)[script->id()];
   if (!lines) {
-    RecordReplayWasmTextCollector collector;
-    debug::WasmScript::Cast(*ToApiHandle<debug::Script>(script))
-        ->Disassemble(&collector, nullptr);
+    RecordReplayWasmTextCollector collector(0);
+    RecordReplayDisassembleWasm(script, &collector, 0);
     lines = std::make_unique<RecordReplayWasmLines>(
         std::move(collector.line_offsets()));
   }
@@ -3654,12 +3680,22 @@ static int WasmFunctionOffsetToLine(DirectHandle<Script> script,
 // the same whichever tiers the module's code is in.
 static Handle<Object> RecordReplayGetWasmSourceContents(
     Isolate* isolate, DirectHandle<Script> script) {
-  RecordReplayWasmTextCollector collector;
-  debug::WasmScript::Cast(*ToApiHandle<debug::Script>(script))
-      ->Disassemble(&collector, nullptr);
+  // The linker receives the contents as JSON, and JSON.stringify reserves 8
+  // bytes for each character of a string up front, so the text is bounded.
+  // A module whose text is longer than that is shown without indentation, and
+  // one that is still too long loses its last lines, as upstream's disassembly
+  // stops at --wasm-disassembly-max-mb.
+  constexpr size_t kMaxTextLength = 64 * MB;
+  std::optional<RecordReplayWasmTextCollector> collector(std::in_place,
+                                                       kMaxTextLength);
+  RecordReplayDisassembleWasm(script, &*collector, 64);
+  if (collector->truncated()) {
+    collector.emplace(kMaxTextLength);
+    RecordReplayDisassembleWasm(script, &*collector, 0);
+  }
 
   Handle<JSObject> obj = NewPlainObject(isolate);
-  SetProperty(isolate, obj, "contents", collector.text().c_str());
+  SetProperty(isolate, obj, "contents", collector->text().c_str());
   SetProperty(isolate, obj, "contentType", "text/wasm");
   return obj;
 }
