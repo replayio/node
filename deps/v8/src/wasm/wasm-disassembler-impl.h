@@ -8,6 +8,7 @@
 #include "src/wasm/function-body-decoder-impl.h"
 #include "src/wasm/names-provider.h"
 #include "src/wasm/string-builder-multiline.h"
+#include "src/wasm/wasm-disassembler.h"
 #if !V8_ENABLE_WEBASSEMBLY
 #error This header should only be included if WebAssembly is enabled.
 #endif  // !V8_ENABLE_WEBASSEMBLY
@@ -56,8 +57,9 @@ class Indentation {
 };
 
 inline StringBuilder& operator<<(StringBuilder& sb, Indentation indentation) {
-  char* ptr = sb.allocate(indentation.current());
-  memset(ptr, ' ', indentation.current());
+  int spaces = std::min(indentation.current(), gRecordReplayWasmMaxIndentation);
+  char* ptr = sb.allocate(spaces);
+  memset(ptr, ' ', spaces);
   return sb;
 }
 
