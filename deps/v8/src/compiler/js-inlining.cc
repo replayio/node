@@ -597,14 +597,13 @@ Reduction JSInliner::ReduceJSWasmCall(Node* node) {
   return r;
 }
 
-// Replay: a wasm body inlined into JS ticks the progress counter where the
-// function's entry would. Replays inline no bodies, as their modules are kept
-// in debug state, so the body runs only when the function's own code would
-// tick no differently. When the tick would reach the target progress, or a
-// debugger of the program is active and might break in the function, the
-// function is called instead: the target is reached in its frame, and
-// breakpoints are hit as when replaying. Returns that call, and the effect
-// and control the inlined body starts from.
+// Replay: a wasm body inlined into JS ticks the progress counter as the
+// function's entry would. A replay inlines no bodies, since it keeps modules in
+// debug state, so it calls the function instead. When the tick would reach the
+// target progress, or a debugger of the program is active and could break in
+// the function, a recording calls the function too: the target is reached in
+// the function's own frame, and breakpoints are hit as when replaying. Returns
+// that call, and the effect and control the inlined body starts from.
 static std::tuple<Node*, Node*, Node*> RecordReplayInlinedWasmEntry(
     JSGraph* jsgraph, Isolate* isolate, Node* call, Node* effect,
     Node* control) {
@@ -624,7 +623,8 @@ static std::tuple<Node*, Node*, Node*> RecordReplayInlinedWasmEntry(
       graph->NewNode(machine->Int64Add(), counter, jsgraph->Int64Constant(1));
   Node* target = effect = graph->NewNode(
       machine->Load(MachineType::Uint64()), root,
-      jsgraph->IntPtrConstant(IsolateData::record_replay_target_progress_offset()),
+      jsgraph->IntPtrConstant(
+          IsolateData::record_replay_target_progress_offset()),
       effect, control);
   Node* debug_is_active = effect = graph->NewNode(
       machine->Load(MachineType::Uint8()),
@@ -634,8 +634,8 @@ static std::tuple<Node*, Node*, Node*> RecordReplayInlinedWasmEntry(
   Node* call_function = graph->NewNode(
       machine->Word32Or(), graph->NewNode(machine->Word64Equal(), next, target),
       debug_is_active);
-  Node* branch =
-      graph->NewNode(common->Branch(BranchHint::kFalse), call_function, control);
+  Node* branch = graph->NewNode(common->Branch(BranchHint::kFalse),
+                                call_function, control);
 
   Node* function_call = graph->CloneNode(call);
   NodeProperties::ReplaceEffectInput(function_call, effect);
