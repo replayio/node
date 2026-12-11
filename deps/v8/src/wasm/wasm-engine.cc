@@ -634,8 +634,9 @@ struct WasmEngine::IsolateInfo {
   bool keep_in_debug_state = false;
 
   // Replay: the main thread's wasm runs debug code from the start, so a replay
-  // can pause anywhere in it. Such an isolate always keeps its modules in debug
-  // state, and tracks whether the program's own debugger is enabled here.
+  // can pause anywhere in it. Such an isolate keeps its modules in debug state,
+  // except node's internal ones, and tracks whether the program's own debugger
+  // is enabled here.
   bool record_replay_debugs_from_start = false;
   bool record_replay_program_debugging = false;
 
@@ -643,6 +644,18 @@ struct WasmEngine::IsolateInfo {
   bool RecordReplayProgramDebugging() const {
     return record_replay_debugs_from_start ? record_replay_program_debugging
                                            : keep_in_debug_state;
+  }
+
+  // Whether this isolate keeps a module it uses in debug state. Wasm that
+  // node's internals compile is never debugged by a replay, so it runs the
+  // code the recording ran: debugging code only while a debugger of the
+  // program is enabled.
+  bool KeepsInDebugState(const NativeModule* native_module) const {
+    if (V8_UNLIKELY(record_replay_debugs_from_start) &&
+        RecordReplayIsNodeInternalWasm(native_module)) {
+      return record_replay_program_debugging;
+    }
+    return keep_in_debug_state;
   }
 };
 
@@ -679,6 +692,11 @@ void WasmEngine::RecordReplayUpdateOnlyDebug(NativeModule* native_module) {
 
 bool WasmEngine::RecordReplayProgramDebugging(Isolate* isolate, bool enabled) {
   std::vector<std::shared_ptr<NativeModule>> native_modules;
+  // Node's internal modules, which enter and leave debug state here as every
+  // module does when the recording enters and leaves debugging (see
+  // IsolateInfo::KeepsInDebugState). The bool tells whether to remove their
+  // code, as Enter/LeaveDebuggingForIsolate do.
+  std::vector<std::pair<std::shared_ptr<NativeModule>, bool>> internal_modules;
   {
     base::MutexGuard lock(&mutex_);
     IsolateInfo* isolate_info = isolates_[isolate].get();
@@ -686,10 +704,37 @@ bool WasmEngine::RecordReplayProgramDebugging(Isolate* isolate, bool enabled) {
     if (isolate_info->record_replay_program_debugging == enabled) return true;
     isolate_info->record_replay_program_debugging = enabled;
     for (auto* native_module : isolate_info->native_modules) {
-      if (auto shared_ptr = native_modules_[native_module]->weak_ptr.lock()) {
-        RecordReplayUpdateOnlyDebug(native_module);
-        native_modules.emplace_back(std::move(shared_ptr));
+      auto shared_ptr = native_modules_[native_module]->weak_ptr.lock();
+      if (!shared_ptr) continue;
+      if (RecordReplayIsNodeInternalWasm(native_module)) {
+        bool remove_code = enabled;
+        if (enabled) {
+          native_module->SetDebugState(kDebugging);
+        } else if (native_module->IsInDebugState()) {
+          remove_code = true;
+          for (auto* other : native_modules_[native_module]->isolates) {
+            if (isolates_[other]->KeepsInDebugState(native_module)) {
+              remove_code = false;
+            }
+          }
+          if (remove_code) native_module->SetDebugState(kNotDebugging);
+        }
+        internal_modules.emplace_back(std::move(shared_ptr), remove_code);
+        continue;
       }
+      RecordReplayUpdateOnlyDebug(native_module);
+      native_modules.emplace_back(std::move(shared_ptr));
+    }
+  }
+  WasmCodeRefScope ref_scope;
+  for (auto& [native_module, remove_code] : internal_modules) {
+    if (!enabled && native_module->HasDebugInfo()) {
+      native_module->GetDebugInfo()->RemoveIsolate(isolate);
+    }
+    if (remove_code) {
+      native_module->RemoveCompiledCode(
+          enabled ? NativeModule::RemoveFilter::kRemoveNonDebugCode
+                  : NativeModule::RemoveFilter::kRemoveDebugCode);
     }
   }
   // The recording recompiled here as well: entering debugging removed the
@@ -697,7 +742,6 @@ bool WasmEngine::RecordReplayProgramDebugging(Isolate* isolate, bool enabled) {
   // marked for the old state, so later calls run code marked for the new one,
   // while frames on the stack keep the code (and marking) they were entered
   // with, as they did in the recording.
-  WasmCodeRefScope ref_scope;
   for (auto& native_module : native_modules) {
     if (!enabled && native_module->HasDebugInfo()) {
       native_module->GetDebugInfo()->RemoveIsolate(isolate);
@@ -1114,7 +1158,7 @@ void WasmEngine::LeaveDebuggingForIsolate(Isolate* isolate) {
       DCHECK(native_modules_.contains(native_module));
       for (auto* isolate : native_modules_[native_module]->isolates) {
         DCHECK(isolates_.contains(isolate));
-        if (isolates_[isolate]->keep_in_debug_state) return false;
+        if (isolates_[isolate]->KeepsInDebugState(native_module)) return false;
       }
       return true;
     };
@@ -1820,7 +1864,7 @@ void WasmEngine::UseNativeModuleInIsolate(NativeModule* native_module,
               !isolate_info->native_modules.contains(native_module));
     if (is_first_use_in_isolate) {
       isolate_info->native_modules.insert(native_module);
-      if (isolate_info->keep_in_debug_state &&
+      if (isolate_info->KeepsInDebugState(native_module) &&
           !native_module->IsInDebugState()) {
         remove_all_code = true;
         native_module->SetDebugState(kDebugging);

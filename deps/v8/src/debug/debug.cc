@@ -54,6 +54,7 @@
 #include "src/replay/wasm-progress.h"
 #include "src/wasm/wasm-debug.h"
 #include "src/wasm/wasm-objects-inl.h"
+#include "src/wasm/wasm-opcodes-inl.h"
 #endif  // V8_ENABLE_WEBASSEMBLY
 
 namespace v8 {
@@ -3486,9 +3487,193 @@ Handle<Script> GetScript(Isolate* isolate, int script_id) {
   return MaybeGetScript(isolate, script_id).ToHandleChecked();
 }
 
+#if V8_ENABLE_WEBASSEMBLY
+// Joins the disassembler's lines, one instruction per line, and keeps the
+// module byte offset each line shows. DevTools keeps the lines of
+// Debugger.disassembleWasmModule as an array, but Replay's source is one text,
+// so a line must not break. The disassembler prints names from the name section
+// raw, and they may hold line terminators. Those are escaped the way the
+// disassembler escapes the bytes of strings it prints, e.g. "\0a".
+class RecordReplayWasmTextCollector : public debug::DisassemblyCollector {
+ public:
+  void ReserveLineCount(size_t count) override {}
+  void AddLine(const char* src, size_t length,
+               uint32_t bytecode_offset) override {
+    if (!line_offsets_.empty()) {
+      text_ += '\n';
+    }
+    for (size_t i = 0; i < length; i++) {
+      // U+2028 and U+2029 are E2 80 A8 and E2 80 A9 in UTF-8.
+      size_t escaped = 0;
+      if (src[i] == '\n' || src[i] == '\r') {
+        escaped = 1;
+      } else if (i + 2 < length && src[i] == '\xE2' && src[i + 1] == '\x80' &&
+                 (src[i + 2] == '\xA8' || src[i + 2] == '\xA9')) {
+        escaped = 3;
+      }
+      if (!escaped) {
+        text_ += src[i];
+        continue;
+      }
+      for (size_t j = 0; j < escaped; j++) {
+        uint8_t byte = static_cast<uint8_t>(src[i + j]);
+        text_ += '\\';
+        text_ += "0123456789abcdef"[byte >> 4];
+        text_ += "0123456789abcdef"[byte & 0xF];
+      }
+      i += escaped - 1;
+    }
+    line_offsets_.push_back(bytecode_offset);
+  }
+  const std::string& text() const { return text_; }
+  std::vector<uint32_t>& line_offsets() { return line_offsets_; }
+
+ private:
+  std::string text_;
+  std::vector<uint32_t> line_offsets_;
+};
+
+// Replay: a location in a wasm script is a line of its WAT text, at column 0.
+// An instruction is on its own line, and a function's entry is on its
+// "(func ..." header line, whose byte offset is the function body's start
+// (the offset in its function id), where no instruction is. A function's exit
+// is its final "end", which the text shows as the function's closing ")".
+class RecordReplayWasmLines {
+ public:
+  explicit RecordReplayWasmLines(std::vector<uint32_t> line_offsets)
+      : line_offsets_(std::move(line_offsets)) {
+    // A function's local declarations share the header's offset, and lines
+    // outside function bodies can't be confused with them.
+    for (size_t i = 0; i < line_offsets_.size(); i++) {
+      offset_lines_.emplace(line_offsets_[i], static_cast<int>(i) + 1);
+    }
+  }
+
+  // The 1-based line showing the instruction or function header at a module
+  // byte offset, or 0.
+  int LineOf(uint32_t offset) const {
+    auto iter = offset_lines_.find(offset);
+    return iter == offset_lines_.end() ? 0 : iter->second;
+  }
+
+  // The module byte offset of the instruction or function header shown at a
+  // 1-based line.
+  std::optional<uint32_t> OffsetAt(int line) const {
+    if (line < 1 || static_cast<size_t>(line) > line_offsets_.size()) {
+      return {};
+    }
+    uint32_t offset = line_offsets_[line - 1];
+    if (LineOf(offset) != line) return {};
+    return offset;
+  }
+
+ private:
+  std::vector<uint32_t> line_offsets_;
+  std::unordered_map<uint32_t, int> offset_lines_;
+};
+
+// Disassembling is linear in the module's size, so each script's lines are
+// kept. Scripts are kept alive as well (gRecordReplayScripts).
+static std::unordered_map<int, std::unique_ptr<RecordReplayWasmLines>>*
+    gRecordReplayWasmLines;
+
+static const RecordReplayWasmLines& GetWasmLines(DirectHandle<Script> script) {
+  if (!gRecordReplayWasmLines) {
+    gRecordReplayWasmLines =
+        new std::unordered_map<int, std::unique_ptr<RecordReplayWasmLines>>;
+  }
+  std::unique_ptr<RecordReplayWasmLines>& lines =
+      (*gRecordReplayWasmLines)[script->id()];
+  if (!lines) {
+    RecordReplayWasmTextCollector collector;
+    debug::WasmScript::Cast(*ToApiHandle<debug::Script>(script))
+        ->Disassemble(&collector, nullptr);
+    lines = std::make_unique<RecordReplayWasmLines>(
+        std::move(collector.line_offsets()));
+  }
+  return *lines;
+}
+
+static std::string WasmFunctionId(DirectHandle<Script> script,
+                                  const wasm::WasmFunction& function) {
+  return std::to_string(script->id()) + ":" +
+         std::to_string(function.code.offset());
+}
+
+// Calls {callback} with every breakable position in a wasm script, which are
+// upstream's (WasmScript::GetPossibleBreakpoints): every instruction except
+// block, loop, try, catch and else.
+static void ForEachWasmBreakpoint(
+    DirectHandle<Script> script,
+    const std::function<void(const std::string& function_id, int offset,
+                             int line)>& callback) {
+  wasm::NativeModule* native_module = script->wasm_native_module();
+  std::vector<debug::BreakLocation> locations;
+  WasmScript::GetPossibleBreakpoints(native_module, debug::Location(0, 0),
+                                     debug::Location(), &locations);
+  const RecordReplayWasmLines& lines = GetWasmLines(script);
+  const wasm::WasmModule* module = native_module->module();
+  for (const debug::BreakLocation& location : locations) {
+    uint32_t offset = location.GetColumnNumber();
+    const wasm::WasmFunction& function =
+        module->functions[wasm::GetContainingWasmFunction(module, offset)];
+    callback(WasmFunctionId(script, function),
+             offset - function.code.offset(), lines.LineOf(offset));
+  }
+}
+
+// The function id and offset at a line of a wasm script: a breakable
+// instruction, or a function's entry (offset 0) on its header line.
+static bool WasmLineToFunctionOffset(DirectHandle<Script> script, int line,
+                                     std::string* function_id, int* offset) {
+  std::optional<uint32_t> module_offset = GetWasmLines(script).OffsetAt(line);
+  if (!module_offset) return false;
+  const wasm::WasmModule* module = script->wasm_native_module()->module();
+  int index = wasm::GetContainingWasmFunction(module, *module_offset);
+  if (index < 0) return false;
+  const wasm::WasmFunction& function = module->functions[index];
+  if (*module_offset != function.code.offset()) {
+    // Each structural opcode IsBreakable rejects is a single byte.
+    wasm::WasmOpcode opcode = static_cast<wasm::WasmOpcode>(
+        script->wasm_native_module()->wire_bytes()[*module_offset]);
+    if (!wasm::WasmOpcodes::IsBreakable(opcode)) return false;
+  }
+  *function_id = WasmFunctionId(script, function);
+  *offset = *module_offset - function.code.offset();
+  return true;
+}
+
+// The line of an offset in a wasm function, or 0 if it shows no instruction.
+static int WasmFunctionOffsetToLine(DirectHandle<Script> script,
+                                    int function_offset, int offset) {
+  return GetWasmLines(script).LineOf(function_offset + offset);
+}
+
+// A wasm script's source is the module's WAT disassembly, the text DevTools
+// shows for it. The disassembler reads the module's wire bytes, so the text is
+// the same whichever tiers the module's code is in.
+static Handle<Object> RecordReplayGetWasmSourceContents(
+    Isolate* isolate, DirectHandle<Script> script) {
+  RecordReplayWasmTextCollector collector;
+  debug::WasmScript::Cast(*ToApiHandle<debug::Script>(script))
+      ->Disassemble(&collector, nullptr);
+
+  Handle<JSObject> obj = NewPlainObject(isolate);
+  SetProperty(isolate, obj, "contents", collector.text().c_str());
+  SetProperty(isolate, obj, "contentType", "text/wasm");
+  return obj;
+}
+#endif  // V8_ENABLE_WEBASSEMBLY
+
 Handle<Object> RecordReplayGetSourceContents(Isolate* isolate, Handle<Object> params) {
   int script_id = GetSourceIdProperty(isolate, params);
   Handle<Script> script = GetScript(isolate, script_id);
+
+#if V8_ENABLE_WEBASSEMBLY
+  if (script->type() == Script::Type::kWasm) {
+    return RecordReplayGetWasmSourceContents(isolate, script);
+  }
+#endif  // V8_ENABLE_WEBASSEMBLY
 
   Script::PositionInfo info;
   Script::GetPositionInfo(script, 0, &info, Script::OffsetFlag::kWithOffset);
@@ -3669,6 +3854,20 @@ static void ForEachInstrumentationOpInRange(
   int endLine = INT32_MAX, endColumn = INT32_MAX;
   DecodeLocationProperty(isolate, params, "end", &endLine, &endColumn);
 
+#if V8_ENABLE_WEBASSEMBLY
+  if (script->type() == Script::Type::kWasm) {
+    ForEachWasmBreakpoint(script, [&](const std::string& function_id,
+                                      int offset, int line) {
+      if (line < beginLine || (line == beginLine && beginColumn > 0) ||
+          line > endLine) {
+        return;
+      }
+      callback(script, offset, function_id, line, 0);
+    });
+    return;
+  }
+#endif  // V8_ENABLE_WEBASSEMBLY
+
   ForEachInstrumentationOp(isolate, script, [&](Handle<SharedFunctionInfo> shared,
                                                 int instrumentation_index, bool first) {
     if (strcmp(InstrumentationSiteKind(instrumentation_index), "breakpoint")) {
@@ -3793,6 +3992,16 @@ void PossibleBreakpointsCallback(const char* source_id) {
 
   Handle<Script> script = maybe_script.ToHandleChecked();
 
+#if V8_ENABLE_WEBASSEMBLY
+  if (script->type() == Script::Type::kWasm) {
+    ForEachWasmBreakpoint(script, [](const std::string& function_id,
+                                     int offset, int line) {
+      RecordReplayAddPossibleBreakpoint(line, 0, function_id.c_str(), offset);
+    });
+    return;
+  }
+#endif  // V8_ENABLE_WEBASSEMBLY
+
   std::string currentFunctionId;
 
   ForEachInstrumentationOp(isolate, script, [&](Handle<SharedFunctionInfo> shared,
@@ -3819,6 +4028,23 @@ Handle<Object> RecordReplayConvertLocationToFunctionOffset(Isolate* isolate,
   int sourceId = GetSourceIdProperty(isolate, location);
   int line = Object::NumberValue(*GetProperty(isolate, location, "line"));
   int column = Object::NumberValue(*GetProperty(isolate, location, "column"));
+
+#if V8_ENABLE_WEBASSEMBLY
+  {
+    Handle<Script> script = GetScript(isolate, sourceId);
+    if (script->type() == Script::Type::kWasm) {
+      std::string function_id;
+      int offset;
+      Handle<JSObject> rv = NewPlainObject(isolate);
+      if (column == 0 &&
+          WasmLineToFunctionOffset(script, line, &function_id, &offset)) {
+        SetProperty(isolate, rv, "functionId", function_id.c_str());
+        SetProperty(isolate, rv, "offset", offset);
+      }
+      return rv;
+    }
+  }
+#endif  // V8_ENABLE_WEBASSEMBLY
 
   std::string key = BreakpointKey(sourceId, line, column);
   if (!gBreakpoints) {
@@ -3870,6 +4096,19 @@ static Handle<Object> RecordReplayConvertFunctionOffsetToLocation(Isolate* isola
   // The offset may or may not be present. If the offset is present, use it as the
   // instrumentation site to get the source position.
   int line = 0, column = 0;
+#if V8_ENABLE_WEBASSEMBLY
+  if (script->type() == Script::Type::kWasm) {
+    // Without an offset, or at one showing no instruction, the function's
+    // header line.
+    if (IsNumber(*offset_raw)) {
+      line = WasmFunctionOffsetToLine(script, function_source_position,
+                                      Object::NumberValue(*offset_raw));
+    }
+    if (!line) {
+      line = WasmFunctionOffsetToLine(script, function_source_position, 0);
+    }
+  } else
+#endif  // V8_ENABLE_WEBASSEMBLY
   if (IsNumber(*offset_raw)) {
     int bytecode_offset = Object::NumberValue(*offset_raw);
 
@@ -3925,6 +4164,14 @@ static size_t RecordReplayHiddenWasmFrames() { return 0; }
 static std::string RecordReplayWasmFunctionId(StackFrame*) { UNREACHABLE(); }
 #endif
 
+// Whether a JS frame's function is on the instrumentation's stack. A JS frame
+// can summarize to a function of a wasm script, the export a JS-to-wasm
+// wrapper calls, which isn't: the wasm frame it calls is counted on its own.
+static bool RecordReplayCountsJavaScriptFrame(Tagged<Script> script) {
+  return script->id() && script->type() != Script::Type::kWasm &&
+         !RecordReplayIgnoreScript(script);
+}
+
 // The driver calls this directly, instead of sending a Target.countStackFrames
 // command, because scans count the frames at every generator resume and
 // exception unwind.
@@ -3971,7 +4218,7 @@ size_t RecordReplayCountStackFramesCallback() {
       }
 
       Handle<Script> script(Cast<Script>(shared->script()), isolate);
-      if (script->id() && !RecordReplayIgnoreScript(*script)) {
+      if (RecordReplayCountsJavaScriptFrame(*script)) {
         count++;
       }
     }
@@ -4038,7 +4285,7 @@ static Handle<Object> RecordReplayGetStackFunctionIds(Isolate* isolate, Handle<O
       }
 
       Handle<Script> script(Cast<Script>(shared->script()), isolate);
-      if (script->id() && !RecordReplayIgnoreScript(*script)) {
+      if (RecordReplayCountsJavaScriptFrame(*script)) {
         functions.push_back(GetRecordReplayFunctionId(shared));
       }
     }
@@ -4142,7 +4389,7 @@ static void RecordReplayAnnounceScript(Isolate* isolate,
                                        DirectHandle<Script> script) {
   std::string url = RecordReplayScriptURL(*script);
   // Scripts are registered where they are compiled or instantiated, which only
-  // happens for instrumented scripts with events allowed; announcing would
+  // happens for announced scripts with events allowed; announcing would
   // record an event. A script skipped here stays registered but its source
   // stays unknown.
   if (recordreplay::AreEventsDisallowed()) {
@@ -4154,6 +4401,14 @@ static void RecordReplayAnnounceScript(Isolate* isolate,
   Handle<String> idStr = GetProtocolSourceId(isolate, script);
   std::unique_ptr<char[]> id = Cast<String>(*idStr)->ToCString();
 
+  // A replay asks for the source's map URL here, which runs Replay's own JS
+  // (Target.getSourceMapURL). A wasm module read from a message is announced
+  // inside ValueDeserializer::ReadObject, which disallows JS. Upstream allows JS
+  // at the same point for the debugger's handlers of this compile
+  // (DoProcessCompileEvent), where an in-process inspector session runs the
+  // program's own scriptParsed listener. This doesn't lift an embedder's
+  // throw-on-failure scope, under which the command would crash.
+  AllowJavascriptExecution allow_js(isolate);
   RecordReplayOnNewSource(isolate, id.get(), "scriptSource", url.length() ? url.c_str() : nullptr);
 }
 
@@ -4202,7 +4457,22 @@ static void RecordReplayRegisterScript(DirectHandle<Script> script) {
       gRegisteredScripts = new ScriptIdSet;
     }
     gRegisteredScripts->insert(script->id());
+  }
 
+  // When debugging wasm, wasm scripts are announced as sources too, with their
+  // disassembly as the text, except node's internal ones
+  // (src/replay/wasm-progress.h). Like every main-thread script registered
+  // here, a wasm script is kept alive by gRecordReplayScripts, so compiling the
+  // same bytes again finds it and never creates (and announces) another at a
+  // point that depends on GC.
+  bool announce = script->record_replay_instrumented();
+#if V8_ENABLE_WEBASSEMBLY
+  announce = announce || (RecordReplayWasmDebugging() &&
+                          script->type() == Script::Type::kWasm &&
+                          !RecordReplayIsNodeInternalWasm(
+                              script->wasm_native_module()));
+#endif  // V8_ENABLE_WEBASSEMBLY
+  if (announce) {
     if (!gRecordReplayHasCheckpoint) {
       if (!gRecordReplayScriptsBeforeFirstCheckpoint) {
         gRecordReplayScriptsBeforeFirstCheckpoint = new std::vector<int>;
@@ -4364,9 +4634,12 @@ typedef std::unordered_map<int, bool> ScriptIdIgnoreMap;
 static ScriptIdIgnoreMap* gShouldIgnoreScripts;
 
 static bool RecordReplayIgnoreScriptRaw(Tagged<Script> script) {
+#if V8_ENABLE_WEBASSEMBLY
   if (script->type() == Script::Type::kWasm) {
-    return true;
+    return !RecordReplayWasmDebugging() ||
+           RecordReplayIsNodeInternalWasm(script->wasm_native_module());
   }
+#endif  // V8_ENABLE_WEBASSEMBLY
 
   if (IsUndefined(script->name())) {
     return false;
@@ -4713,6 +4986,29 @@ void FunctionCallbackRecordReplaySetClearPauseDataCallback(const FunctionCallbac
 
   Isolate* v8isolate = callArgs.GetIsolate();
   i::gClearPauseDataCallback = new Eternal<Value>(v8isolate, callArgs[0]);
+}
+
+// Returns the WAT line of a module byte offset in a wasm script, which is 0 if
+// no instruction or function header is there, or undefined for other and
+// unknown scripts and when wasm isn't debugged.
+void FunctionCallbackRecordReplayGetWasmLine(
+    const FunctionCallbackInfo<Value>& callArgs) {
+  CHECK(recordreplay::IsRecordingOrReplaying());
+  CHECK(IsMainThread());
+
+  i::Isolate* isolate = reinterpret_cast<i::Isolate*>(callArgs.GetIsolate());
+  std::unique_ptr<char[]> script_id =
+      i::Cast<i::String>(*Utils::OpenHandle(*callArgs[0]))->ToCString();
+  i::Handle<i::Script> script;
+#if V8_ENABLE_WEBASSEMBLY
+  if (i::RecordReplayWasmDebugging() &&
+      i::MaybeGetScript(isolate, atoi(script_id.get())).ToHandle(&script) &&
+      script->type() == i::Script::Type::kWasm) {
+    uint32_t offset = static_cast<uint32_t>(
+        i::Object::NumberValue(*Utils::OpenHandle(*callArgs[1])));
+    callArgs.GetReturnValue().Set(i::GetWasmLines(script).LineOf(offset));
+  }
+#endif  // V8_ENABLE_WEBASSEMBLY
 }
 
 void FunctionCallbackRecordReplayIgnoreScript(const FunctionCallbackInfo<Value>& callArgs) {

@@ -345,26 +345,6 @@ Response buildScopes(v8::Isolate* isolate, v8::debug::ScopeIterator* iterator,
   if (!injectedScript) return Response::Success();
   if (iterator->Done()) return Response::Success();
 
-  // Replay's own session drops the frames of the scripts it ignores (see
-  // getStackFrames in lib/internal/recordreplay/main.js), so their scopes are
-  // never described and building them is wasted work. It is also unsound: a
-  // function the startup snapshot carries was compiled without the context
-  // allocation a replay forces (see Variable::RecordReplayIsForced), so
-  // iterating its scopes walks off the end of its context chain. A session a
-  // user or the program attached still gets them, as upstream does.
-  if (v8::replayio::CheckReplayOwned()) {
-    // A wasm frame's scope iterator has no script and answers -1 (see
-    // DebugWasmScopeIterator in debug/debug-wasm-objects.cc), which stands for
-    // no script rather than naming one, so there is nothing to ask about.
-    // Those frames are ignored as well: Replay ignores every wasm script, so
-    // getStackFrames drops a wasm frame from the stack it reports.
-    int scopeScriptId = iterator->GetScriptId();
-    if (scopeScriptId < 0 ||
-        v8::debug::RecordReplayIgnoreScript(isolate, scopeScriptId)) {
-      return Response::Success();
-    }
-  }
-
   String16 scriptId = String16::fromInteger(iterator->GetScriptId());
 
   for (; !iterator->Done(); iterator->Advance()) {
@@ -1914,10 +1894,32 @@ Response V8DebuggerAgentImpl::currentCallFrames(
     v8::debug::Location loc = iterator->GetSourceLocation();
 
     std::unique_ptr<Array<Scope>> scopes;
-    auto scopeIterator = iterator->GetScopeIterator();
-    Response res =
-        buildScopes(m_isolate, scopeIterator.get(), injectedScript, &scopes);
-    if (!res.IsSuccess()) return res;
+    Response res = Response::Success();
+    // Replay's own session drops the frames of the scripts it ignores (see
+    // getStackFrames in lib/internal/recordreplay/main.js), so their scopes are
+    // never described and building them is wasted work. It is also unsound: a
+    // function the startup snapshot carries was compiled without the context
+    // allocation a replay forces (see Variable::RecordReplayIsForced), and
+    // even creating its scope iterator may walk off the end of its context
+    // chain. Such a frame is still reported, with no scopes, so the frames
+    // stay in step with the stack. A session a user or the program attached
+    // still gets the scopes, as upstream does.
+    //
+    // The frame's own script is asked about because a wasm frame's scope
+    // iterator has none. That skips node's internal wasm, which Replay
+    // ignores. The ignore check already treats every wasm script as ignored
+    // when the recording doesn't debug wasm (see RecordReplayIgnoreScriptRaw
+    // in debug/debug.cc), so wasm debugging needs no gate of its own here.
+    if (v8::replayio::CheckReplayOwned() &&
+        v8::debug::RecordReplayIgnoreScript(m_isolate,
+                                            iterator->GetScript()->Id())) {
+      scopes = std::make_unique<Array<Scope>>();
+    } else {
+      auto scopeIterator = iterator->GetScopeIterator();
+      res = buildScopes(m_isolate, scopeIterator.get(), injectedScript,
+                        &scopes);
+      if (!res.IsSuccess()) return res;
+    }
 
     std::unique_ptr<RemoteObject> protocolReceiver;
     if (injectedScript) {

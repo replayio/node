@@ -41,6 +41,8 @@ extern runtime WasmTraceMemory(NoContext, Smi): JSAny;
 extern runtime WasmTraceEnter(Context): JSAny;
 extern runtime WasmTraceExit(Context, Smi): JSAny;
 extern runtime RecordReplayWasmInstrumentation(Context, Smi): JSAny;
+extern runtime RecordReplayWasmBreakpoint(
+    Context, WasmTrustedInstanceData, Smi, Smi): JSAny;
 extern runtime WasmI32AtomicWait(
     Context, WasmTrustedInstanceData, Smi, Number, Number, BigInt): Smi;
 extern runtime WasmI64AtomicWait(
@@ -554,6 +556,19 @@ builtin RecordReplayWasmCatch(): JSAny {
 builtin RecordReplayWasmExit(): JSAny {
   tail runtime::RecordReplayWasmInstrumentation(
       LoadContextFromFrame(), SmiConstant(1));
+}
+
+// Replay: called by debugging code compiled while replaying at breakpoint
+// sites, with its function index and the instruction's byte offset in the
+// function body. The code passes the offset because looking it up from the
+// return address scans the code's source positions, which have an entry for
+// every breakpoint site.
+builtin RecordReplayWasmBreakpoint(
+    functionIndex: intptr, offset: intptr): JSAny {
+  const trustedData = LoadInstanceDataFromFrame();
+  tail runtime::RecordReplayWasmBreakpoint(
+      LoadContextFromFrame(), trustedData, SmiTag(functionIndex),
+      SmiTag(offset));
 }
 
 builtin WasmConfigureAllPrototypesOpt(buffer: Object, constructors: JSAny):
