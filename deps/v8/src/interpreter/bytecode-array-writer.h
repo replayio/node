@@ -67,6 +67,14 @@ class V8_EXPORT_PRIVATE BytecodeArrayWriter final {
   EXPORT_TEMPLATE_DECLARE(V8_EXPORT_PRIVATE)
   DirectHandle<TrustedByteArray> ToSourcePositionTable(IsolateT* isolate);
 
+  const ZoneVector<uint8_t>& RecordReplayBytecodes() const {
+    return bytecodes_;
+  }
+  // The offset of the bytecode written last.
+  int RecordReplayLastBytecodeOffset() const {
+    return static_cast<int>(last_bytecode_offset_);
+  }
+
 #ifdef DEBUG
   // Returns -1 if they match or the offset of the first mismatching byte.
   int CheckBytecodeMatches(Handle<BytecodeArray> bytecode);

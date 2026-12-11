@@ -55,6 +55,25 @@ class V8_EXPORT_PRIVATE BytecodeArrayBuilder final {
   EXPORT_TEMPLATE_DECLARE(V8_EXPORT_PRIVATE)
   DirectHandle<TrustedByteArray> ToSourcePositionTable(IsolateT* isolate);
 
+  // The offset of the bytecode after the one at |offset|.
+  static int RecordReplayNextBytecodeOffset(const uint8_t* bytecodes,
+                                            int offset);
+
+  // Replay: a statement position goes to the bytecode written next, and to a
+  // different one in a replay's bytecode than in its recording's (see
+  // RecordReplayDeferBreakpoint). Once this is called, the builder notes for
+  // each statement position where it went: the offset of the bytecode, and
+  // which of the function's statement positions it is, counting them in the
+  // order the generator sets them, which is the same in both. A position a
+  // later one replaces before any bytecode is written has no offset.
+  void RecordReplayTrackStatements() { record_replay_track_statements_ = true; }
+  const std::vector<std::pair<int, int>>& RecordReplayStatements() const {
+    return record_replay_statements_;
+  }
+  const ZoneVector<uint8_t>& RecordReplayBytecodes() const {
+    return bytecode_array_writer_.RecordReplayBytecodes();
+  }
+
 #ifdef DEBUG
   int CheckBytecodeMatches(Handle<BytecodeArray> bytecode);
 #endif
@@ -601,6 +620,9 @@ class V8_EXPORT_PRIVATE BytecodeArrayBuilder final {
     if (position == kNoSourcePosition) return;
     latest_source_info_.MakeStatementPosition(position, is_breakable);
     most_recent_source_position_ = position;
+    if (V8_UNLIKELY(record_replay_track_statements_)) {
+      record_replay_statement_count_++;
+    }
     if (record_replay_breakpoint) {
       RecordReplayDeferBreakpoint(position);
     }
@@ -751,9 +773,23 @@ class V8_EXPORT_PRIVATE BytecodeArrayBuilder final {
   struct RecordReplayPendingBreakpoint {
     int site_index;
     BytecodeSourceInfo source_info;
+    // See RecordReplayTrackStatements.
+    int statement;
   };
   std::vector<RecordReplayPendingBreakpoint>
       record_replay_pending_breakpoints_;
+
+  // See RecordReplayTrackStatements. The statement positions set so far, and
+  // which of them the bytecode written next has.
+  bool record_replay_track_statements_ = false;
+  int record_replay_statement_count_ = 0;
+  int record_replay_written_statement_ = 0;
+  // The bytecode written next takes a statement's position as an expression
+  // position (see JumpLoop).
+  bool record_replay_statement_as_expression_ = false;
+  std::vector<std::pair<int, int>> record_replay_statements_;
+  bool RecordReplayWritesStatement(const BytecodeNode* node);
+  void RecordReplayNoteStatement(bool written);
   std::vector<RecordReplayPendingBreakpoint>
       record_replay_popped_breakpoints_;
   // Swapped with the pending queue while it's written, keeping both buffers'

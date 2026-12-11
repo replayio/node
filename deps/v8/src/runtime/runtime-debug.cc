@@ -1587,8 +1587,27 @@ static inline void OnInstrumentation(Isolate* isolate,
 }
 
 extern bool gRecordReplayInstrumentationEnabled;
+extern bool gRecordReplayAbortWatch;
+extern bool RecordReplayIsPastAbortPoint(Isolate* isolate, bool is_exit);
+extern void RecordReplayReachAbortPoint();
+
+// Ends the replay at a site the recording didn't reach before it aborted. The
+// sites which enter a frame come after a progress increment, which ends it
+// already.
+static void CheckAbortWatch(Isolate* isolate, int32_t index) {
+  const char* kind = GetInstrumentationSite("AbortWatch", index).kind_;
+  bool is_exit = !strcmp(kind, "exit");
+  if ((is_exit || !strcmp(kind, "breakpoint")) &&
+      RecordReplayIsPastAbortPoint(isolate, is_exit)) {
+    RecordReplayReachAbortPoint();
+  }
+}
 
 static void OnInstrumentationSite(Isolate* isolate, RuntimeArguments& args) {
+  if (V8_UNLIKELY(gRecordReplayAbortWatch)) {
+    CheckAbortWatch(isolate, args.smi_value_at(1));
+  }
+
   if (!gRecordReplayInstrumentationEnabled) {
     return;
   }

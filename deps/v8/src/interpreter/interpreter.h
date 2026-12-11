@@ -10,6 +10,9 @@
 // Clients of this interface shouldn't depend on lots of interpreter internals.
 // Do not include anything from src/interpreter other than
 // src/interpreter/bytecodes.h here!
+#include <utility>
+#include <vector>
+
 #include "src/base/macros.h"
 #include "src/builtins/builtins.h"
 #include "src/interpreter/bytecodes.h"
@@ -71,6 +74,14 @@ class Interpreter {
                                  Handle<BytecodeArray> existing_bytecode,
                                  AccountingAllocator* allocator,
                                  LocalIsolate* local_isolate);
+
+  // Replay: generates |literal|'s bytecode without keeping it, and gives its
+  // bytes and where its statement positions went (see
+  // BytecodeArrayBuilder::RecordReplayTrackStatements).
+  static bool RecordReplayGenerateStatements(
+      ParseInfo* parse_info, FunctionLiteral* literal, Isolate* isolate,
+      std::vector<uint8_t>* bytecodes,
+      std::vector<std::pair<int, int>>* statements);
 
   // If the bytecode handler for |bytecode| and |operand_scale| has not yet
   // been loaded, deserialize it. Then return the handler.

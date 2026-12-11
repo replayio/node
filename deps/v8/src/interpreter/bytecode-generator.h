@@ -61,6 +61,8 @@ class BytecodeGenerator final : public AstVisitor<BytecodeGenerator> {
   template <typename IsolateT>
   DirectHandle<TrustedByteArray> FinalizeSourcePositionTable(IsolateT* isolate);
 
+  BytecodeArrayBuilder* RecordReplayBuilder() { return builder(); }
+
   // Check if hint2 is same or the subtype of hint1.
   static bool IsSameOrSubTypeHint(TypeHint hint1, TypeHint hint2) {
     return hint1 == (hint1 | hint2);

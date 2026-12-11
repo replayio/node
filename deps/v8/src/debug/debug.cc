@@ -16,12 +16,14 @@
 #include "src/builtins/builtins.h"
 #include "src/codegen/compilation-cache.h"
 #include "src/codegen/compiler.h"
+#include "src/codegen/safepoint-table.h"
 #include "src/common/assert-scope.h"
 #include "src/common/globals.h"
 #include "src/common/message-template.h"
 #include "src/debug/debug-evaluate.h"
 #include "src/debug/liveedit.h"
 #include "src/deoptimizer/deoptimizer.h"
+#include "src/deoptimizer/translated-state.h"
 #include "src/execution/execution.h"
 #include "src/execution/frames-inl.h"
 #include "src/execution/frames.h"
@@ -36,16 +38,21 @@
 #include "src/inspector/v8-inspector-impl.h"
 #include "src/inspector/v8-inspector-session-impl.h"
 #include "src/inspector/v8-runtime-agent-impl.h"
+#include "src/interpreter/bytecode-array-builder.h"
 #include "src/interpreter/bytecode-array-iterator.h"
+#include "src/interpreter/interpreter.h"
 #include "src/json/json-parser.h"
 #include "src/json/json-stringifier.h"
 #include "src/logging/counters.h"
 #include "src/logging/runtime-call-stats-scope.h"
 #include "src/objects/api-callbacks-inl.h"
 #include "src/objects/debug-objects-inl.h"
+#include "src/objects/deoptimization-data-inl.h"
 #include "src/objects/js-generator-inl.h"
 #include "src/objects/js-promise-inl.h"
 #include "src/objects/slots.h"
+#include "src/parsing/parse-info.h"
+#include "src/parsing/parsing.h"
 #include "src/replay/dependency-graph.h"
 #include "src/snapshot/embedded/embedded-data.h"
 #include "src/tasks/task-utils.h"
@@ -3959,6 +3966,380 @@ size_t RecordReplayCountStackFramesCallback() {
   }
 
   return count;
+}
+
+// Whether RecordReplayCountStackFramesCallback counts the function's frames.
+static bool RecordReplayIsInstrumentedFunction(
+    Tagged<SharedFunctionInfo> shared) {
+  // See GetStackLocation.
+  if (!shared->StartPosition() && !shared->EndPosition()) {
+    return false;
+  }
+  Tagged<Script> script = Cast<Script>(shared->script());
+  return script->id() && !RecordReplayIgnoreScript(script);
+}
+
+// Where a frame is in a function's bytecode, in a form a recording and its
+// replays agree on: the index of the frame's bytecode among the function's
+// bytecodes, with their count above it.
+//
+// A replay's bytecode for the function differs from the recording's, by its
+// instrumentation and by the variables it keeps in contexts, so no offset or
+// index into one says anything about the other. A replay generates the
+// recording's bytecode again instead (see
+// RecordReplayAbortStatementEnd) and finds the bytecode in that. The
+// recording can't say more than this: it only has source positions for the
+// functions something asked for them, and collecting them allocates.
+static uint64_t RecordReplayAbortLocation(Tagged<BytecodeArray> bytecode_array,
+                                          int bytecode_offset) {
+  const uint8_t* bytecodes =
+      reinterpret_cast<const uint8_t*>(bytecode_array->GetFirstBytecodeAddress());
+  uint32_t index = 0;
+  uint32_t count = 0;
+  for (int offset = 0; offset < bytecode_array->length(); count++) {
+    if (offset < bytecode_offset) {
+      index++;
+    }
+    offset = interpreter::BytecodeArrayBuilder::RecordReplayNextBytecodeOffset(
+        bytecodes, offset);
+  }
+  return (static_cast<uint64_t>(count) << 32) | index;
+}
+
+// For a frame of a function which isn't running bytecode.
+static const int kNoBytecodeOffset = kMinInt;
+
+// Whether a frame is still ahead of the progress increment its function starts
+// with: in the stack check on entry, or making the function's context,
+// arguments object or rest array.
+//
+// A generator or async function resuming also starts at the stack check on
+// entry but doesn't increment the progress counter again, so running out of
+// memory there leaves out a frame which already ran. The replay then runs the
+// resumed function until its next increment or return.
+static bool RecordReplayIsEnteringFunction(Tagged<BytecodeArray> bytecode_array,
+                                           int bytecode_offset) {
+  const uint8_t* bytecodes =
+      reinterpret_cast<const uint8_t*>(bytecode_array->GetFirstBytecodeAddress());
+  for (int offset = 0; offset < bytecode_array->length();) {
+    if (interpreter::Bytecodes::FromByte(bytecodes[offset]) ==
+        interpreter::Bytecode::kRecordReplayIncExecutionProgressCounter) {
+      return bytecode_offset < offset;
+    }
+    offset = interpreter::BytecodeArrayBuilder::RecordReplayNextBytecodeOffset(
+        bytecodes, offset);
+  }
+  return false;
+}
+
+// Adds the functions with a frame in an optimized frame, innermost first, each
+// with its bytecode offset. Fails where the code doesn't describe its frames:
+// it only does at the calls it can be deoptimized at, and e.g. a call of its
+// allocation slow path is none of them.
+//
+// This reads the frame translation as OptimizedJSFrame::Summarize does, without
+// the values it makes handles and arrays for.
+static bool RecordReplayGetOptimizedFrameFunctions(
+    Isolate* isolate, JavaScriptFrame* frame,
+    std::vector<std::pair<Tagged<SharedFunctionInfo>, int>>* functions) {
+  DisallowGarbageCollection no_gc;
+  Tagged<Code> code = frame->LookupCode();
+  if (code->kind() == CodeKind::BUILTIN) {
+    // As OptimizedJSFrame::Summarize has it.
+    functions->push_back({frame->function()->shared(), kNoBytecodeOffset});
+    return true;
+  }
+  int deopt_index = SafepointEntry::kNoDeoptIndex;
+  Tagged<DeoptimizationData> data =
+      static_cast<OptimizedJSFrame*>(frame)->GetDeoptimizationData(
+          code, &deopt_index);
+  if (deopt_index == SafepointEntry::kNoDeoptIndex) {
+    return false;
+  }
+
+  Tagged<DeoptimizationLiteralArray> literal_array = data->LiteralArray();
+  DeoptimizationFrameTranslation::Iterator it(
+      data->FrameTranslation(), data->TranslationIndex(deopt_index).value());
+  size_t first = functions->size();
+  for (int remaining = it.EnterBeginOpcode().total_frame_count; remaining > 0;
+       remaining--) {
+    TranslationOpcode opcode = it.SeekNextFrame();
+    if (opcode == TranslationOpcode::JAVASCRIPT_BUILTIN_CONTINUATION_FRAME ||
+        opcode ==
+            TranslationOpcode::JAVASCRIPT_BUILTIN_CONTINUATION_WITH_CATCH_FRAME ||
+        !IsTranslationJsFrameOpcode(opcode)) {
+      // Not a frame of a function with bytecode, which is all the frames
+      // counted are.
+      it.SkipOperands(TranslationOpcodeOperandCount(opcode));
+      continue;
+    }
+    int bytecode_offset = it.NextOperand();
+    Tagged<SharedFunctionInfo> shared =
+        Cast<SharedFunctionInfo>(literal_array->get(it.NextOperand()));
+    it.SkipOperands(TranslationOpcodeOperandCount(opcode) - 2);
+    // The translation has the outermost frame first.
+    functions->insert(functions->begin() + first, {shared, bytecode_offset});
+  }
+  return true;
+}
+
+// Where the main thread is when it runs out of heap, as the abort point the
+// driver records and replays (RecordReplayFinishRecordingBeforeAbort): how many
+// frames RecordReplayCountStackFramesCallback counts, and the location of the
+// innermost of them (see RecordReplayAbortLocation). The depth is zero when
+// there are no such frames, and negative when they aren't known, which ends
+// the recording at its last checkpoint instead.
+//
+// A frame which is still entering its function isn't one of them, and the
+// location is its caller's, at the call. The thread has the progress its
+// caller had there, and a replay which got that frame's depth would watch from
+// the caller on, one frame below it, and take the caller's next site for one
+// past the abort point. Without the frame, the replay ends where the function
+// increments the counter, right after what ran out of memory.
+//
+// They aren't known during a GC, which moves the objects a stack walk reads,
+// and with optimized code on the stack at a call it doesn't describe its
+// frames for. Reporting the frames below that one instead would let a replay
+// run the rest of the optimized function, and lines the recording never
+// reached would be in it. Recovering such a frame's position needs the code's
+// source positions, which this doesn't read yet.
+//
+// The heap is out of memory here, so nothing in this allocates on it.
+void RecordReplayGetAbortFrame(Isolate* isolate, int* depth,
+                               uint64_t* location) {
+  *depth = -1;
+  *location = 0;
+  if (isolate->heap()->gc_state() != Heap::NOT_IN_GC) {
+    return;
+  }
+
+  DisallowGarbageCollection no_gc;
+  int count = 0;
+  std::vector<std::pair<Tagged<SharedFunctionInfo>, int>> functions;
+  for (JavaScriptStackFrameIterator it(isolate); !it.done(); it.Advance()) {
+    JavaScriptFrame* frame = it.frame();
+    functions.clear();
+    if (frame->is_unoptimized_js()) {
+      functions.push_back(
+          {frame->function()->shared(),
+           static_cast<UnoptimizedJSFrame*>(frame)->GetBytecodeOffset()});
+    } else if (!frame->is_optimized_js()) {
+      // A builtin's frame.
+      functions.push_back({frame->function()->shared(), kNoBytecodeOffset});
+    } else if (!RecordReplayGetOptimizedFrameFunctions(isolate, frame,
+                                                       &functions)) {
+      return;
+    }
+    for (const auto& [shared, bytecode_offset] : functions) {
+      if (!RecordReplayIsInstrumentedFunction(shared)) {
+        continue;
+      }
+      if (!count) {
+        if (bytecode_offset == kNoBytecodeOffset) {
+          return;
+        }
+        Tagged<BytecodeArray> bytecode_array = shared->GetBytecodeArray(isolate);
+        if (RecordReplayIsEnteringFunction(bytecode_array, bytecode_offset)) {
+          continue;
+        }
+        *location = RecordReplayAbortLocation(bytecode_array, bytecode_offset);
+      }
+      count++;
+    }
+  }
+  *depth = count;
+}
+
+// Set while a replay generates a function's bytecode the way its recording
+// did, without what only a replay's bytecode has. Worker threads compile
+// their own functions meanwhile, which must still get the replay's bytecode.
+static thread_local bool gRecordReplayGeneratingRecordingBytecode;
+
+// Whether bytecode is generated with a replay's instrumentation and its
+// variables in contexts.
+bool RecordReplayLowersBytecodeForReplay() {
+  return recordreplay::IsReplaying() &&
+         !gRecordReplayGeneratingRecordingBytecode;
+}
+
+// Generates a function's bytecode again without keeping it, the way a
+// recording does or the way this replay did, and gives its bytes and where its
+// statement positions went (BytecodeArrayBuilder::RecordReplayTrackStatements).
+//
+// This is what Compiler::CollectSourcePositions does to give bytecode the
+// source positions it was generated without, which relies on the bytecode
+// coming out the same again.
+//
+// Generating it registers instrumentation and assertion sites and internalizes
+// the function's strings again, which no later bytecode depends on. The sites
+// are only reached through the indexes in the bytecode discarded here, and the
+// indexes later functions get take the same four bytes whatever they are (see
+// BytecodeSiteOffset). The strings and the parse are what any lazy compile adds
+// to a replaying heap, which doesn't have to match its recording's.
+static bool RecordReplayGenerateStatements(
+    Isolate* isolate, DirectHandle<SharedFunctionInfo> shared,
+    bool as_recording, std::vector<uint8_t>* bytecodes,
+    std::vector<std::pair<int, int>>* statements) {
+  if (Cast<Script>(shared->script())->IsMaybeUnfinalized(isolate) ||
+      GetCurrentStackPosition() < isolate->stack_guard()->real_climit()) {
+    return false;
+  }
+
+  NullContextScope null_context_scope(isolate);
+  PostponeInterruptsScope postpone(isolate);
+
+  UnoptimizedCompileFlags flags =
+      UnoptimizedCompileFlags::ForFunctionCompile(isolate, *shared);
+  flags.set_is_reparse(true);
+  flags.set_post_parallel_compile_tasks_for_eager_toplevel(false);
+  flags.set_post_parallel_compile_tasks_for_lazy(false);
+
+  UnoptimizedCompileState compile_state;
+  ReusableUnoptimizedCompileState reusable_state(isolate);
+  ParseInfo parse_info(isolate, flags, &compile_state, &reusable_state);
+
+  gRecordReplayGeneratingRecordingBytecode = as_recording;
+  bool generated =
+      parsing::ParseAny(&parse_info, shared, isolate,
+                        parsing::ReportStatisticsMode::kNo) &&
+      interpreter::Interpreter::RecordReplayGenerateStatements(
+          &parse_info, parse_info.literal(), isolate, bytecodes, statements);
+  gRecordReplayGeneratingRecordingBytecode = false;
+  if (isolate->has_exception()) {
+    isolate->clear_internal_exception();
+  }
+  return generated;
+}
+
+// The last bytecode offset in a replaying frame's bytecode which belongs to
+// the statement the recording aborted in, given the abort location and the
+// frame's function. The replay ends at the first breakpoint site after it.
+//
+// The recording's bytecode and this replay's are generated again to see where
+// each put the function's statement positions. The recording's comes out as
+// it was unless a variable of an enclosing function is somewhere else in the
+// replay's contexts than in the recording's, which changes an operand or the
+// form of a context slot's bytecode and never how many bytecodes there are.
+// The abort location's count tells whether something else differs after all,
+// and the replay's bytecode has to have the frame's length. Otherwise nothing
+// in the frame ends the replay but its return.
+//
+// The replay never ends before the operation which ran out of memory. Both
+// generators visit the same statements in the same order. The recording gives
+// a statement's position to the first bytecode written after it is set, and
+// the replay to an instrumentation bytecode written ahead of that one. So the
+// recording's bytecodes from one statement's position to the next one's lie
+// between the same two positions in the replay, and the offset before the next
+// one is at or after the failing operation's.
+//
+// It can end later: at the next statement's breakpoint site and not at one
+// inside the aborted statement, so the rest of that statement's bytecode runs
+// up to there. A call into instrumented code, a loop's next iteration or a
+// recorded event in it still end the replay.
+static int RecordReplayAbortStatementEnd(Isolate* isolate,
+                                         Handle<SharedFunctionInfo> shared,
+                                         int frame_bytecode_length,
+                                         uint64_t location) {
+  replayio::AutoDisallowEvents disallow("RecordReplayAbortStatementEnd");
+  int bytecode_index = static_cast<int>(location & 0xffffffff);
+  int bytecode_count = static_cast<int>(location >> 32);
+
+  std::vector<uint8_t> bytecodes;
+  std::vector<std::pair<int, int>> statements;
+  if (!RecordReplayGenerateStatements(isolate, shared, /* as_recording */ true,
+                                      &bytecodes, &statements)) {
+    return kMaxInt;
+  }
+  int length = static_cast<int>(bytecodes.size());
+  int abort_offset = -1;
+  int count = 0;
+  for (int offset = 0; offset < length; count++) {
+    if (count == bytecode_index) {
+      abort_offset = offset;
+    }
+    offset = interpreter::BytecodeArrayBuilder::RecordReplayNextBytecodeOffset(
+        bytecodes.data(), offset);
+  }
+  if (count != bytecode_count || abort_offset < 0) {
+    return kMaxInt;
+  }
+  int abort_statement = 0;
+  for (const auto& [offset, statement] : statements) {
+    if (offset <= abort_offset) {
+      abort_statement = std::max(abort_statement, statement);
+    }
+  }
+
+  if (!RecordReplayGenerateStatements(isolate, shared,
+                                      /* as_recording */ false, &bytecodes,
+                                      &statements) ||
+      static_cast<int>(bytecodes.size()) != frame_bytecode_length) {
+    return kMaxInt;
+  }
+  int end = kMaxInt;
+  for (const auto& [offset, statement] : statements) {
+    if (statement > abort_statement) {
+      end = std::min(end, offset - 1);
+    }
+  }
+  return end;
+}
+
+// Set while replaying once the main thread has reached the progress its
+// recording aborted at (see RecordReplayGetAbortFrame). Instrumentation sites
+// then look for the first one the recording didn't reach.
+bool gRecordReplayAbortWatch;
+static int gRecordReplayAbortFrameDepth;
+static uint64_t gRecordReplayAbortFrameLocation;
+// See RecordReplayAbortStatementEnd. Negative until the frame has had a site.
+static int gRecordReplayAbortStatementEnd;
+
+extern bool gRecordReplayInstrumentationEnabled;
+
+void RecordReplayAbortWatchCallback(size_t frame_depth, uint64_t frame_location) {
+  CHECK(IsMainThread() && recordreplay::IsReplaying());
+  gRecordReplayAbortFrameDepth = static_cast<int>(frame_depth);
+  gRecordReplayAbortFrameLocation = frame_location;
+  gRecordReplayAbortStatementEnd = -1;
+  gRecordReplayAbortWatch = true;
+
+  // Optimized code has no instrumentation sites unless it was compiled with
+  // instrumentation enabled, as in RecordReplayChangeInstrument.
+  if (!gRecordReplayInstrumentationEnabled) {
+    replayio::AutoDisallowEvents disallow("RecordReplayAbortWatchCallback");
+    Deoptimizer::DeoptimizeAll(Isolate::Current());
+  }
+}
+
+// Whether the frame at an instrumentation site is past the abort point: it
+// returns from the abort point's frame or one below it, or is past the
+// statement the recording aborted in. Between the abort point and such a site,
+// frames are only entered with a progress increment, which ends the replay
+// first, and no loop repeats, so offsets in the frame only grow. The frame at
+// the abort point's depth is the abort point's for the same reason.
+//
+// A site reached with events disallowed counts as any other. The driver ends
+// the replay once they are allowed again (OnEventsAllowedWithAbortPoint).
+bool RecordReplayIsPastAbortPoint(Isolate* isolate, bool is_exit) {
+  if (!IsMainThread() || recordreplay::HasDivergedFromRecording()) {
+    return false;
+  }
+  int depth = static_cast<int>(RecordReplayCountStackFramesCallback());
+  if (depth != gRecordReplayAbortFrameDepth || is_exit) {
+    return depth <= gRecordReplayAbortFrameDepth;
+  }
+
+  HandleScope scope(isolate);
+  JavaScriptStackFrameIterator it(isolate);
+  FrameSummaries summaries = it.frame()->Summarize();
+  const auto& js = summaries.frames.back().AsJavaScript();
+  if (gRecordReplayAbortStatementEnd < 0) {
+    gRecordReplayAbortStatementEnd = RecordReplayAbortStatementEnd(
+        isolate, handle(js.function()->shared(), isolate),
+        js.abstract_code()->GetBytecodeArray()->length(),
+        gRecordReplayAbortFrameLocation);
+  }
+  return js.code_offset() > gRecordReplayAbortStatementEnd;
 }
 
 static Handle<Object> RecordReplayGetFunctionsInRange(Isolate* isolate,

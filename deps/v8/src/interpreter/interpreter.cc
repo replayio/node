@@ -39,6 +39,10 @@ class InterpreterCompilationJob final : public UnoptimizedCompilationJob {
   InterpreterCompilationJob& operator=(const InterpreterCompilationJob&) =
       delete;
 
+  BytecodeArrayBuilder* RecordReplayBuilder() {
+    return generator()->RecordReplayBuilder();
+  }
+
  protected:
   Status ExecuteJobImpl() final;
   Status FinalizeJobImpl(DirectHandle<SharedFunctionInfo> shared_info,
@@ -345,6 +349,24 @@ Interpreter::NewSourcePositionCollectionJob(
       parse_info, literal, Handle<Script>(), allocator, nullptr, local_isolate);
   job->compilation_info()->SetBytecodeArray(existing_bytecode);
   return job;
+}
+
+bool Interpreter::RecordReplayGenerateStatements(
+    ParseInfo* parse_info, FunctionLiteral* literal, Isolate* isolate,
+    std::vector<uint8_t>* bytecodes,
+    std::vector<std::pair<int, int>>* statements) {
+  InterpreterCompilationJob job(parse_info, literal, Handle<Script>(),
+                                isolate->allocator(), nullptr,
+                                isolate->main_thread_local_isolate());
+  BytecodeArrayBuilder* builder = job.RecordReplayBuilder();
+  builder->RecordReplayTrackStatements();
+  if (job.ExecuteJob() != CompilationJob::SUCCEEDED) {
+    return false;
+  }
+  bytecodes->assign(builder->RecordReplayBytecodes().begin(),
+                    builder->RecordReplayBytecodes().end());
+  *statements = builder->RecordReplayStatements();
+  return true;
 }
 
 void Interpreter::ForEachBytecode(

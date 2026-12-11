@@ -24,6 +24,8 @@
 namespace v8 {
 namespace internal {
 
+extern bool RecordReplayLowersBytecodeForReplay();
+
 // ----------------------------------------------------------------------------
 // Implementation of LocalsMap
 //
@@ -1062,7 +1064,7 @@ Variable* DeclarationScope::DeclareParameter(const AstRawString* name,
   // Ideally we'd only do this for non-leaf functions, but it's not
   // immediately obvious how to do that at this level.
   // (RUN-2604)
-  if (recordreplay::IsReplaying() &&
+  if (RecordReplayLowersBytecodeForReplay() &&
       recordreplay::FeatureEnabled("force-variable-context-allocation")) {
     var->RecordReplaySetForced();
   }
@@ -1202,7 +1204,7 @@ Variable* Scope::DeclareVariable(
   // Ideally we'd only do this for non-leaf functions, but it's not
   // immediately obvious how to do that at this level.
   // (RUN-2604)
-  if (recordreplay::IsReplaying() &&
+  if (RecordReplayLowersBytecodeForReplay() &&
       recordreplay::FeatureEnabled("force-variable-context-allocation") &&
       (kind == VariableKind::NORMAL_VARIABLE ||
        kind == VariableKind::SLOPPY_BLOCK_FUNCTION_VARIABLE) &&
