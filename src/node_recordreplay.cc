@@ -7,6 +7,7 @@
 #include "node_external_reference.h"
 #include "node_internals.h"
 #include "node_url.h"
+#include "path.h"
 #include "replayio.h"
 #include "util-inl.h"
 #include "v8-inspector.h"
@@ -20,6 +21,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -191,26 +193,52 @@ extern char gBuildId[];
 extern char gRecordReplayDriver[];
 extern int gRecordReplayDriverSize;
 
-static std::string GetRecordingMetadata(int argc, char** argv) {
+// Adds the metadata {property: value} and frees value.
+static void AddMetadata(const char* property, void* value) {
+  void* object = gJSONCreateObject(1, &property, &value);
+  char* objectStr = gJSONToString(object);
+  gRecordReplayAddMetadata(objectStr);
+
+  free(objectStr);
+  gJSONFree(object);
+  gJSONFree(value);
+}
+
+static void AddArgvMetadata(int argc, char** argv) {
   std::vector<void*> handles;
   for (int i = 1; i < argc; i++) {
     handles.push_back(gJSONCreateString(argv[i]));
   }
-  void* array = gJSONCreateArray(handles.size(), &handles[0]);
-  const char* property = "argv";
-
-  void* object = gJSONCreateObject(1, &property, &array);
-  char* objectStr = gJSONToString(object);
-  std::string rv = objectStr;
-
-  free(objectStr);
-  gJSONFree(object);
-  gJSONFree(array);
+  AddMetadata("argv", gJSONCreateArray(handles.size(), handles.data()));
   for (void* handle : handles) {
     gJSONFree(handle);
   }
+}
 
-  return rv;
+// The first positional argument, the script, names the recording. A relative
+// path is kept as given, an absolute one is reduced to its last component.
+static std::string RecordingTitle(const std::vector<std::string>& args) {
+  if (args.size() < 2) {
+    return "node";
+  }
+  if (!IsAbsoluteFilePath(args[1])) {
+    return args[1];
+  }
+  std::filesystem::path path(args[1]);
+  if (!path.has_filename()) {
+    path = path.parent_path();
+  }
+  return path.filename().string();
+}
+
+// Upload tools prefer the title over one derived from the argv metadata,
+// which has node's own options in it.
+void AddRecordReplayTitle(const std::vector<std::string>& args) {
+  if (!v8::recordreplay::IsRecordingOrReplaying() ||
+      !gRecordReplayAddMetadata) {
+    return;
+  }
+  AddMetadata("title", gJSONCreateString(RecordingTitle(args).c_str()));
 }
 
 static void* OpenDriverHandle() {
@@ -409,8 +437,7 @@ void InitializeRecordReplay(int* pargc, char*** pargv) {
     gRecordReplayRememberRecording();
 
     if (gRecordReplayAddMetadata) {
-      std::string metadata = GetRecordingMetadata(*pargc, *pargv);
-      gRecordReplayAddMetadata(metadata.c_str());
+      AddArgvMetadata(*pargc, *pargv);
     }
   }
 }

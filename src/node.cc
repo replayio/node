@@ -1181,6 +1181,7 @@ extern char gBuildId[];
 void InitializeRecordReplay(int* pargc, char*** pargv);
 void ApplyRecordReplayMaxOldSpace();
 void ApplyRecordReplayCpuFeatures();
+void AddRecordReplayTitle(const std::vector<std::string>& args);
 bool RecordReplayEnableWasmTrapHandler();
 static std::shared_ptr<InitializationResultImpl>
 InitializeOncePerProcessInternal(const std::vector<std::string>& args,
@@ -1234,6 +1235,7 @@ InitializeOncePerProcessInternal(const std::vector<std::string>& args,
 
   ApplyRecordReplayMaxOldSpace();
   ApplyRecordReplayCpuFeatures();
+  AddRecordReplayTitle(result->args_);
 
   if (!(flags & ProcessInitializationFlags::kNoUseLargePages) &&
       (per_process::cli_options->use_largepages == "on")) {
