@@ -4012,6 +4012,11 @@ static const int kNoBytecodeOffset = kMinInt;
 // Whether a frame is still ahead of the progress increment its function starts
 // with: in the stack check on entry, or making the function's context,
 // arguments object or rest array.
+//
+// A generator or async function resuming also starts at the stack check on
+// entry but doesn't increment the progress counter again, so running out of
+// memory there leaves out a frame which already ran. The replay then runs the
+// resumed function until its next increment or return.
 static bool RecordReplayIsEnteringFunction(Tagged<BytecodeArray> bytecode_array,
                                            int bytecode_offset) {
   const uint8_t* bytecodes =
@@ -4146,8 +4151,9 @@ void RecordReplayGetAbortFrame(Isolate* isolate, int* depth,
 }
 
 // Set while a replay generates a function's bytecode the way its recording
-// did, without what only a replay's bytecode has.
-static bool gRecordReplayGeneratingRecordingBytecode;
+// did, without what only a replay's bytecode has. Worker threads compile
+// their own functions meanwhile, which must still get the replay's bytecode.
+static thread_local bool gRecordReplayGeneratingRecordingBytecode;
 
 // Whether bytecode is generated with a replay's instrumentation and its
 // variables in contexts.
