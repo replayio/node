@@ -211,7 +211,6 @@ steps:
 
   - label: "test-node-core"
     key: "node-test-node-core"
-    parallelism: 5
     depends_on:
       - "build-node-linux"
     agents:
@@ -248,9 +247,6 @@ steps:
       # Random tests read node's test/ tree via nodePath().
       export RECORD_REPLAY_NODE_PATH="$$BUILDKITE_BUILD_CHECKOUT_PATH"
       test -d "$$RECORD_REPLAY_NODE_PATH/test"
-      # [tmp] run only test-crypto-kem-shared-key.js (run.ts --pattern) instead of the random sample.
-      sed -i 's|"--random", "40"|"--pattern", "test-crypto-kem-shared-key.js"|' src/build/buildRuntime.ts
-      if git diff --quiet -- src/build/buildRuntime.ts; then echo "test selection not applied"; exit 1; fi
       npx tsx src/build/buildNode.ts test-node-core --build-id "$$BUILD_ID"
 
   - label: "test-jest-repos"
