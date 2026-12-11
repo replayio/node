@@ -106,6 +106,7 @@
 #include "src/objects/code-kind.h"
 #include "src/objects/shared-function-info.h"
 #include "src/objects/string-inl.h"
+#include "src/replay/wasm-progress.h"
 #include "src/tracing/trace-event.h"
 #include "src/utils/ostreams.h"
 #include "src/utils/utils.h"
@@ -995,8 +996,11 @@ struct JSWasmInliningPhase {
     // pipeline), only inline the wrapper here in TurboFan.
     // TODO(dlehmann,353475584): Long-term, also inline the JS-to-Wasm wrappers
     // in Turboshaft (or in Maglev, depending on the shared frontend).
+    // Replay: a wasm body inlined into JS would skip its progress tick at
+    // function entry, so only the wrappers are inlined when wasm ticks.
     JSInliningHeuristic::Mode mode =
-        (v8_flags.turboshaft_wasm_in_js_inlining)
+        (v8_flags.turboshaft_wasm_in_js_inlining ||
+         RecordReplayWasmDebugging())
             ? JSInliningHeuristic::kWasmWrappersOnly
             : JSInliningHeuristic::kWasmFullInlining;
     JSInliningHeuristic inlining(&graph_reducer, temp_zone, data->info(),

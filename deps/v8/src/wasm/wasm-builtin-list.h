@@ -62,6 +62,8 @@ namespace v8::internal::wasm {
   V(WasmTraceExit)                                                             \
   V(WasmTraceMemory)                                                           \
   V(WasmTraceGlobal)                                                           \
+  V(RecordReplayWasmCatch)                                                     \
+  V(RecordReplayWasmExit)                                                      \
   V(BigIntToI32Pair)                                                           \
   V(BigIntToI64)                                                               \
   V(CallRefIC)                                                                 \

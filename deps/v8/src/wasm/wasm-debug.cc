@@ -14,6 +14,7 @@
 #include "src/debug/debug.h"
 #include "src/execution/frames-inl.h"
 #include "src/heap/factory.h"
+#include "src/replay/wasm-progress.h"
 #include "src/wasm/baseline/liftoff-compiler.h"
 #include "src/wasm/baseline/liftoff-register.h"
 #include "src/wasm/compilation-environment-inl.h"
@@ -76,6 +77,42 @@ Address FindNewPC(WasmFrame* frame, WasmCode* wasm_code, int byte_offset,
   }
 
   DCHECK_EQ(kAfterWasmCall, return_location);
+  // Replay: frames are also redirected from calls other than the last one for
+  // their byte offset: stack guard calls of progress ticks and calls to the
+  // replay's instrumentation, several of which can share a byte offset (the
+  // catch cases of a try_table are all at its end). Code with breakpoints only
+  // adds entries for breakpoints, which precede the instruction's other code,
+  // and out-of-line calls come after all of it. So return after the entry
+  // that has as many entries for the byte offset after it as the old one.
+  if (RecordReplayWasmDebugging()) {
+    auto count_entries = [byte_offset](base::Vector<const uint8_t> table) {
+      int count = 0;
+      for (SourcePositionTableIterator count_it(table); !count_it.done();
+           count_it.Advance()) {
+        if (count_it.source_position().ScriptOffset() == byte_offset) count++;
+      }
+      return count;
+    };
+    int following = 0;
+    for (SourcePositionTableIterator old_entry(old_pos_table);
+         !old_entry.done(); old_entry.Advance()) {
+      if (old_entry.code_offset() > call_offset &&
+          old_entry.source_position().ScriptOffset() == byte_offset) {
+        following++;
+      }
+    }
+    int rank = count_entries(new_pos_table) - following - 1;
+    CHECK_LE(0, rank);
+    for (SourcePositionTableIterator new_entry(new_pos_table);
+         !new_entry.done(); new_entry.Advance()) {
+      if (new_entry.source_position().ScriptOffset() != byte_offset) continue;
+      if (rank-- == 0) {
+        return wasm_code->instruction_start() + new_entry.code_offset() +
+               call_instruction_size;
+      }
+    }
+    UNREACHABLE();
+  }
   int code_offset;
   do {
     code_offset = it.code_offset();
@@ -276,6 +313,13 @@ class DebugInfoImpl {
     DCHECK_NULL(result.assumptions);
     WasmCode* new_code =
         native_module_->PublishCode(native_module_->AddCompiledCode(result));
+    // Replay: code with breakpoints or for stepping exists because a debugger
+    // of the program is enabled, and it only replaces the code of frames that
+    // ran debugging code in the recording. Breakpoints of a replay's own
+    // debugger would need to keep the marking of the frames they replace.
+    if (RecordReplayWasmDebugging()) {
+      new_code->set_record_replay_only_debug(false);
+    }
 
     DCHECK(new_code->is_inspectable());
     if (generate_debug_sidetable) {
@@ -423,8 +467,11 @@ class DebugInfoImpl {
     // Replay: a frame entered before the isolate was debugged runs Liftoff or
     // TurboFan code depending on tier-up timing, which differs between the
     // recording and the replay. Treat its non-debug Liftoff code like TurboFan
-    // code so stepping out to it never pauses there, whatever the tier.
-    if (recordreplay::IsRecordingOrReplaying() && !code->for_debugging()) {
+    // code so stepping out to it never pauses there, whatever the tier. The
+    // replay runs debugging code from the start, so this goes by the code the
+    // recording ran.
+    if (recordreplay::IsRecordingOrReplaying() &&
+        !code->RecordReplayRecordedForDebugging()) {
       return;
     }
     FloodWithBreakpoints(frame, kAfterWasmCall);
@@ -732,6 +779,9 @@ class DebugInfoImpl {
     // The first return location is after the breakpoint, others are after wasm
     // calls.
     ReturnLocation return_location = kAfterBreakpoint;
+    if (RecordReplayWasmDebugging()) {
+      return_location = RecordReplayTopReturnLocation(isolate);
+    }
     for (DebuggableStackFrameIterator it(isolate); !it.done();
          it.Advance(), return_location = kAfterWasmCall) {
       // We still need the flooded function for stepping.
@@ -750,6 +800,21 @@ class DebugInfoImpl {
     }
   }
 
+  // Replay: debugging code runs while recording or replaying, from places
+  // other than breakpoints. A progress target or interrupt handled in the stack
+  // guard (where debugging code ticks and polls interrupts) can set breakpoints
+  // too, and there the top wasm frame is in that call, which is the last code
+  // for its byte offset, like a call to another wasm function.
+  static ReturnLocation RecordReplayTopReturnLocation(Isolate* isolate) {
+    for (StackFrameIterator it(isolate); !it.done(); it.Advance()) {
+      if (it.frame()->type() == StackFrame::WASM_DEBUG_BREAK) {
+        return kAfterBreakpoint;
+      }
+      if (it.frame()->is_wasm() || it.frame()->is_javascript()) break;
+    }
+    return kAfterWasmCall;
+  }
+
   void UpdateReturnAddress(WasmFrame* frame, WasmCode* new_code,
                            ReturnLocation return_location) {
     DCHECK(new_code->is_liftoff());
@@ -761,7 +826,7 @@ class DebugInfoImpl {
     // differs between the recording and the replay (see PrepareStepOutTo), so
     // leave such frames alone everywhere to make their pauses tier-independent.
     if (recordreplay::IsRecordingOrReplaying() &&
-        !frame->wasm_code()->for_debugging()) {
+        !frame->wasm_code()->RecordReplayRecordedForDebugging()) {
       return;
     }
     Address new_pc = FindNewPC(frame, new_code, frame->generated_code_offset(),

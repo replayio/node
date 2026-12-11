@@ -12,6 +12,7 @@
 #include "src/execution/simulator.h"
 #include "src/logging/counters.h"
 #include "src/objects/backing-store.h"
+#include "src/replay/wasm-progress.h"
 #include "src/roots/roots-inl.h"
 #include "src/tracing/trace-event.h"
 #include "src/utils/memcopy.h"
@@ -258,9 +259,27 @@ void StackGuard::FreeThreadResources() {
   per_thread->set_stack_limit(real_climit());
 }
 
+// Replay: wasm debugging code's frames take up to about 3.5 times the stack of
+// optimized code's (a recursion overflows the default stack after ~18k debug
+// Liftoff frames and ~63k TurboFan frames). With the default --stack-size this
+// still fits in the main thread's usual 8 MB stack, and a larger --stack-size
+// gets no more than fits there.
+static constexpr uintptr_t kRecordReplayWasmStackFactor = 4;
+static constexpr uintptr_t kRecordReplayMaxStackSize = 6 * MB;
+
 void StackGuard::ThreadLocal::Initialize(Isolate* isolate,
                                          const ExecutionAccess& lock) {
-  const uintptr_t kLimitSize = v8_flags.stack_size * KB;
+  uintptr_t kLimitSize = v8_flags.stack_size * KB;
+  // Replay: when debugging wasm, the main thread's wasm runs debugging code,
+  // whose frames are larger than those of optimized code. A stack overflow invalidates the
+  // recording (Isolate::StackOverflow), so the stack a replay needs is only
+  // larger than what the recording used, never limited by what it allowed.
+  if (RecordReplayWasmDebugging() && recordreplay::IsReplaying() &&
+      IsMainThread()) {
+    kLimitSize = std::max(
+        kLimitSize, std::min(kLimitSize * kRecordReplayWasmStackFactor,
+                             kRecordReplayMaxStackSize));
+  }
   DCHECK_GT(base::Stack::GetStackStart(), kLimitSize);
   uintptr_t limit = base::Stack::GetStackStart() - kLimitSize;
   real_jslimit_ = SimulatorStack::JsLimitFromCLimit(isolate, limit);

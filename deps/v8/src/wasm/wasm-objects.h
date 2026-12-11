@@ -520,6 +520,13 @@ class V8_EXPORT_PRIVATE WasmTrustedInstanceData : public ExposedTrustedObject {
   DECL_PRIMITIVE_ACCESSORS(jump_table_start, Address)
   DECL_PRIMITIVE_ACCESSORS(hook_on_function_call_address, Address)
   DECL_PRIMITIVE_ACCESSORS(tiering_budget_array, std::atomic<uint32_t>*)
+  // Replay: the progress counter and target progress which this instance's
+  // code ticks while debugging wasm (see RecordReplayInitWasmProgress).
+  DECL_PRIMITIVE_ACCESSORS(record_replay_progress_counter, uint64_t*)
+  DECL_PRIMITIVE_ACCESSORS(record_replay_target_progress, const uint64_t*)
+  // Replay: whether the replay's instrumentation is enabled, which debugging
+  // code compiled while replaying checks at function entries and exits.
+  DECL_PRIMITIVE_ACCESSORS(record_replay_instrumentation_enabled, const bool*)
   DECL_PROTECTED_POINTER_ACCESSORS(memory_bases_and_sizes,
                                    TrustedFixedAddressArray)
   DECL_PROTECTED_POINTER_ACCESSORS(data_segments,
@@ -562,6 +569,9 @@ class V8_EXPORT_PRIVATE WasmTrustedInstanceData : public ExposedTrustedObject {
   /* Continue with system pointer size fields to maintain alignment. */   \
   V(kHookOnFunctionCallAddressOffset, kSystemPointerSize)                 \
   V(kTieringBudgetArrayOffset, kSystemPointerSize)                        \
+  V(kRecordReplayProgressCounterOffset, kSystemPointerSize)               \
+  V(kRecordReplayTargetProgressOffset, kSystemPointerSize)                \
+  V(kRecordReplayInstrumentationEnabledOffset, kSystemPointerSize)        \
   /* Less than system pointer size aligned fields are below. */           \
   V(kProtectedMemoryBasesAndSizesOffset, kTaggedSize)                     \
   V(kProtectedDataSegmentsOffset, kTaggedSize)                            \

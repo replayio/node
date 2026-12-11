@@ -51,6 +51,7 @@
 #include "src/tasks/task-utils.h"
 
 #if V8_ENABLE_WEBASSEMBLY
+#include "src/replay/wasm-progress.h"
 #include "src/wasm/wasm-debug.h"
 #include "src/wasm/wasm-objects-inl.h"
 #endif  // V8_ENABLE_WEBASSEMBLY
@@ -3916,6 +3917,14 @@ static Handle<Object> RecordReplayConvertFunctionOffsetToLocation(Isolate* isola
 
 bool RecordReplayIgnoreScript(Tagged<Script> script);
 
+// Replay: wasm frames are on the instrumentation's stack too (see
+// src/replay/wasm-progress.h).
+#if !V8_ENABLE_WEBASSEMBLY
+static bool RecordReplayIsInstrumentedWasmFrame(StackFrame*) { return false; }
+static size_t RecordReplayHiddenWasmFrames() { return 0; }
+static std::string RecordReplayWasmFunctionId(StackFrame*) { UNREACHABLE(); }
+#endif
+
 // The driver calls this directly, instead of sending a Target.countStackFrames
 // command, because scans count the frames at every generator resume and
 // exception unwind.
@@ -3930,8 +3939,18 @@ size_t RecordReplayCountStackFramesCallback() {
   HandleScope scope(isolate);
 
   size_t count = 0;
-  for (JavaScriptStackFrameIterator it(isolate); !it.done(); it.Advance()) {
-    JavaScriptFrame* frame = it.frame();
+  size_t hidden_wasm_frames = RecordReplayHiddenWasmFrames();
+  for (StackFrameIterator it(isolate); !it.done(); it.Advance()) {
+    if (RecordReplayIsInstrumentedWasmFrame(it.frame())) {
+      if (hidden_wasm_frames) {
+        hidden_wasm_frames--;
+      } else {
+        count++;
+      }
+      continue;
+    }
+    if (!it.frame()->is_javascript()) continue;
+    JavaScriptFrame* frame = JavaScriptFrame::cast(it.frame());
     // Summarize() returns the summaries in this V8; passing a vector to fill
     // would silently convert the pointer to its allow_invalid argument.
     FrameSummaries summaries = frame->Summarize();
@@ -3989,8 +4008,18 @@ static Handle<Object> RecordReplayGetFunctionsInRange(Isolate* isolate,
 
 static Handle<Object> RecordReplayGetStackFunctionIds(Isolate* isolate, Handle<Object> params) {
   std::vector<std::string> functions;
-  for (JavaScriptStackFrameIterator it(isolate); !it.done(); it.Advance()) {
-    JavaScriptFrame* frame = it.frame();
+  size_t hidden_wasm_frames = RecordReplayHiddenWasmFrames();
+  for (StackFrameIterator it(isolate); !it.done(); it.Advance()) {
+    if (RecordReplayIsInstrumentedWasmFrame(it.frame())) {
+      if (hidden_wasm_frames) {
+        hidden_wasm_frames--;
+      } else {
+        functions.push_back(RecordReplayWasmFunctionId(it.frame()));
+      }
+      continue;
+    }
+    if (!it.frame()->is_javascript()) continue;
+    JavaScriptFrame* frame = JavaScriptFrame::cast(it.frame());
     // Summarize() returns the summaries in this V8; passing a vector to fill
     // would silently convert the pointer to its allow_invalid argument.
     FrameSummaries summaries = frame->Summarize();
