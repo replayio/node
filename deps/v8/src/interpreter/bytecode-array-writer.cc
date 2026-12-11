@@ -270,7 +270,11 @@ void BytecodeArrayWriter::UpdateExitSeenInBlock(Bytecode bytecode) {
 
 void BytecodeArrayWriter::MaybeElideLastBytecode(Bytecode next_bytecode,
                                                  bool has_source_info) {
-  if (!elide_noneffectful_bytecodes_) return;
+  if (!elide_noneffectful_bytecodes_) {
+    // Replay: RecordReplayLastBytecodeOffset reads the offset either way.
+    last_bytecode_offset_ = bytecodes()->size();
+    return;
+  }
 
   // If the last bytecode loaded the accumulator without any external effect,
   // and the next bytecode clobbers this load without reading the accumulator,

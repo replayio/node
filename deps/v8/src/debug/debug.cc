@@ -4009,6 +4009,24 @@ static uint64_t RecordReplayAbortLocation(Tagged<BytecodeArray> bytecode_array,
 // For a frame of a function which isn't running bytecode.
 static const int kNoBytecodeOffset = kMinInt;
 
+// Whether a frame is still ahead of the progress increment its function starts
+// with: in the stack check on entry, or making the function's context,
+// arguments object or rest array.
+static bool RecordReplayIsEnteringFunction(Tagged<BytecodeArray> bytecode_array,
+                                           int bytecode_offset) {
+  const uint8_t* bytecodes =
+      reinterpret_cast<const uint8_t*>(bytecode_array->GetFirstBytecodeAddress());
+  for (int offset = 0; offset < bytecode_array->length();) {
+    if (interpreter::Bytecodes::FromByte(bytecodes[offset]) ==
+        interpreter::Bytecode::kRecordReplayIncExecutionProgressCounter) {
+      return bytecode_offset < offset;
+    }
+    offset = interpreter::BytecodeArrayBuilder::RecordReplayNextBytecodeOffset(
+        bytecodes, offset);
+  }
+  return false;
+}
+
 // Adds the functions with a frame in an optimized frame, innermost first, each
 // with its bytecode offset. Fails where the code doesn't describe its frames:
 // it only does at the calls it can be deoptimized at, and e.g. a call of its
@@ -4067,6 +4085,13 @@ static bool RecordReplayGetOptimizedFrameFunctions(
 // there are no such frames, and negative when they aren't known, which ends
 // the recording at its last checkpoint instead.
 //
+// A frame which is still entering its function isn't one of them, and the
+// location is its caller's, at the call. The thread has the progress its
+// caller had there, and a replay which got that frame's depth would watch from
+// the caller on, one frame below it, and take the caller's next site for one
+// past the abort point. Without the frame, the replay ends where the function
+// increments the counter, right after what ran out of memory.
+//
 // They aren't known during a GC, which moves the objects a stack walk reads,
 // and with optimized code on the stack at a call it doesn't describe its
 // frames for. Reporting the frames below that one instead would let a replay
@@ -4104,13 +4129,17 @@ void RecordReplayGetAbortFrame(Isolate* isolate, int* depth,
       if (!RecordReplayIsInstrumentedFunction(shared)) {
         continue;
       }
-      if (!count++) {
+      if (!count) {
         if (bytecode_offset == kNoBytecodeOffset) {
           return;
         }
-        *location = RecordReplayAbortLocation(shared->GetBytecodeArray(isolate),
-                                              bytecode_offset);
+        Tagged<BytecodeArray> bytecode_array = shared->GetBytecodeArray(isolate);
+        if (RecordReplayIsEnteringFunction(bytecode_array, bytecode_offset)) {
+          continue;
+        }
+        *location = RecordReplayAbortLocation(bytecode_array, bytecode_offset);
       }
+      count++;
     }
   }
   *depth = count;
@@ -4134,6 +4163,13 @@ bool RecordReplayLowersBytecodeForReplay() {
 // This is what Compiler::CollectSourcePositions does to give bytecode the
 // source positions it was generated without, which relies on the bytecode
 // coming out the same again.
+//
+// Generating it registers instrumentation and assertion sites and internalizes
+// the function's strings again, which no later bytecode depends on. The sites
+// are only reached through the indexes in the bytecode discarded here, and the
+// indexes later functions get take the same four bytes whatever they are (see
+// BytecodeSiteOffset). The strings and the parse are what any lazy compile adds
+// to a replaying heap, which doesn't have to match its recording's.
 static bool RecordReplayGenerateStatements(
     Isolate* isolate, DirectHandle<SharedFunctionInfo> shared,
     bool as_recording, std::vector<uint8_t>* bytecodes,
@@ -4273,15 +4309,13 @@ void RecordReplayAbortWatchCallback(size_t frame_depth, uint64_t frame_location)
 // returns from the abort point's frame or one below it, or is past the
 // statement the recording aborted in. Between the abort point and such a site,
 // frames are only entered with a progress increment, which ends the replay
-// first, and no loop repeats, so offsets in the frame only grow.
+// first, and no loop repeats, so offsets in the frame only grow. The frame at
+// the abort point's depth is the abort point's for the same reason.
 //
-// The frame at the abort point's depth is the abort point's for the same
-// reason, though it can be entered after the watch starts: a recording which
-// aborts in a function's entry stack check hasn't incremented the counter for
-// that function yet.
+// A site reached with events disallowed counts as any other. The driver ends
+// the replay once they are allowed again.
 bool RecordReplayIsPastAbortPoint(Isolate* isolate, bool is_exit) {
-  if (!IsMainThread() || recordreplay::AreEventsDisallowed() ||
-      recordreplay::HasDivergedFromRecording()) {
+  if (!IsMainThread() || recordreplay::HasDivergedFromRecording()) {
     return false;
   }
   int depth = static_cast<int>(RecordReplayCountStackFramesCallback());
