@@ -7,6 +7,7 @@
 #include "node_external_reference.h"
 #include "node_internals.h"
 #include "node_url.h"
+#include "path.h"
 #include "replayio.h"
 #include "util-inl.h"
 #include "v8-inspector.h"
@@ -21,8 +22,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
-#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 static const char* AnnotationHookJSName = "recordreplay.annotationHook";
@@ -221,47 +222,56 @@ static constexpr char kRuntimeName[] = "node";
 
 // A relative path names the script within the directory it ran in, an
 // absolute one is reduced to its last component.
-static std::string ScriptTitle(const std::string& script) {
-  std::filesystem::path path(script);
-  if (!path.is_absolute()) {
-    return script;
+static std::string ScriptTitle(std::string_view script) {
+  if (!IsAbsoluteFilePath(script)) {
+    return std::string(script);
   }
+  std::filesystem::path path(script);
   if (!path.has_filename()) {
     path = path.parent_path();
   }
   return path.filename().string();
 }
 
-static std::optional<std::string> Title(Environment* env, RunMode mode) {
+static std::string RuntimeTitle(const char* mode) {
+  return std::string(kRuntimeName) + " " + mode;
+}
+
+static std::string Title(Environment* env,
+                         RunMode mode,
+                         std::string_view script) {
   switch (mode) {
     case RunMode::kScript:
-      // --vfs-load runs a script without a positional argument.
-      if (env->argv().size() < 2) {
-        return std::nullopt;
-      }
-      return ScriptTitle(env->argv()[1]);
+      return ScriptTitle(script);
     case RunMode::kInlineCode:
-      return std::string(kRuntimeName) +
-             (env->options()->print_eval ? " -p" : " -e");
+      return RuntimeTitle(env->options()->print_eval ? "-p" : "-e");
     case RunMode::kTestRunner:
-      return std::string(kRuntimeName) + " --test";
+      return RuntimeTitle("--test");
+    case RunMode::kBenchRunner:
+      return RuntimeTitle("--bench");
+    case RunMode::kWatch:
+      return RuntimeTitle("--watch");
+    case RunMode::kCheckSyntax:
+      return RuntimeTitle("--check");
+    case RunMode::kInspect:
+      return RuntimeTitle("inspect");
+    case RunMode::kProfProcess:
+      return RuntimeTitle("--prof-process");
     case RunMode::kRepl:
-      return std::string(kRuntimeName) + " (REPL)";
+      return RuntimeTitle("(REPL)");
     case RunMode::kStdin:
-      return std::string(kRuntimeName) + " (stdin)";
+      return RuntimeTitle("(stdin)");
   }
   UNREACHABLE();
 }
 
-void AddTitleMetadata(Environment* env, RunMode mode) {
+void AddTitleMetadata(Environment* env, RunMode mode, std::string_view script) {
   if (!v8::recordreplay::IsRecordingOrReplaying() ||
       !gRecordReplayAddMetadata) {
     return;
   }
-  std::optional<std::string> title = Title(env, mode);
-  if (title) {
-    AddMetadata("title", gJSONCreateString(title->c_str()));
-  }
+  std::string title = Title(env, mode, script);
+  AddMetadata("title", gJSONCreateString(title.c_str()));
 }
 
 }  // namespace recordreplay

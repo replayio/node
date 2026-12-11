@@ -371,6 +371,7 @@ MaybeLocal<Value> StartExecution(Environment* env,
   }
 
   if (first_argv == "inspect") {
+    recordreplay::AddTitleMetadata(env, recordreplay::RunMode::kInspect);
     return StartExecution(env, "internal/main/inspect");
   }
 
@@ -379,6 +380,7 @@ MaybeLocal<Value> StartExecution(Environment* env,
   }
 
   if (env->options()->prof_process) {
+    recordreplay::AddTitleMetadata(env, recordreplay::RunMode::kProfProcess);
     return StartExecution(env, "internal/main/prof_process");
   }
 
@@ -389,10 +391,12 @@ MaybeLocal<Value> StartExecution(Environment* env,
   }
 
   if (env->options()->syntax_check_only) {
+    recordreplay::AddTitleMetadata(env, recordreplay::RunMode::kCheckSyntax);
     return StartExecution(env, "internal/main/check_syntax");
   }
 
   if (env->options()->bench_runner) {
+    recordreplay::AddTitleMetadata(env, recordreplay::RunMode::kBenchRunner);
     return StartExecution(env, "internal/main/bench_runner");
   }
 
@@ -402,14 +406,23 @@ MaybeLocal<Value> StartExecution(Environment* env,
   }
 
   if (env->options()->watch_mode) {
+    recordreplay::AddTitleMetadata(env, recordreplay::RunMode::kWatch);
     return StartExecution(env, "internal/main/watch_mode");
   }
 
   // --vfs-load takes the entry point from the source it names, mounted in
   // prepareExecution(), so route to run_main_module even with no positional
-  // argument rather than falling through to the REPL/stdin.
-  if ((!first_argv.empty() && first_argv != "-") || env->options()->vfs_load) {
-    recordreplay::AddTitleMetadata(env, recordreplay::RunMode::kScript);
+  // argument rather than falling through to the REPL/stdin. A positional
+  // argument is then the program's own.
+  std::optional<std::string_view> script;
+  if (env->options()->vfs_load) {
+    script = env->options()->vfs_load_source;
+  } else if (!first_argv.empty() && first_argv != "-") {
+    script = first_argv;
+  }
+  if (script) {
+    recordreplay::AddTitleMetadata(
+        env, recordreplay::RunMode::kScript, *script);
     return StartExecution(env, "internal/main/run_main_module");
   }
 
