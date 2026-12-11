@@ -7111,25 +7111,22 @@ struct WasmIncCoverageCounterOp
 
 // Replay: a wasm progress tick (see TurboshaftGraphBuildingInterface::
 // RecordReplayProgressTick), which increments the isolate's progress counter
-// at {progress_counter} and calls the stack guard when it reaches the
-// isolate's target progress. It's lowered with the stack checks, after loop
-// unrolling, which leaves loops containing calls alone.
+// and calls the stack guard when it reaches the isolate's target progress.
+// It's lowered with the stack checks, after loop unrolling, which leaves loops
+// containing calls alone.
 struct RecordReplayWasmProgressTickOp
-    : FixedArityOperationT<1, RecordReplayWasmProgressTickOp> {
+    : FixedArityOperationT<0, RecordReplayWasmProgressTickOp> {
   // The stack guard can run any interrupt, so the tick is a call as far as
   // the operations around it are concerned.
   static constexpr OpEffects effects = OpEffects().CanCallAnything();
 
-  V<WordPtr> progress_counter() const { return input<WordPtr>(0); }
-
-  explicit RecordReplayWasmProgressTickOp(V<WordPtr> progress_counter)
-      : Base(progress_counter) {}
+  RecordReplayWasmProgressTickOp() : Base() {}
 
   base::Vector<const RegisterRepresentation> outputs_rep() const { return {}; }
 
   base::Vector<const MaybeRegisterRepresentation> inputs_rep(
       ZoneVector<MaybeRegisterRepresentation>& storage) const {
-    return MaybeRepVector<MaybeRegisterRepresentation::WordPtr()>();
+    return {};
   }
 
   auto options() const { return std::tuple{}; }
