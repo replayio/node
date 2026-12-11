@@ -1188,8 +1188,6 @@ ThreadId AllocateEnvironmentThreadId() {
   exit(static_cast<int>(exit_code));
 }
 
-extern void RecordReplayFinishRecording();
-
 void DefaultProcessExitHandlerInternal(Environment* env, ExitCode exit_code) {
   RecordReplayFinishRecording();
   env->set_stopping(true);

@@ -585,8 +585,6 @@ inline int persist_standard_stream(int fd) {
   return flags;
 }
 
-extern void RecordReplayFinishRecording();
-
 static void Execve(const FunctionCallbackInfo<Value>& args) {
   Environment* env = Environment::GetCurrent(args);
   Isolate* isolate = env->isolate();
