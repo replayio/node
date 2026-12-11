@@ -44,9 +44,13 @@ bool RecordReplayIsNodeInternalWasmCompile(Isolate* isolate);
 // Whether a module was compiled by node's internals.
 bool RecordReplayIsNodeInternalWasm(const wasm::NativeModule* native_module);
 
-// Sets the counter and target progress of a new instance.
+// Sets up the progress counter and target progress which a new instance's
+// code ticks, in its isolate's data.
 void RecordReplayInitWasmProgress(Isolate* isolate,
                                   Tagged<WasmTrustedInstanceData> trusted_data);
+
+// Switches the main isolate's wasm code to the driver's progress counter.
+void RecordReplayWasmProgressAtFirstCheckpoint();
 
 // Called by the wasm stack guard, which a progress tick calls when it reaches
 // the target progress. Tells the driver about it, unless it was told already

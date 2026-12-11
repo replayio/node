@@ -5,10 +5,14 @@
 #ifndef V8_COMPILER_TURBOSHAFT_STACK_CHECK_LOWERING_REDUCER_H_
 #define V8_COMPILER_TURBOSHAFT_STACK_CHECK_LOWERING_REDUCER_H_
 
+#include <optional>
+
+#include "include/replayio.h"
 #include "src/compiler/globals.h"
 #include "src/compiler/turboshaft/assembler.h"
 #include "src/compiler/turboshaft/graph.h"
 #include "src/compiler/turboshaft/index.h"
+#include "src/compiler/turboshaft/loop-finder.h"
 #include "src/compiler/turboshaft/operations.h"
 #include "src/compiler/turboshaft/phase.h"
 #include "src/compiler/turboshaft/representations.h"
@@ -139,19 +143,41 @@ class StackCheckLoweringReducer : public Next {
     return V<None>::Invalid();
   }
 
-  // Replay: see RecordReplayWasmProgressTickOp.
-  V<None> REDUCE(RecordReplayWasmProgressTick)(V<WordPtr> progress_counter,
-                                               V<WordPtr> target_progress) {
-    V<Word64> next = __ Word64Add(
-        __ Load(progress_counter, LoadOp::Kind::RawAligned(),
-                MemoryRepresentation::Uint64()),
-        1);
-    __ Store(progress_counter, next, StoreOp::Kind::RawAligned(),
-             MemoryRepresentation::Uint64(), compiler::kNoWriteBarrier);
-    V<Word64> target = __ Load(target_progress, LoadOp::Kind::RawAligned(),
-                               MemoryRepresentation::Uint64());
+  // Replay: see RecordReplayWasmProgressTickOp. Only the main thread advances
+  // the counter and moves the target, and only in the code it runs, so between
+  // calls nothing but this function's ticks changes the counter. Loops without
+  // calls keep it in a variable (a register): it's loaded on entering such a
+  // loop and reloaded after the calls lowering adds (stack checks and ticks
+  // reaching the target). Other ticks increment it in memory, as reloading it
+  // after every call costs call-heavy code more than it saves. It's stored at
+  // every tick, so that it is exact in memory whenever anything reads it. The
+  // counter's address and the target are read through the root register, so
+  // that they take no register.
+  V<None> REDUCE(RecordReplayWasmProgressTick)() {
+    V<Word64> counter;
+    bool in_register = RecordReplayKeepsCounterInRegister();
+    if (in_register) {
+      counter = __ GetVariable(*record_replay_counter_);
+    } else {
+      counter = __ Load(RecordReplayLoadCounterAddress(),
+                        LoadOp::Kind::RawAligned().NotLoadEliminable(),
+                        MemoryRepresentation::Uint64());
+    }
+    V<Word64> next = __ Word64Add(counter, 1);
+    __ Store(RecordReplayLoadCounterAddress(), next,
+             StoreOp::Kind::RawAligned(), MemoryRepresentation::Uint64(),
+             compiler::kNoWriteBarrier);
+    if (in_register) {
+      __ SetVariable(*record_replay_counter_, next);
+    }
+    V<Word64> target =
+        __ Load(__ LoadRootRegister(),
+                LoadOp::Kind::RawAligned().NotLoadEliminable(),
+                MemoryRepresentation::Uint64(),
+                IsolateData::record_replay_target_progress_offset());
     IF (UNLIKELY(__ Word64Equal(next, target))) {
-      // The call the function-entry stack check makes.
+      // The call the function-entry stack check makes, after which
+      // REDUCE(Call) reloads the counter.
       const CallDescriptor* call_descriptor =
           compiler::Linkage::GetStubCallDescriptor(
               __ graph_zone(), NoContextDescriptor{}, 0,
@@ -165,9 +191,104 @@ class StackCheckLoweringReducer : public Next {
     }
     return V<None>::Invalid();
   }
+
+  void Analyze() {
+    RecordReplayFindCallFreeLoops();
+    Next::Analyze();
+  }
+
+  V<None> REDUCE(Goto)(Block* destination, bool is_backedge) {
+    if (record_replay_counter_.has_value() && !is_backedge &&
+        destination->IsLoop() &&
+        RecordReplayIsCallFreeLoopHeader(
+            destination->OriginForLoopHeader()) &&
+        !RecordReplayKeepsCounterInRegister()) {
+      RecordReplayLoadCounter();
+    }
+    return Next::ReduceGoto(destination, is_backedge);
+  }
+
+  V<Any> REDUCE(Call)(V<CallTarget> callee, OptionalV<FrameState> frame_state,
+                      base::Vector<const OpIndex> arguments,
+                      const TSCallDescriptor* descriptor, OpEffects effects) {
+    V<Any> result =
+        Next::ReduceCall(callee, frame_state, arguments, descriptor, effects);
+    if (RecordReplayKeepsCounterInRegister()) RecordReplayLoadCounter();
+    return result;
+  }
 #endif  // V8_ENABLE_WEBASSEMBLY
 
  private:
+#ifdef V8_ENABLE_WEBASSEMBLY
+  void RecordReplayFindCallFreeLoops() {
+    if (!recordreplay::IsRecordingOrReplaying()) return;
+    const Graph& graph = __ input_graph();
+    bool has_ticks = false;
+    for (const Operation& op : graph.AllOperations()) {
+      if (op.Is<RecordReplayWasmProgressTickOp>()) {
+        has_ticks = true;
+        break;
+      }
+    }
+    if (!has_ticks) return;
+    LoopFinder loop_finder(__ phase_zone(), &graph, LoopFinder::Config{});
+    for (const auto& [header, info] : loop_finder.LoopHeaders()) {
+      ZoneSet<const Block*, LoopFinder::BlockCmp> body =
+          loop_finder.GetLoopBody(header);
+      bool has_call = false;
+      for (const Block* block : body) {
+        for (const Operation& op : graph.operations(*block)) {
+          if (op.Is<CallOp>()) {
+            has_call = true;
+            break;
+          }
+        }
+        if (has_call) break;
+      }
+      if (has_call) continue;
+      if (record_replay_call_free_.empty()) {
+        record_replay_call_free_.resize(graph.block_count(), false);
+        record_replay_counter_ =
+            __ NewVariable(RegisterRepresentation::Word64());
+      }
+      for (const Block* block : body) {
+        record_replay_call_free_[block->index().id()] = true;
+      }
+    }
+  }
+
+  bool RecordReplayIsCallFreeLoopHeader(const Block* input_block) {
+    return input_block && record_replay_call_free_[input_block->index().id()];
+  }
+
+  // Whether the counter is in the variable, as the code being lowered is in a
+  // loop without calls.
+  bool RecordReplayKeepsCounterInRegister() {
+    return record_replay_counter_.has_value() &&
+           record_replay_call_free_[__ current_input_block()->index().id()];
+  }
+
+  V<WordPtr> RecordReplayLoadCounterAddress() {
+    return __ Load(__ LoadRootRegister(),
+                   LoadOp::Kind::RawAligned().NotLoadEliminable(),
+                   MemoryRepresentation::UintPtr(),
+                   IsolateData::record_replay_progress_counter_offset());
+  }
+
+  void RecordReplayLoadCounter() {
+    if (__ generating_unreachable_operations()) return;
+    __ SetVariable(*record_replay_counter_,
+                   __ Load(RecordReplayLoadCounterAddress(),
+                           LoadOp::Kind::RawAligned().NotLoadEliminable(),
+                           MemoryRepresentation::Uint64()));
+  }
+
+  // Indexed by input graph block: whether the block is in a loop without
+  // calls (see REDUCE(RecordReplayWasmProgressTick)).
+  ZoneVector<bool> record_replay_call_free_{Asm().phase_zone()};
+  std::optional<Variable> record_replay_counter_;
+#endif  // V8_ENABLE_WEBASSEMBLY
+
   Isolate* isolate() {
     if (!isolate_) isolate_ = __ data() -> isolate();
     return isolate_;

@@ -21,13 +21,13 @@ extern uint64_t gTargetProgress;
 extern bool gRecordReplayHasCheckpoint;
 extern void RecordReplayOnTargetProgressReached();
 extern bool gRecordReplayInstrumentationEnabled;
+extern IsolateData* gRecordReplayMainIsolateData;
 extern void RecordReplayInstrument(const char* kind, const char* function,
                                    int function_index);
 extern bool RecordReplayIgnoreScriptByURL(const char* url);
 
 namespace {
 // The target progress of counters nothing reads, which is never reached.
-const uint64_t kNeverReachedTargetProgress = UINT64_MAX;
 const bool kInstrumentationNeverEnabled = false;
 
 size_t gHiddenWasmFrames;
@@ -187,26 +187,39 @@ void RecordReplayWasmSuspending(Isolate* isolate) {
   }
 }
 
+static void RecordReplayStartWasmProgress(Isolate* isolate) {
+  IsolateData* data = isolate->isolate_data();
+  data->set_record_replay_progress_counter(gProgressCounter);
+  data->set_record_replay_target_progress(gTargetProgress);
+  gRecordReplayMainIsolateData = data;
+}
+
+void RecordReplayWasmProgressAtFirstCheckpoint() {
+  if (!IsMainThread()) return;
+  if (Isolate* isolate = Isolate::TryGetCurrent()) {
+    RecordReplayStartWasmProgress(isolate);
+  }
+}
+
 void RecordReplayInitWasmProgress(
     Isolate* isolate, Tagged<WasmTrustedInstanceData> trusted_data) {
   // Only the main thread's JS advances progress, and so only the main
   // thread's wasm does. Other isolates' code ticks a counter of their own, so
-  // that workers running the same code don't write a shared cache line.
-  //
-  // An instance created before the first checkpoint never advances progress,
-  // as nothing may before it (RecordReplayBeforeFirstCheckpoint). Node takes
-  // the first checkpoint before running any script that can create one.
+  // that workers running the same code don't write a shared cache line, and
+  // their target progress is never reached. Wasm code reads both from the
+  // isolate's data, where the main isolate's switch to the driver's counter
+  // at the first checkpoint, as nothing may advance progress before it
+  // (RecordReplayBeforeFirstCheckpoint).
   if (recordreplay::IsRecordingOrReplaying() && IsMainThread() &&
       gRecordReplayHasCheckpoint) {
-    trusted_data->set_record_replay_progress_counter(gProgressCounter);
-    trusted_data->set_record_replay_target_progress(&gTargetProgress);
+    RecordReplayStartWasmProgress(isolate);
     trusted_data->set_record_replay_instrumentation_enabled(
         &gRecordReplayInstrumentationEnabled);
   } else {
-    trusted_data->set_record_replay_progress_counter(
-        isolate->EnsureReplayData()->wasm_progress_counter());
-    trusted_data->set_record_replay_target_progress(
-        &kNeverReachedTargetProgress);
+    if (!isolate->isolate_data()->record_replay_progress_counter()) {
+      isolate->isolate_data()->set_record_replay_progress_counter(
+          isolate->EnsureReplayData()->wasm_progress_counter());
+    }
     trusted_data->set_record_replay_instrumentation_enabled(
         &kInstrumentationNeverEnabled);
   }

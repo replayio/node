@@ -76,6 +76,11 @@ static constexpr int kFastCCallAlignmentPaddingCount = 1;
     continuation_preserved_embedder_data)                                      \
   /* Full tables (arbitrary size, potentially slower access). */               \
   V(RootsTable, RootsTable::kEntriesCount* kSystemPointerSize, roots_table)    \
+  /* Replay: the progress counter wasm ticks and the target it */              \
+  /* compares with, early enough for arm64 reg+offset loads. */                \
+  V(RecordReplayProgressCounter, kSystemPointerSize,                           \
+    record_replay_progress_counter)                                            \
+  V(RecordReplayTargetProgress, kUInt64Size, record_replay_target_progress)    \
   V(ExternalReferenceTable, ExternalReferenceTable::kSizeInBytes,              \
     external_reference_table)                                                  \
   V(BuiltinEntryTable, Builtins::kBuiltinCount* kSystemPointerSize,            \

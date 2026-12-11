@@ -190,6 +190,15 @@ class IsolateData final {
   void set_continuation_preserved_embedder_data(Tagged<Object> data) {
     continuation_preserved_embedder_data_ = data;
   }
+  uint64_t* record_replay_progress_counter() const {
+    return record_replay_progress_counter_;
+  }
+  void set_record_replay_progress_counter(uint64_t* counter) {
+    record_replay_progress_counter_ = counter;
+  }
+  void set_record_replay_target_progress(uint64_t progress) {
+    record_replay_target_progress_ = progress;
+  }
   const RootsTable& roots() const { return roots_table_; }
   ExternalReferenceTable* external_reference_table() {
     return &external_reference_table_;
@@ -414,6 +423,15 @@ class IsolateData final {
   Tagged<Object> continuation_preserved_embedder_data_ = Smi::zero();
 
   RootsTable roots_table_;
+
+  // Replay: the counter this isolate's wasm code ticks, and a copy of the
+  // target progress it compares with, which never matches off the main thread.
+  // Both are reached through the root register, so that the code needn't keep
+  // their addresses live (see RecordReplayInitWasmProgress). They come before
+  // the large tables so that arm64 loads can encode their offsets.
+  uint64_t* record_replay_progress_counter_ = nullptr;
+  uint64_t record_replay_target_progress_ = UINT64_MAX;
+
   ExternalReferenceTable external_reference_table_;
 
   // The entry points for builtins. This corresponds to

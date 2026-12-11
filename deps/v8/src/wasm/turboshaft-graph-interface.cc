@@ -272,9 +272,6 @@ class TurboshaftGraphBuildingInterface
             index + 1, RepresentationFor(decoder->sig_->GetParam(index)));
       }
       instance_cache_.Initialize(trusted_instance_data, decoder->module_);
-      if (env_->record_replay_ticks) {
-        RecordReplayLoadProgressAddresses(trusted_instance_data);
-      }
     } else {
       trusted_instance_data = real_parameters_[0];
       for (; index < decoder->sig_->parameter_count(); index++) {
@@ -7993,34 +7990,14 @@ class TurboshaftGraphBuildingInterface
     __ WasmStackCheck(kind);
   }
 
-  // Replay: the instance's progress counter and target progress never change,
-  // so their addresses are loaded once, in the function's first block, and
-  // passed on to inlined callees, which run on the caller's instance.
-  void RecordReplayLoadProgressAddresses(
-      V<WasmTrustedInstanceData> trusted_instance_data) {
-    record_replay_progress_counter_ = LOAD_IMMUTABLE_INSTANCE_FIELD(
-        trusted_instance_data, RecordReplayProgressCounter,
-        MemoryRepresentation::UintPtr());
-    record_replay_target_progress_ = LOAD_IMMUTABLE_INSTANCE_FIELD(
-        trusted_instance_data, RecordReplayTargetProgress,
-        MemoryRepresentation::UintPtr());
-  }
-
-  void RecordReplaySetProgressAddresses(V<WordPtr> progress_counter,
-                                        V<WordPtr> target_progress) {
-    record_replay_progress_counter_ = progress_counter;
-    record_replay_target_progress_ = target_progress;
-  }
-
   // The tick Liftoff emits (LiftoffAssembler::RecordReplayProgressTick):
-  // increment the instance's progress counter and, at its target progress,
+  // increment the isolate's progress counter and, at its target progress,
   // call the stack guard, which tells the record/replay driver. It's lowered
   // late (RecordReplayWasmProgressTickOp), so that its call doesn't stop
   // loops from being unrolled.
   void RecordReplayProgressTick() {
     if (!env_->record_replay_ticks) return;
-    __ RecordReplayWasmProgressTick(record_replay_progress_counter_,
-                                    record_replay_target_progress_);
+    __ RecordReplayWasmProgressTick();
     // The driver can run API interrupt callbacks in the stack guard, whose JS
     // may grow the module's memory, so the memory isn't assumed unchanged
     // after a tick: replay runs Liftoff code, which reloads it.
@@ -9120,10 +9097,6 @@ class TurboshaftGraphBuildingInterface
     inlinee_decoder.interface().set_inlining_id(
         static_cast<uint8_t>(inlining_positions_->size() - 1));
     inlinee_decoder.interface().set_parent_position(call_position);
-    if (env_->record_replay_ticks) {
-      inlinee_decoder.interface().RecordReplaySetProgressAddresses(
-          record_replay_progress_counter_, record_replay_target_progress_);
-    }
     // Explicitly disable deopts if it has already been disabled for this
     // function.
     if (!deopts_enabled()) {
@@ -9392,10 +9365,6 @@ class TurboshaftGraphBuildingInterface
 
   // The instance cache to use (may be owned or passed in).
   InstanceCache& instance_cache_;
-
-  // Replay: see RecordReplayLoadProgressAddresses.
-  V<WordPtr> record_replay_progress_counter_ = V<WordPtr>::Invalid();
-  V<WordPtr> record_replay_target_progress_ = V<WordPtr>::Invalid();
 
   // Yes, a *pointer* to a `unique_ptr`. The `unique_ptr` is allocated lazily
   // when adding the first assumption.

@@ -1555,8 +1555,8 @@ class LiftoffAssembler : public MacroAssembler {
   inline void emit_inc_i32_at(Address address);
 
   inline void StackCheck(Label* ool_code);
-  // Replay: increments the record/replay progress counter of the instance and
-  // jumps to {ool_code} once it reaches the instance's target progress.
+  // Replay: increments the isolate's record/replay progress counter and jumps
+  // to {ool_code} once it reaches the isolate's target progress.
   inline void RecordReplayProgressTick(Label* ool_code);
   // Replay: jumps to {ool_code} while the replay's instrumentation is enabled.
   inline void RecordReplayInstrumentationCheck(Label* ool_code);
