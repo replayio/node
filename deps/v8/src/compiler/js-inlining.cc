@@ -6,6 +6,7 @@
 
 #include <optional>
 
+#include "src/codegen/external-reference.h"
 #include "src/codegen/optimized-compilation-info.h"
 #include "src/codegen/tick-counter.h"
 #include "src/compiler/access-builder.h"
@@ -596,6 +597,59 @@ Reduction JSInliner::ReduceJSWasmCall(Node* node) {
   return r;
 }
 
+// Replay: a wasm body inlined into JS ticks the progress counter as the
+// function's entry would. A replay inlines no bodies, since it keeps modules in
+// debug state, so it calls the function instead. When the tick would reach the
+// target progress, or a debugger of the program is active and could break in
+// the function, a recording calls the function too: the target is reached in
+// the function's own frame, and breakpoints are hit as when replaying. Returns
+// that call, and the effect and control the inlined body starts from.
+static std::tuple<Node*, Node*, Node*> RecordReplayInlinedWasmEntry(
+    JSGraph* jsgraph, Isolate* isolate, Node* call, Node* effect,
+    Node* control) {
+  TFGraph* graph = jsgraph->graph();
+  MachineOperatorBuilder* machine = jsgraph->machine();
+  CommonOperatorBuilder* common = jsgraph->common();
+  Node* root = graph->NewNode(machine->LoadRootRegister());
+  Node* counter_address = effect = graph->NewNode(
+      machine->Load(MachineType::Pointer()), root,
+      jsgraph->IntPtrConstant(
+          IsolateData::record_replay_progress_counter_offset()),
+      effect, control);
+  Node* counter = effect =
+      graph->NewNode(machine->Load(MachineType::Uint64()), counter_address,
+                     jsgraph->IntPtrConstant(0), effect, control);
+  Node* next =
+      graph->NewNode(machine->Int64Add(), counter, jsgraph->Int64Constant(1));
+  Node* target = effect = graph->NewNode(
+      machine->Load(MachineType::Uint64()), root,
+      jsgraph->IntPtrConstant(
+          IsolateData::record_replay_target_progress_offset()),
+      effect, control);
+  Node* debug_is_active = effect = graph->NewNode(
+      machine->Load(MachineType::Uint8()),
+      jsgraph->ExternalConstant(
+          ExternalReference::debug_is_active_address(isolate)),
+      jsgraph->IntPtrConstant(0), effect, control);
+  Node* call_function = graph->NewNode(
+      machine->Word32Or(), graph->NewNode(machine->Word64Equal(), next, target),
+      debug_is_active);
+  Node* branch = graph->NewNode(common->Branch(BranchHint::kFalse),
+                                call_function, control);
+
+  Node* function_call = graph->CloneNode(call);
+  NodeProperties::ReplaceEffectInput(function_call, effect);
+  NodeProperties::ReplaceControlInput(function_call,
+                                      graph->NewNode(common->IfTrue(), branch));
+
+  control = graph->NewNode(common->IfFalse(), branch);
+  effect = graph->NewNode(
+      machine->Store(StoreRepresentation(MachineRepresentation::kWord64,
+                                         kNoWriteBarrier)),
+      counter_address, jsgraph->IntPtrConstant(0), next, effect, control);
+  return {function_call, effect, control};
+}
+
 void JSInliner::InlineWasmFunction(Node* call, Node* inlinee_start,
                                    Node* inlinee_end, Node* frame_state,
                                    SharedFunctionInfoRef shared_fct_info,
@@ -605,6 +659,12 @@ void JSInliner::InlineWasmFunction(Node* call, Node* inlinee_start,
   // 1) Rewire function entry.
   Node* control = NodeProperties::GetControlInput(call);
   Node* effect = NodeProperties::GetEffectInput(call);
+  Node* record_replay_function_call = nullptr;
+  if (recordreplay::IsRecordingOrReplaying()) {
+    std::tie(record_replay_function_call, effect, control) =
+        RecordReplayInlinedWasmEntry(jsgraph(), isolate(), call, effect,
+                                     control);
+  }
 
   // Add checkpoint with artificial Framestate for inlined wasm function.
   // Treat the call as having no arguments. The arguments are not needed for
@@ -667,12 +727,29 @@ void JSInliner::InlineWasmFunction(Node* call, Node* inlinee_start,
   int return_count = return_values - 3;
   Node* effect_output = terminator->InputAt(return_count + 1);
   Node* control_output = terminator->InputAt(return_count + 2);
+  Node* value_output = return_count == 1 ? terminator->InputAt(1)
+                                         : jsgraph()->UndefinedConstant();
+  if (record_replay_function_call) {
+    Node* merge = graph()->NewNode(common()->Merge(2),
+                                   record_replay_function_call, control_output);
+    effect_output =
+        graph()->NewNode(common()->EffectPhi(2), record_replay_function_call,
+                         effect_output, merge);
+    if (return_count == 1) {
+      value_output = graph()->NewNode(
+          common()->Phi(CallDescriptorOf(call->op())
+                            ->GetReturnType(0)
+                            .representation(),
+                        2),
+          record_replay_function_call, value_output, merge);
+    }
+    control_output = merge;
+  }
   for (Edge use_edge : call->use_edges()) {
     if (NodeProperties::IsValueEdge(use_edge)) {
       Node* use = use_edge.from();
       // There is at most one value edge.
-      ReplaceWithValue(use, return_count == 1 ? terminator->InputAt(1)
-                                              : jsgraph()->UndefinedConstant());
+      ReplaceWithValue(use, value_output);
     }
   }
   // All value inputs are replaced by the above loop, so it is ok to use

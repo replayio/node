@@ -995,11 +995,13 @@ struct JSWasmInliningPhase {
     // pipeline), only inline the wrapper here in TurboFan.
     // TODO(dlehmann,353475584): Long-term, also inline the JS-to-Wasm wrappers
     // in Turboshaft (or in Maglev, depending on the shared frontend).
-    // Replay: a wasm body inlined into JS would skip its progress tick at
-    // function entry, so only the wrappers are inlined when wasm ticks.
+    // Replay: a replay keeps its modules in debug state, where breakpoints
+    // must be hit in every function, so it inlines only the wrappers. A
+    // recording's inlined bodies tick as the functions would
+    // (JSInliner::InlineWasmFunction).
     JSInliningHeuristic::Mode mode =
         (v8_flags.turboshaft_wasm_in_js_inlining ||
-         recordreplay::IsRecordingOrReplaying())
+         recordreplay::IsReplaying())
             ? JSInliningHeuristic::kWasmWrappersOnly
             : JSInliningHeuristic::kWasmFullInlining;
     JSInliningHeuristic inlining(&graph_reducer, temp_zone, data->info(),
