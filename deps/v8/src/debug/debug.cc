@@ -4459,13 +4459,16 @@ static void RecordReplayRegisterScript(DirectHandle<Script> script) {
     gRegisteredScripts->insert(script->id());
   }
 
-  // Wasm scripts are announced as sources too, with their disassembly as the
-  // text, except node's internal ones (src/replay/wasm-progress.h). Like every main-thread script registered here, a wasm script is kept
-  // alive by gRecordReplayScripts, so compiling the same bytes again finds it
-  // and never creates (and announces) another at a point that depends on GC.
+  // When debugging wasm, wasm scripts are announced as sources too, with their
+  // disassembly as the text, except node's internal ones
+  // (src/replay/wasm-progress.h). Like every main-thread script registered
+  // here, a wasm script is kept alive by gRecordReplayScripts, so compiling the
+  // same bytes again finds it and never creates (and announces) another at a
+  // point that depends on GC.
   bool announce = script->record_replay_instrumented();
 #if V8_ENABLE_WEBASSEMBLY
-  announce = announce || (script->type() == Script::Type::kWasm &&
+  announce = announce || (RecordReplayWasmDebugging() &&
+                          script->type() == Script::Type::kWasm &&
                           !RecordReplayIsNodeInternalWasm(
                               script->wasm_native_module()));
 #endif  // V8_ENABLE_WEBASSEMBLY
@@ -4633,7 +4636,8 @@ static ScriptIdIgnoreMap* gShouldIgnoreScripts;
 static bool RecordReplayIgnoreScriptRaw(Tagged<Script> script) {
 #if V8_ENABLE_WEBASSEMBLY
   if (script->type() == Script::Type::kWasm) {
-    return RecordReplayIsNodeInternalWasm(script->wasm_native_module());
+    return !RecordReplayWasmDebugging() ||
+           RecordReplayIsNodeInternalWasm(script->wasm_native_module());
   }
 #endif  // V8_ENABLE_WEBASSEMBLY
 
@@ -4986,7 +4990,7 @@ void FunctionCallbackRecordReplaySetClearPauseDataCallback(const FunctionCallbac
 
 // Returns the WAT line of a module byte offset in a wasm script, which is 0 if
 // no instruction or function header is there, or undefined for other and
-// unknown scripts.
+// unknown scripts and when wasm isn't debugged.
 void FunctionCallbackRecordReplayGetWasmLine(
     const FunctionCallbackInfo<Value>& callArgs) {
   CHECK(recordreplay::IsRecordingOrReplaying());
@@ -4997,7 +5001,8 @@ void FunctionCallbackRecordReplayGetWasmLine(
       i::Cast<i::String>(*Utils::OpenHandle(*callArgs[0]))->ToCString();
   i::Handle<i::Script> script;
 #if V8_ENABLE_WEBASSEMBLY
-  if (i::MaybeGetScript(isolate, atoi(script_id.get())).ToHandle(&script) &&
+  if (i::RecordReplayWasmDebugging() &&
+      i::MaybeGetScript(isolate, atoi(script_id.get())).ToHandle(&script) &&
       script->type() == i::Script::Type::kWasm) {
     uint32_t offset = static_cast<uint32_t>(
         i::Object::NumberValue(*Utils::OpenHandle(*callArgs[1])));
