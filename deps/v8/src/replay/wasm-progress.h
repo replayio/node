@@ -14,11 +14,21 @@ class Isolate;
 class StackFrame;
 class WasmTrustedInstanceData;
 
-// When recording or replaying, wasm code advances the progress counter as JS
-// does, at function entries, loop headers and catch handlers, in every tier, so
-// that checkpoints and API interrupts can land inside long wasm calls. Code
-// compiled for a module is shared by every isolate using it, so each instance
-// holds the addresses of the counter and target progress that its code ticks.
+// When recording or replaying with wasm debugging enabled, wasm code advances
+// the progress counter as JS does, at function entries, loop headers and catch
+// handlers, in every tier, so that checkpoints and API interrupts can land
+// inside long wasm calls. Code compiled for a module is shared by every isolate
+// using it, so each instance holds the addresses of the counter and target
+// progress that its code ticks.
+
+// Whether wasm debugging is enabled, which a recording opts into with the
+// RECORD_REPLAY_ENABLE_WASM_DEBUGGING environment variable. It is read once,
+// before any isolate exists, and getenv returns the recorded environment when
+// replaying, so a replay follows the recording whatever its own environment.
+// Without it, wasm runs and replays as it does when not debugging it: its code
+// doesn't tick, and replay neither debugs it nor reports it to scans.
+extern bool gRecordReplayWasmDebugging;
+inline bool RecordReplayWasmDebugging() { return gRecordReplayWasmDebugging; }
 
 // Sets the counter and target progress of a new instance.
 void RecordReplayInitWasmProgress(Isolate* isolate,

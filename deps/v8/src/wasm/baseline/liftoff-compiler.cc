@@ -20,6 +20,7 @@
 #include "src/logging/log.h"
 #include "src/objects/contexts.h"
 #include "src/objects/smi.h"
+#include "src/replay/wasm-progress.h"
 #include "src/roots/roots.h"
 #include "src/tracing/trace-event.h"
 #include "src/utils/ostreams.h"
@@ -1030,11 +1031,12 @@ class LiftoffCompiler {
     LiftoffRegList param_regs_;
   };
 
-  // Replay: wasm code advances the record/replay progress counter at function
-  // entries, loop headers and catch handlers. Only x64 and arm64 implement it.
+  // Replay: when debugging wasm, wasm code advances the record/replay progress
+  // counter at function entries, loop headers and catch handlers. Only x64 and
+  // arm64 implement it.
   static bool RecordReplayProgressTicks() {
 #if V8_TARGET_ARCH_X64 || V8_TARGET_ARCH_ARM64
-    return recordreplay::IsRecordingOrReplaying();
+    return RecordReplayWasmDebugging();
 #else
     return false;
 #endif

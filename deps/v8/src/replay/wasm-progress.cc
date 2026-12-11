@@ -65,7 +65,7 @@ void ForEachInstrumentedFrameOnActiveStack(Isolate* isolate,
 }  // namespace
 
 bool RecordReplayIsInstrumentedWasmFrame(StackFrame* frame) {
-  return frame->type() == StackFrame::WASM &&
+  return RecordReplayWasmDebugging() && frame->type() == StackFrame::WASM &&
          WasmFrame::cast(frame)->wasm_code()->for_debugging();
 }
 

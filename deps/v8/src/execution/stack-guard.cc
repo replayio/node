@@ -12,6 +12,7 @@
 #include "src/execution/simulator.h"
 #include "src/logging/counters.h"
 #include "src/objects/backing-store.h"
+#include "src/replay/wasm-progress.h"
 #include "src/roots/roots-inl.h"
 #include "src/tracing/trace-event.h"
 #include "src/utils/memcopy.h"
@@ -269,11 +270,12 @@ static constexpr uintptr_t kRecordReplayMaxStackSize = 6 * MB;
 void StackGuard::ThreadLocal::Initialize(Isolate* isolate,
                                          const ExecutionAccess& lock) {
   uintptr_t kLimitSize = v8_flags.stack_size * KB;
-  // Replay: the main thread's wasm runs debugging code, whose frames are
-  // larger than those of optimized code. A stack overflow invalidates the
+  // Replay: when debugging wasm, the main thread's wasm runs debugging code,
+  // whose frames are larger than those of optimized code. A stack overflow invalidates the
   // recording (Isolate::StackOverflow), so the stack a replay needs is only
   // larger than what the recording used, never limited by what it allowed.
-  if (recordreplay::IsReplaying() && IsMainThread()) {
+  if (RecordReplayWasmDebugging() && recordreplay::IsReplaying() &&
+      IsMainThread()) {
     kLimitSize = std::max(
         kLimitSize, std::min(kLimitSize * kRecordReplayWasmStackFactor,
                              kRecordReplayMaxStackSize));
