@@ -102,6 +102,7 @@
 namespace v8::internal {
 extern bool gRecordReplayAssertProgress;
 extern bool gRecordReplayInstrumentationEnabled;
+extern bool gRecordReplayAbortWatch;
 }  // namespace v8::internal
 
 namespace v8::internal::maglev {
@@ -16919,7 +16920,7 @@ ReduceResult MaglevGraphBuilder::VisitRecordReplayIncExecutionProgressCounter() 
 // so they are left out then, as TurboFan does. The generator's call always
 // runs, see Runtime_RecordReplayInstrumentationGenerator.
 ReduceResult MaglevGraphBuilder::VisitRecordReplayInstrumentation() {
-  if (!gRecordReplayInstrumentationEnabled) {
+  if (!gRecordReplayInstrumentationEnabled && !gRecordReplayAbortWatch) {
     return ReduceResult::Done();
   }
   ValueNode* index = GetSmiConstant(iterator_.GetConstantPoolIndexOperand(0));

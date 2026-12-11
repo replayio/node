@@ -38,6 +38,7 @@ namespace internal {
 
 extern bool gRecordReplayAssertProgress;
 extern bool gRecordReplayInstrumentationEnabled;
+extern bool gRecordReplayAbortWatch;
 
 namespace compiler {
 
@@ -3866,7 +3867,7 @@ void BytecodeGraphBuilder::VisitRecordReplayInstrumentation() {
   // If instrumentation is disabled then calls can be skipped entirely.
   // The optimized code will be discarded if instrumentation is enabled/disabled,
   // see RecordReplayChangeInstrument.
-  if (!gRecordReplayInstrumentationEnabled) {
+  if (!gRecordReplayInstrumentationEnabled && !gRecordReplayAbortWatch) {
     return;
   }
 

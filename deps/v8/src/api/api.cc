@@ -248,7 +248,14 @@ static __attribute__((noinline)) void BusyWait() {
   while (x) {}
 }
 
-static void (*gRecordReplayFinishRecordingBeforeAbort)(const char* reason);
+static void (*gRecordReplayFinishRecordingBeforeAbort)(const char* reason,
+                                                       int frame_depth,
+                                                       int frame_position);
+
+namespace internal {
+extern void RecordReplayGetAbortFrame(Isolate* isolate, int* depth,
+                                      int* position);
+}  // namespace internal
 
 // When V8 cannot allocate memory FatalProcessOutOfMemory is called. The default
 // OOM error handler is called and execution is stopped.
@@ -256,9 +263,18 @@ void i::V8::FatalProcessOutOfMemory(i::Isolate* i_isolate, const char* location,
                                     const OOMDetails& details) {
   gCrashReason = location;
   // Running out of memory ends the program as it would without recording, and
-  // the recording is kept up to its last checkpoint rather than lost to a crash.
+  // the recording ends here rather than being lost to a crash: where the main
+  // thread is, if that is the thread out of memory, and at the recording's
+  // last checkpoint otherwise.
   if (recordreplay::IsRecording()) {
-    gRecordReplayFinishRecordingBeforeAbort(location);
+    int frame_depth = -1;
+    int frame_position = 0;
+    i::Isolate* current = i::Isolate::TryGetCurrent();
+    if (current && IsMainThread() && current->heap()->HasBeenSetUp()) {
+      i::RecordReplayGetAbortFrame(current, &frame_depth, &frame_position);
+    }
+    gRecordReplayFinishRecordingBeforeAbort(location, frame_depth,
+                                            frame_position);
   }
   if (getenv("RECORD_REPLAY_WAIT_AT_FATAL_ERROR")) {
     BusyWait();
@@ -12228,6 +12244,12 @@ static void RecordReplayProgressInterruptCallback() {
   }
 }
 
+void (*gRecordReplayReachAbortPoint)();
+
+void RecordReplayReachAbortPoint() {
+  gRecordReplayReachAbortPoint();
+}
+
 void RecordReplayInstrument(const char* kind, const char* function, int function_index) {
   gRecordReplayOnInstrument(kind, function, function_index);
 }
@@ -12238,6 +12260,8 @@ extern void ClearPauseDataCallback();
 extern void PossibleBreakpointsCallback(const char* source_id);
 extern int RecordReplayCurrentGeneratorIdRaw();
 extern size_t RecordReplayCountStackFramesCallback();
+extern void RecordReplayAbortWatchCallback(size_t frame_depth,
+                                           size_t frame_position);
 
 // Whether execution within node internal scripts should advance the progress counter.
 static bool gRecordReplayInstrumentNodeInternals;
@@ -13091,6 +13115,7 @@ void recordreplay::SetRecordingOrReplaying(void* handle) {
   RecordReplayLoadSymbol(handle, "RecordReplayProgressReached", gRecordReplayProgressReached);
   RecordReplayLoadSymbol(handle, "RecordReplayTriggerProgressInterrupt", gRecordReplayTriggerProgressInterrupt);
   RecordReplayLoadSymbol(handle, "RecordReplayFinishRecordingBeforeAbort", gRecordReplayFinishRecordingBeforeAbort);
+  RecordReplayLoadSymbol(handle, "RecordReplayReachAbortPoint", i::gRecordReplayReachAbortPoint);
   RecordReplayLoadSymbol(handle, "RecordReplayBeginPassThroughEvents", gRecordReplayBeginPassThroughEvents);
   RecordReplayLoadSymbol(handle, "RecordReplayEndPassThroughEvents", gRecordReplayEndPassThroughEvents);
   RecordReplayLoadSymbol(handle, "RecordReplayBeginDisallowEvents", gRecordReplayBeginDisallowEvents);
@@ -13153,6 +13178,10 @@ void recordreplay::SetRecordingOrReplaying(void* handle) {
   void (*setCountStackFramesCallback)(size_t (*callback)());
   RecordReplayLoadSymbol(handle, "RecordReplaySetCountStackFramesCallback", setCountStackFramesCallback);
   setCountStackFramesCallback(i::RecordReplayCountStackFramesCallback);
+
+  void (*setAbortWatchCallback)(void (*callback)(size_t, size_t));
+  RecordReplayLoadSymbol(handle, "RecordReplaySetAbortWatchCallback", setAbortWatchCallback);
+  setAbortWatchCallback(i::RecordReplayAbortWatchCallback);
 
   void (*setClearPauseDataCallback)(void (*callback)());
   RecordReplayLoadSymbol(handle, "RecordReplaySetClearPauseDataCallback", setClearPauseDataCallback);
