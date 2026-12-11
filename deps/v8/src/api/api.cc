@@ -250,11 +250,11 @@ static __attribute__((noinline)) void BusyWait() {
 
 static void (*gRecordReplayFinishRecordingBeforeAbort)(const char* reason,
                                                        int frame_depth,
-                                                       int frame_position);
+                                                       uint64_t frame_location);
 
 namespace internal {
 extern void RecordReplayGetAbortFrame(Isolate* isolate, int* depth,
-                                      int* position);
+                                      uint64_t* location);
 }  // namespace internal
 
 // When V8 cannot allocate memory FatalProcessOutOfMemory is called. The default
@@ -264,17 +264,24 @@ void i::V8::FatalProcessOutOfMemory(i::Isolate* i_isolate, const char* location,
   gCrashReason = location;
   // Running out of memory ends the program as it would without recording, and
   // the recording ends here rather than being lost to a crash: where the main
-  // thread is, if that is the thread out of memory, and at the recording's
-  // last checkpoint otherwise.
-  if (recordreplay::IsRecording()) {
+  // thread is, if that is the thread out of heap and its frames are known, and
+  // at the recording's last checkpoint otherwise.
+  //
+  // Finishing the recording can run out of memory itself, which gets here
+  // again. The driver is then left alone, and the abort goes ahead.
+  static std::atomic<bool> finishing_recording{false};
+  if (recordreplay::IsRecording() && !finishing_recording.exchange(true)) {
     int frame_depth = -1;
-    int frame_position = 0;
+    uint64_t frame_location = 0;
     i::Isolate* current = i::Isolate::TryGetCurrent();
-    if (current && IsMainThread() && current->heap()->HasBeenSetUp()) {
-      i::RecordReplayGetAbortFrame(current, &frame_depth, &frame_position);
+    // Only the heap's limit is something a replay doesn't run into. Where
+    // another allocation failed the thread can be anywhere.
+    if (details.is_heap_oom && current && IsMainThread() &&
+        current->heap()->HasBeenSetUp()) {
+      i::RecordReplayGetAbortFrame(current, &frame_depth, &frame_location);
     }
     gRecordReplayFinishRecordingBeforeAbort(location, frame_depth,
-                                            frame_position);
+                                            frame_location);
   }
   if (getenv("RECORD_REPLAY_WAIT_AT_FATAL_ERROR")) {
     BusyWait();
@@ -12261,7 +12268,7 @@ extern void PossibleBreakpointsCallback(const char* source_id);
 extern int RecordReplayCurrentGeneratorIdRaw();
 extern size_t RecordReplayCountStackFramesCallback();
 extern void RecordReplayAbortWatchCallback(size_t frame_depth,
-                                           size_t frame_position);
+                                           uint64_t frame_location);
 
 // Whether execution within node internal scripts should advance the progress counter.
 static bool gRecordReplayInstrumentNodeInternals;
@@ -13179,7 +13186,7 @@ void recordreplay::SetRecordingOrReplaying(void* handle) {
   RecordReplayLoadSymbol(handle, "RecordReplaySetCountStackFramesCallback", setCountStackFramesCallback);
   setCountStackFramesCallback(i::RecordReplayCountStackFramesCallback);
 
-  void (*setAbortWatchCallback)(void (*callback)(size_t, size_t));
+  void (*setAbortWatchCallback)(void (*callback)(size_t, uint64_t));
   RecordReplayLoadSymbol(handle, "RecordReplaySetAbortWatchCallback", setAbortWatchCallback);
   setAbortWatchCallback(i::RecordReplayAbortWatchCallback);
 

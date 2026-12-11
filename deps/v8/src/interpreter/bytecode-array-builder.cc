@@ -31,6 +31,7 @@ extern int RegisterInstrumentationSite(const char* kind, int source_position,
                                        int function_index);
 extern bool gRecordReplayAssertValues;
 extern bool RecordReplayShouldEmitOpcodes(bool record_replay_ignore);
+extern bool RecordReplayLowersBytecodeForReplay();
 
 namespace interpreter {
 
@@ -153,6 +154,35 @@ template EXPORT_TEMPLATE_DEFINE(V8_EXPORT_PRIVATE)
     DirectHandle<TrustedByteArray> BytecodeArrayBuilder::ToSourcePositionTable(
         LocalIsolate* isolate);
 
+int BytecodeArrayBuilder::RecordReplayNextBytecodeOffset(
+    const uint8_t* bytecodes, int offset) {
+  Bytecode bytecode = Bytecodes::FromByte(bytecodes[offset]);
+  OperandScale scale = OperandScale::kSingle;
+  if (Bytecodes::IsPrefixScalingBytecode(bytecode)) {
+    scale = Bytecodes::PrefixBytecodeToOperandScale(bytecode);
+    bytecode = Bytecodes::FromByte(bytecodes[++offset]);
+  }
+  return offset + Bytecodes::Size(bytecode, scale);
+}
+
+// Whether writing the node gives a bytecode a statement's position. Dead code
+// isn't written.
+bool BytecodeArrayBuilder::RecordReplayWritesStatement(
+    const BytecodeNode* node) {
+  if (V8_LIKELY(!record_replay_track_statements_)) return false;
+  bool statement = node->source_info().is_statement() ||
+                   record_replay_statement_as_expression_;
+  record_replay_statement_as_expression_ = false;
+  return statement && !bytecode_array_writer_.RemainderOfBlockIsDead();
+}
+
+void BytecodeArrayBuilder::RecordReplayNoteStatement(bool written) {
+  if (V8_LIKELY(!written)) return;
+  record_replay_statements_.push_back(
+      {bytecode_array_writer_.RecordReplayLastBytecodeOffset(),
+       record_replay_written_statement_});
+}
+
 BytecodeSourceInfo BytecodeArrayBuilder::CurrentSourcePosition(
     Bytecode bytecode) {
   RecordReplayFlushPendingBreakpoints();
@@ -167,6 +197,9 @@ BytecodeSourceInfo BytecodeArrayBuilder::CurrentSourcePosition(
         !Bytecodes::IsWithoutExternalSideEffects(bytecode)) {
       source_position = latest_source_info_;
       latest_source_info_.set_invalid();
+      if (source_position.is_statement()) {
+        record_replay_written_statement_ = record_replay_statement_count_;
+      }
     }
   }
   return source_position;
@@ -194,25 +227,33 @@ void BytecodeArrayBuilder::AttachOrEmitDeferredSourceInfo(BytecodeNode* node) {
 void BytecodeArrayBuilder::Write(BytecodeNode* node) {
   RecordReplayFlushPendingBreakpoints();
   AttachOrEmitDeferredSourceInfo(node);
+  bool statement = RecordReplayWritesStatement(node);
   bytecode_array_writer_.Write(node);
+  RecordReplayNoteStatement(statement);
 }
 
 void BytecodeArrayBuilder::WriteJump(BytecodeNode* node, BytecodeLabel* label) {
   AttachOrEmitDeferredSourceInfo(node);
+  bool statement = RecordReplayWritesStatement(node);
   bytecode_array_writer_.WriteJump(node, label);
+  RecordReplayNoteStatement(statement);
 }
 
 void BytecodeArrayBuilder::WriteJumpLoop(BytecodeNode* node,
                                          BytecodeLoopHeader* loop_header) {
   RecordReplayIncExecutionProgressCounter();
   AttachOrEmitDeferredSourceInfo(node);
+  bool statement = RecordReplayWritesStatement(node);
   bytecode_array_writer_.WriteJumpLoop(node, loop_header);
+  RecordReplayNoteStatement(statement);
 }
 
 void BytecodeArrayBuilder::WriteSwitch(BytecodeNode* node,
                                        BytecodeJumpTable* jump_table) {
   AttachOrEmitDeferredSourceInfo(node);
+  bool statement = RecordReplayWritesStatement(node);
   bytecode_array_writer_.WriteSwitch(node, jump_table);
+  RecordReplayNoteStatement(statement);
 }
 
 void BytecodeArrayBuilder::OutputLdarRaw(Register reg) {
@@ -1440,6 +1481,11 @@ BytecodeArrayBuilder& BytecodeArrayBuilder::JumpLoop(
     // A Nop could be inserted for empty statements, but since no code
     // is associated with these positions, instead we force the jump loop's
     // expression position which eliminates the empty statement's position.
+    if (latest_source_info_.is_statement()) {
+      // Replay: the jump still takes the place of that statement's bytecode.
+      record_replay_written_statement_ = record_replay_statement_count_;
+      record_replay_statement_as_expression_ = true;
+    }
     latest_source_info_.ForceExpressionPosition(position);
   }
   OutputJumpLoop(loop_header, loop_depth, feedback_slot);
@@ -1549,7 +1595,7 @@ int BytecodeArrayBuilder::RecordReplayRegisterInstrumentationSite(
 
 bool BytecodeArrayBuilder::EmitRecordReplayInstrumentationOpcodes() const {
   // Instrumentation opcodes aren't needed when recording.
-  return emit_record_replay_opcodes_ && recordreplay::IsReplaying();
+  return emit_record_replay_opcodes_ && RecordReplayLowersBytecodeForReplay();
 }
 
 BytecodeArrayBuilder& BytecodeArrayBuilder::RecordReplayInstrumentation(
@@ -1572,7 +1618,8 @@ void BytecodeArrayBuilder::RecordReplayDeferBreakpoint(int site_position) {
   static_assert(!Bytecodes::IsWithoutExternalSideEffects(
                     Bytecode::kRecordReplayInstrumentation),
                 "RecordReplayInstrumentation takes pending source positions");
-  record_replay_pending_breakpoints_.push_back({index, latest_source_info_});
+  record_replay_pending_breakpoints_.push_back(
+      {index, latest_source_info_, record_replay_statement_count_});
   latest_source_info_.set_invalid();
 }
 
@@ -1585,6 +1632,7 @@ void BytecodeArrayBuilder::RecordReplayWritePendingBreakpoints() {
        record_replay_writing_breakpoints_) {
     BytecodeNode node(BytecodeNode::RecordReplayInstrumentation(
         breakpoint.source_info, static_cast<uint32_t>(breakpoint.site_index)));
+    record_replay_written_statement_ = breakpoint.statement;
     Write(&node);
   }
   record_replay_writing_breakpoints_.clear();
@@ -1638,7 +1686,7 @@ BytecodeArrayBuilder::RecordReplayInstrumentationGenerator(
   // recording, and assigning them costs most of what recording adds to hot
   // generator and async function calls.
   if (emit_record_replay_opcodes_ &&
-      (recordreplay::IsReplaying() || gRecordReplayAssertValues ||
+      (RecordReplayLowersBytecodeForReplay() || gRecordReplayAssertValues ||
        RecordReplayDependencyGraph::AssertsUpdates())) {
     int index =
         RecordReplayRegisterInstrumentationSite(kind, kNoSourcePosition);
