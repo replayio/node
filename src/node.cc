@@ -384,6 +384,7 @@ MaybeLocal<Value> StartExecution(Environment* env,
 
   // -e/--eval without -i/--interactive
   if (env->options()->has_eval_string && !env->options()->force_repl) {
+    recordreplay::AddTitleMetadata(env, recordreplay::RunMode::kInlineCode);
     return StartExecution(env, "internal/main/eval_string");
   }
 
@@ -396,6 +397,7 @@ MaybeLocal<Value> StartExecution(Environment* env,
   }
 
   if (env->options()->test_runner) {
+    recordreplay::AddTitleMetadata(env, recordreplay::RunMode::kTestRunner);
     return StartExecution(env, "internal/main/test_runner");
   }
 
@@ -407,13 +409,16 @@ MaybeLocal<Value> StartExecution(Environment* env,
   // prepareExecution(), so route to run_main_module even with no positional
   // argument rather than falling through to the REPL/stdin.
   if ((!first_argv.empty() && first_argv != "-") || env->options()->vfs_load) {
+    recordreplay::AddTitleMetadata(env, recordreplay::RunMode::kScript);
     return StartExecution(env, "internal/main/run_main_module");
   }
 
   if (env->options()->force_repl || uv_guess_handle(STDIN_FILENO) == UV_TTY) {
+    recordreplay::AddTitleMetadata(env, recordreplay::RunMode::kRepl);
     return StartExecution(env, "internal/main/repl");
   }
 
+  recordreplay::AddTitleMetadata(env, recordreplay::RunMode::kStdin);
   return StartExecution(env, "internal/main/eval_stdin");
 }
 

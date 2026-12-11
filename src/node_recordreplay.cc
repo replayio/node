@@ -20,6 +20,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -191,27 +193,78 @@ extern char gBuildId[];
 extern char gRecordReplayDriver[];
 extern int gRecordReplayDriverSize;
 
-static std::string GetRecordingMetadata(int argc, char** argv) {
+// Adds the metadata {property: value} and frees value.
+static void AddMetadata(const char* property, void* value) {
+  void* object = gJSONCreateObject(1, &property, &value);
+  char* objectStr = gJSONToString(object);
+  gRecordReplayAddMetadata(objectStr);
+
+  free(objectStr);
+  gJSONFree(object);
+  gJSONFree(value);
+}
+
+static void AddArgvMetadata(int argc, char** argv) {
   std::vector<void*> handles;
   for (int i = 1; i < argc; i++) {
     handles.push_back(gJSONCreateString(argv[i]));
   }
-  void* array = gJSONCreateArray(handles.size(), &handles[0]);
-  const char* property = "argv";
-
-  void* object = gJSONCreateObject(1, &property, &array);
-  char* objectStr = gJSONToString(object);
-  std::string rv = objectStr;
-
-  free(objectStr);
-  gJSONFree(object);
-  gJSONFree(array);
+  AddMetadata("argv", gJSONCreateArray(handles.size(), handles.data()));
   for (void* handle : handles) {
     gJSONFree(handle);
   }
-
-  return rv;
 }
+
+namespace recordreplay {
+
+static constexpr char kRuntimeName[] = "node";
+
+// A relative path names the script within the directory it ran in, an
+// absolute one is reduced to its last component.
+static std::string ScriptTitle(const std::string& script) {
+  std::filesystem::path path(script);
+  if (!path.is_absolute()) {
+    return script;
+  }
+  if (!path.has_filename()) {
+    path = path.parent_path();
+  }
+  return path.filename().string();
+}
+
+static std::optional<std::string> Title(Environment* env, RunMode mode) {
+  switch (mode) {
+    case RunMode::kScript:
+      // --vfs-load runs a script without a positional argument.
+      if (env->argv().size() < 2) {
+        return std::nullopt;
+      }
+      return ScriptTitle(env->argv()[1]);
+    case RunMode::kInlineCode:
+      return std::string(kRuntimeName) +
+             (env->options()->print_eval ? " -p" : " -e");
+    case RunMode::kTestRunner:
+      return std::string(kRuntimeName) + " --test";
+    case RunMode::kRepl:
+      return std::string(kRuntimeName) + " (REPL)";
+    case RunMode::kStdin:
+      return std::string(kRuntimeName) + " (stdin)";
+  }
+  UNREACHABLE();
+}
+
+void AddTitleMetadata(Environment* env, RunMode mode) {
+  if (!v8::recordreplay::IsRecordingOrReplaying() ||
+      !gRecordReplayAddMetadata) {
+    return;
+  }
+  std::optional<std::string> title = Title(env, mode);
+  if (title) {
+    AddMetadata("title", gJSONCreateString(title->c_str()));
+  }
+}
+
+}  // namespace recordreplay
 
 static void* OpenDriverHandle() {
   const char* driver = getenv("RECORD_REPLAY_DRIVER");
@@ -409,8 +462,7 @@ void InitializeRecordReplay(int* pargc, char*** pargv) {
     gRecordReplayRememberRecording();
 
     if (gRecordReplayAddMetadata) {
-      std::string metadata = GetRecordingMetadata(*pargc, *pargv);
-      gRecordReplayAddMetadata(metadata.c_str());
+      AddArgvMetadata(*pargc, *pargv);
     }
   }
 }
