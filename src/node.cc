@@ -250,15 +250,10 @@ void Environment::InitializeDiagnostics() {
   }
 }
 
-static MaybeLocal<Value> StartExecution(
-    Environment* env,
-    const char* main_script_id,
-    std::optional<std::string_view> script = std::nullopt) {
+static
+MaybeLocal<Value> StartExecution(Environment* env, const char* main_script_id) {
   EscapableHandleScope scope(env->isolate());
   CHECK_NOT_NULL(main_script_id);
-  if (env->is_main_thread()) {
-    recordreplay::AddTitleMetadata(script);
-  }
   Realm* realm = env->principal_realm();
 
   return scope.EscapeMaybe(realm->ExecuteBootstrapper(main_script_id));
@@ -412,11 +407,7 @@ MaybeLocal<Value> StartExecution(Environment* env,
   // prepareExecution(), so route to run_main_module even with no positional
   // argument rather than falling through to the REPL/stdin.
   if ((!first_argv.empty() && first_argv != "-") || env->options()->vfs_load) {
-    // Under --vfs-load, a positional argument is the program's own.
-    std::string_view script = env->options()->vfs_load
-                                  ? env->options()->vfs_load_source
-                                  : first_argv;
-    return StartExecution(env, "internal/main/run_main_module", script);
+    return StartExecution(env, "internal/main/run_main_module");
   }
 
   if (env->options()->force_repl || uv_guess_handle(STDIN_FILENO) == UV_TTY) {
@@ -1190,6 +1181,7 @@ extern char gBuildId[];
 void InitializeRecordReplay(int* pargc, char*** pargv);
 void ApplyRecordReplayMaxOldSpace();
 void ApplyRecordReplayCpuFeatures();
+void AddRecordReplayTitle(const std::vector<std::string>& args);
 bool RecordReplayEnableWasmTrapHandler();
 static std::shared_ptr<InitializationResultImpl>
 InitializeOncePerProcessInternal(const std::vector<std::string>& args,
@@ -1243,6 +1235,7 @@ InitializeOncePerProcessInternal(const std::vector<std::string>& args,
 
   ApplyRecordReplayMaxOldSpace();
   ApplyRecordReplayCpuFeatures();
+  AddRecordReplayTitle(result->args_);
 
   if (!(flags & ProcessInitializationFlags::kNoUseLargePages) &&
       (per_process::cli_options->use_largepages == "on")) {

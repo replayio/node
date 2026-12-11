@@ -22,9 +22,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
-#include <optional>
 #include <string>
-#include <string_view>
 #include <vector>
 
 static const char* AnnotationHookJSName = "recordreplay.annotationHook";
@@ -217,33 +215,31 @@ static void AddArgvMetadata(int argc, char** argv) {
   }
 }
 
-namespace recordreplay {
-
-// A relative path names the script within the directory it ran in, an
-// absolute one is reduced to its last component.
-static std::string Title(std::optional<std::string_view> script) {
-  if (!script) {
+// The first positional argument, the script, names the recording. A relative
+// path is kept as given, an absolute one is reduced to its last component.
+static std::string RecordingTitle(const std::vector<std::string>& args) {
+  if (args.size() < 2) {
     return "node";
   }
-  if (!IsAbsoluteFilePath(*script)) {
-    return std::string(*script);
+  if (!IsAbsoluteFilePath(args[1])) {
+    return args[1];
   }
-  std::filesystem::path path(*script);
+  std::filesystem::path path(args[1]);
   if (!path.has_filename()) {
     path = path.parent_path();
   }
   return path.filename().string();
 }
 
-void AddTitleMetadata(std::optional<std::string_view> script) {
+// Upload tools prefer the title over one derived from the argv metadata,
+// which has node's own options in it.
+void AddRecordReplayTitle(const std::vector<std::string>& args) {
   if (!v8::recordreplay::IsRecordingOrReplaying() ||
       !gRecordReplayAddMetadata) {
     return;
   }
-  AddMetadata("title", gJSONCreateString(Title(script).c_str()));
+  AddMetadata("title", gJSONCreateString(RecordingTitle(args).c_str()));
 }
-
-}  // namespace recordreplay
 
 static void* OpenDriverHandle() {
   const char* driver = getenv("RECORD_REPLAY_DRIVER");
