@@ -22,6 +22,11 @@ namespace wasm {
 
 class NamesProvider;
 
+// Replay: the most spaces any line is indented by, while Replay disassembles a
+// module for its source (RecordReplayWasmTextCollector). Deeply nested blocks
+// would otherwise make the text too long for a string.
+extern int gRecordReplayWasmMaxIndentation;
+
 void Disassemble(const WasmModule* module, ModuleWireBytes wire_bytes,
                  NamesProvider* names,
                  v8::debug::DisassemblyCollector* collector,
