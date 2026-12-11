@@ -49,10 +49,18 @@ const std::string& CachedWasmFunctionId(int script_id,
                                         int function_index) {
   uint64_t key = (static_cast<uint64_t>(script_id) << 32) |
                  static_cast<uint32_t>(function_index);
+  // A scan hits a function's breakpoint sites one after another, so the last
+  // id is usually the one asked for again. The map never drops an entry, so
+  // the pointer stays valid.
+  static uint64_t last_key = UINT64_MAX;
+  static const std::string* last_id = nullptr;
+  if (key == last_key) return *last_id;
   auto [entry, inserted] = gWasmFunctionIds.try_emplace(key);
   if (inserted) {
     entry->second = WasmFunctionId(script_id, module, function_index);
   }
+  last_key = key;
+  last_id = &entry->second;
   return entry->second;
 }
 
