@@ -248,11 +248,18 @@ static __attribute__((noinline)) void BusyWait() {
   while (x) {}
 }
 
+static void (*gRecordReplayFinishRecordingBeforeAbort)(const char* reason);
+
 // When V8 cannot allocate memory FatalProcessOutOfMemory is called. The default
 // OOM error handler is called and execution is stopped.
 void i::V8::FatalProcessOutOfMemory(i::Isolate* i_isolate, const char* location,
                                     const OOMDetails& details) {
   gCrashReason = location;
+  // Running out of memory ends the program as it would without recording, and
+  // the recording is kept up to its last checkpoint rather than lost to a crash.
+  if (recordreplay::IsRecording()) {
+    gRecordReplayFinishRecordingBeforeAbort(location);
+  }
   if (getenv("RECORD_REPLAY_WAIT_AT_FATAL_ERROR")) {
     BusyWait();
   }
@@ -13083,6 +13090,7 @@ void recordreplay::SetRecordingOrReplaying(void* handle) {
   RecordReplayLoadSymbol(handle, "RecordReplayAreAssertsDisabled", gRecordReplayAreAssertsDisabled);
   RecordReplayLoadSymbol(handle, "RecordReplayProgressReached", gRecordReplayProgressReached);
   RecordReplayLoadSymbol(handle, "RecordReplayTriggerProgressInterrupt", gRecordReplayTriggerProgressInterrupt);
+  RecordReplayLoadSymbol(handle, "RecordReplayFinishRecordingBeforeAbort", gRecordReplayFinishRecordingBeforeAbort);
   RecordReplayLoadSymbol(handle, "RecordReplayBeginPassThroughEvents", gRecordReplayBeginPassThroughEvents);
   RecordReplayLoadSymbol(handle, "RecordReplayEndPassThroughEvents", gRecordReplayEndPassThroughEvents);
   RecordReplayLoadSymbol(handle, "RecordReplayBeginDisallowEvents", gRecordReplayBeginDisallowEvents);
