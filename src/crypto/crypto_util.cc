@@ -485,6 +485,11 @@ bool InitCryptoOnce(Isolate* isolate) {
 // be part of a larger mutex for global OpenSSL state.
 static Mutex fips_mutex;
 
+// It is held across OpenSSL's own ordered locks.
+void InitializeOncePerProcess() {
+  fips_mutex.MarkOrdered();
+}
+
 bool IsFipsEnabled() {
   Mutex::ScopedLock fips_lock(fips_mutex);
   return ncrypto::isFipsEnabled();

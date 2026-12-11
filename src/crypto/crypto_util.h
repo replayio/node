@@ -70,6 +70,9 @@ std::optional<std::string> ProcessFipsOptions();
 bool IsFipsEnabled();
 void InstallFipsIndicatorCallback();
 
+// Orders the FIPS state mutex under Record/Replay.
+void InitializeOncePerProcess();
+
 bool InitCryptoOnce(v8::Isolate* isolate);
 void InitCryptoOnce();
 
