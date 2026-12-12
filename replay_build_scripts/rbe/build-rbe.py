@@ -39,6 +39,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -51,6 +52,21 @@ TC = os.path.join(ROOT, ".rbe")
 OUT = os.path.join(ROOT, "out")
 BUILD_DIR = os.path.join(OUT, "Release")
 TOOLCHAIN_STAMP = os.path.join(BUILD_DIR, ".toolchain")
+
+# The archives -static-libstdc++ and -static-libgcc link in.
+CXX_RUNTIME_ARCHIVES = ("libstdc++.a", "libstdc++_nonshared.a", "libsupc++.a", "libgcc.a",
+                        "libgcc_eh.a")
+# Symbols only those archives define: libsupc++, libstdc++, libgcc_eh, libgcc.
+CXX_RUNTIME_SENTINELS = ("__cxa_throw", "_ZNSt6locale7classicEv", "_Unwind_RaiseException",
+                         "__cpu_indicator_init")
+SHT_DYNAMIC = 6
+SHT_DYNSYM = 11
+SHN_UNDEF = 0
+DT_NEEDED = 1
+# The libraries the replay binds rather than runs (backend binary/ELF.cpp
+# gBoundSystemLibraries), by name without the version suffix.
+BOUND_SYSTEM_LIBRARIES = ("ld-linux-x86-64", "libc", "libdl", "libm", "libpthread", "librt",
+                          "libutil")
 
 with open(os.path.join(SCRIPT_DIR, "toolchain.json")) as f:
   PINS = json.load(f)
@@ -307,12 +323,22 @@ def configure():
     env[var] = f"{env.get(var, '')} -fPIE".strip()
   for var in ("LDFLAGS", "LDFLAGS_host"):
     env[var] = f"{env.get(var, '')} -pie".strip()
+  # The C++ runtime --partly-static links in (below) stays node's own: node is
+  # linked -rdynamic (common.gypi) and the loader searches the executable
+  # first, so exported copies would also serve the recorder loaded into node
+  # and node's addons, which run on the system's libstdc++.
+  env["LDFLAGS"] += f" -Wl,--exclude-libs={':'.join(CXX_RUNTIME_ARCHIVES)}"
   env.pop("REPLAY_RBE_REPROXY", None)
   before = {}
   for path in configure_outputs():
     with open(path, "rb") as f:
       before[path] = (hashlib.sha256(f.read()).digest(), os.stat(path).st_mtime_ns)
-  subprocess.check_call([sys.executable, "configure.py", "--ninja"], cwd=ROOT, env=env)
+  # --partly-static links libstdc++ into node: its calls into libc are then
+  # recorded (the driver intercepts only the executable, backend
+  # driver/Driver.cpp), and replaying runs the same libstdc++ rather than the
+  # replay's own copy (backend install.ts, linux-libstdcpp.so).
+  subprocess.check_call([sys.executable, "configure.py", "--ninja", "--partly-static"],
+                        cwd=ROOT, env=env)
   kept = 0
   for path, (digest, mtime) in before.items():
     try:
@@ -324,6 +350,58 @@ def configure():
       os.utime(path, ns=(mtime, mtime))
       kept += 1
   log(f"configured; {kept} unchanged outputs keep their timestamps")
+
+
+def check_cxx_runtime(rv):
+  """Fail a build whose node needs a library the replay does not bind, or
+  exports its C++ runtime (see configure): either one has the replay run C++
+  runtime code that the recording did not record."""
+  if rv:
+    return rv
+  node = os.path.join(BUILD_DIR, "node")
+  needed, defined = read_dynamic_symbols(node)
+  unbound = [name for name in needed if name.split(".so")[0] not in BOUND_SYSTEM_LIBRARIES]
+  exported = sorted(defined.intersection(CXX_RUNTIME_SENTINELS))
+  if unbound or exported:
+    log(f"ERROR: {node} needs libraries the replay does not bind {unbound} or exports "
+        f"its C++ runtime {exported}; see configure().")
+    return 1
+  log(f"{node} needs only libraries the replay binds {needed} and does not export its "
+      "C++ runtime")
+  return rv
+
+
+def read_dynamic_symbols(path):
+  """The DT_NEEDED names of an ELF64 file, and the names its .dynsym defines."""
+  with open(path, "rb") as f:
+    data = f.read()
+  shoff, = struct.unpack_from("<Q", data, 0x28)
+  shentsize, shnum = struct.unpack_from("<HH", data, 0x3A)
+  # Elf64_Shdr: name, type, flags, addr, offset, size, link, info, addralign, entsize.
+  sections = [struct.unpack_from("<IIQQQQIIQQ", data, shoff + i * shentsize)
+              for i in range(shnum)]
+
+  def string(table, offset):
+    start = sections[table][4] + offset
+    return data[start:data.index(b"\0", start)].decode()
+
+  types = {section[1] for section in sections}
+  if SHT_DYNAMIC not in types or SHT_DYNSYM not in types:
+    raise RuntimeError(f"{path} has no dynamic section or no .dynsym section")
+
+  needed, defined = [], set()
+  for _, sh_type, _, _, offset, size, link, _, _, entsize in sections:
+    if sh_type == SHT_DYNAMIC:
+      # Elf64_Dyn: tag, value.
+      for tag, value in struct.iter_unpack("<qQ", data[offset:offset + size]):
+        if tag == DT_NEEDED:
+          needed.append(string(link, value))
+    elif sh_type == SHT_DYNSYM:
+      # Elf64_Sym: name, info, other, shndx, value, size.
+      for name, _, _, shndx, _, _ in struct.iter_unpack("<IBBHQQ", data[offset:offset + size]):
+        if shndx != SHN_UNDEF:
+          defined.add(string(link, name))
+  return needed, defined
 
 
 def check_pie(rv):
@@ -356,7 +434,7 @@ def build_local(jobs, in_image):
   rv = subprocess.call([os.path.join(TC, "ninja", "ninja"), "-C", BUILD_DIR, f"-j{jobs}"],
                        cwd=ROOT, env={**os.environ, "RECORD_REPLAY_DONT_RECORD": "1"})
   log(f"ninja finished in {time.time() - start:.0f}s with exit code {rv}")
-  sys.exit(check_pie(rv))
+  sys.exit(check_cxx_runtime(check_pie(rv)))
 
 
 def main():
@@ -402,7 +480,7 @@ def main():
   log(f"ninja finished in {time.time() - start:.0f}s with exit code {rv}")
   # A worker image EngFlow can't pull (or any other remote failure) silently
   # degrades into local compiles; CI sets this so that fails loudly instead.
-  rv = check_pie(rv)
+  rv = check_cxx_runtime(check_pie(rv))
   fallbacks = re.search(r"(\d+) local fallbacks?", stats)
   if rv == 0 and fallbacks and os.environ.get("REPLAY_RBE_REQUIRE_REMOTE") == "1":
     log(f"{fallbacks.group(1)} compiles fell back to local execution; "
