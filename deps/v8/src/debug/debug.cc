@@ -19,6 +19,7 @@
 #include "src/common/assert-scope.h"
 #include "src/common/globals.h"
 #include "src/common/message-template.h"
+#include "src/debug/debug-coverage.h"
 #include "src/debug/debug-evaluate.h"
 #include "src/debug/liveedit.h"
 #include "src/deoptimizer/deoptimizer.h"
@@ -4282,6 +4283,19 @@ void RecordReplayRegisterCompiledScript(
 
 extern void RecordReplayOnConsoleMessage(size_t bookmark);
 
+// Entered where C++ calls Replay's own JS (a command, a bookmark's
+// ClearPauseData). That JS is not part of the program: it leaves the V8 state
+// the program sees as it was.
+class V8_NODISCARD RecordReplayEnterOwnJSScope {
+ public:
+  explicit RecordReplayEnterOwnJSScope(Isolate* isolate)
+      : suspend_side_effect_checks_(isolate), preserve_coverage_(isolate) {}
+
+ private:
+  RecordReplaySuspendSideEffectCheckScope suspend_side_effect_checks_;
+  RecordReplayPreserveCoverageScope preserve_coverage_;
+};
+
 // Command callbacks which we handle directly.
 struct InternalCommandCallback {
   const char* mCommand;
@@ -4306,7 +4320,7 @@ char* CommandCallback(const char* command, const char* params) {
   Isolate* isolate = Isolate::Current();
   std::optional<SaveAndSwitchContext> ssc;
   EnsureIsolateContext(isolate, ssc);
-  RecordReplaySuspendSideEffectCheckScope suspend_side_effect_checks(isolate);
+  RecordReplayEnterOwnJSScope enter_own_js(isolate);
 
   HandleScope scope(isolate);
 
@@ -4364,7 +4378,7 @@ void ClearPauseDataCallback() {
   Isolate* isolate = Isolate::Current();
   std::optional<SaveAndSwitchContext> ssc;
   EnsureIsolateContext(isolate, ssc);
-  RecordReplaySuspendSideEffectCheckScope suspend_side_effect_checks(isolate);
+  RecordReplayEnterOwnJSScope enter_own_js(isolate);
 
   HandleScope scope(isolate);
 
