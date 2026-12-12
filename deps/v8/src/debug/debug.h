@@ -822,6 +822,7 @@ class V8_NODISCARD RecordReplaySuspendSideEffectCheckScope {
   bool suspended_;
   bool side_effect_check_failed_ = false;
   std::unique_ptr<Debug::TemporaryObjectsTracker> temporary_objects_;
+  bool temporary_objects_disabled_ = false;
   IndirectHandle<RegExpMatchInfo> regexp_match_info_;
 };
 

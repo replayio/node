@@ -3154,9 +3154,11 @@ RecordReplaySuspendSideEffectCheckScope::
   // up its own.
   side_effect_check_failed_ = debug_->side_effect_check_failed_;
   debug_->side_effect_check_failed_ = false;
-  isolate->heap()->RemoveHeapObjectAllocationTracker(
-      debug_->temporary_objects_.get());
+  // The tracker stays registered: it must still follow its objects' GC moves.
+  // It only stops recording allocations, as DisableTemporaryObjectTracking.
   temporary_objects_ = std::move(debug_->temporary_objects_);
+  temporary_objects_disabled_ = temporary_objects_->disabled;
+  temporary_objects_->disabled = true;
   regexp_match_info_ = debug_->regexp_match_info_;
   debug_->regexp_match_info_ = Handle<RegExpMatchInfo>::null();
 
@@ -3175,7 +3177,7 @@ RecordReplaySuspendSideEffectCheckScope::
   CHECK(!debug_->temporary_objects_);
 
   debug_->side_effect_check_failed_ = side_effect_check_failed_;
-  isolate->heap()->AddHeapObjectAllocationTracker(temporary_objects_.get());
+  temporary_objects_->disabled = temporary_objects_disabled_;
   debug_->temporary_objects_ = std::move(temporary_objects_);
   debug_->regexp_match_info_ = regexp_match_info_;
 
