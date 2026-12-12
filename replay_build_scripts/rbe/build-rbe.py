@@ -312,7 +312,12 @@ def configure():
   for path in configure_outputs():
     with open(path, "rb") as f:
       before[path] = (hashlib.sha256(f.read()).digest(), os.stat(path).st_mtime_ns)
-  subprocess.check_call([sys.executable, "configure.py", "--ninja"], cwd=ROOT, env=env)
+  # --partly-static links libstdc++ into node: its calls into libc are then
+  # recorded (the driver intercepts only the executable, backend
+  # driver/Driver.cpp), and replaying runs the same libstdc++ rather than the
+  # replay's own copy (backend install.ts, linux-libstdcpp.so).
+  subprocess.check_call([sys.executable, "configure.py", "--ninja", "--partly-static"],
+                        cwd=ROOT, env=env)
   kept = 0
   for path, (digest, mtime) in before.items():
     try:
