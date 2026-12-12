@@ -172,6 +172,14 @@ void Script::set_record_replay_instrumented(bool value) {
   set_flags(RecordReplayInstrumentedBit::update(flags(), value));
 }
 
+bool Script::wrapped_without_outer_scope() const {
+  return WrappedWithoutOuterScopeBit::decode(flags());
+}
+
+void Script::set_wrapped_without_outer_scope(bool value) {
+  set_flags(WrappedWithoutOuterScopeBit::update(flags(), value));
+}
+
 ScriptOriginOptions Script::origin_options() {
   return ScriptOriginOptions(OriginOptionsBits::decode(flags()));
 }

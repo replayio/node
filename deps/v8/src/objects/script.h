@@ -147,6 +147,12 @@ class Script : public TorqueGeneratedScript<Script, Struct> {
   inline bool record_replay_instrumented() const;
   inline void set_record_replay_instrumented(bool value);
 
+  // [wrapped_without_outer_scope]: whether a wrapped script was compiled
+  // without an outer scope info (Compiler::GetWrappedFunction), so that its
+  // top level can be compiled again from the script alone.
+  inline bool wrapped_without_outer_scope() const;
+  inline void set_wrapped_without_outer_scope(bool value);
+
   // [origin_options]: optional attributes set by the embedder via ScriptOrigin,
   // and used by the embedder to make decisions about the script. V8 just passes
   // this through. Encoded in the 'flags' field.

@@ -2004,8 +2004,11 @@ void FindBreakablePositions(Handle<DebugInfo> debug_info, int start_position,
 
 bool CompileTopLevel(Isolate* isolate, Handle<Script> script,
                      MaybeHandle<SharedFunctionInfo>* result = nullptr) {
+  // The outer scope info of an eval script, or of a wrapped script compiled in
+  // one, is not kept, so a compile from the script alone could resolve
+  // variables differently.
   if (script->compilation_type() == Script::CompilationType::kEval ||
-      script->is_wrapped()) {
+      (script->is_wrapped() && !script->wrapped_without_outer_scope())) {
     return false;
   }
   UnoptimizedCompileState compile_state;
@@ -2013,6 +2016,11 @@ bool CompileTopLevel(Isolate* isolate, Handle<Script> script,
   UnoptimizedCompileFlags flags =
       UnoptimizedCompileFlags::ForScriptCompile(isolate, *script);
   flags.set_is_reparse(true);
+  if (script->is_wrapped()) {
+    // As Compiler::GetWrappedFunction.
+    flags.set_is_eval(true);
+    flags.set_outer_language_mode(construct_language_mode(v8_flags.use_strict));
+  }
   ParseInfo parse_info(isolate, flags, &compile_state, &reusable_state);
   IsCompiledScope is_compiled_scope;
   const MaybeHandle<SharedFunctionInfo> maybe_result =
@@ -3567,11 +3575,14 @@ static void DecodeLocationProperty(Isolate* isolate, Handle<Object> params,
   *column = Object::NumberValue(*columnProperty);
 }
 
-static void ForEachInstrumentationOp(Isolate* isolate, Handle<Script> script,
+// Returns false if functions the GC collected could not be compiled again, so
+// some of the script's sites were not visited.
+static bool ForEachInstrumentationOp(Isolate* isolate, Handle<Script> script,
                                      std::function<void(Handle<SharedFunctionInfo>,
                                                         int, bool)> aCallback) {
   // Based on Debug::GetPossibleBreakpoints.
   bool tried_top_level_compile = false;
+  bool complete = true;
   while (true) {
     HandleScope scope(isolate);
     std::vector<Handle<SharedFunctionInfo>> candidates;
@@ -3587,6 +3598,9 @@ static void ForEachInstrumentationOp(Isolate* isolate, Handle<Script> script,
     // The GC collects the top-level function once nothing references it, and
     // with it the functions only its bytecode referenced. Recompiling it
     // recreates them, as Debug::FindSharedFunctionInfosIntersectingRange does.
+    // Every other info is held by its parent's bytecode, or is created again
+    // when the loop below compiles the parent, so only a cleared top-level
+    // slot needs this.
     if (!tried_top_level_compile && script->infos()->length() > 0) {
       Tagged<MaybeObject> top_level =
           script->infos()->get(kFunctionLiteralIdTopLevel);
@@ -3597,6 +3611,7 @@ static void ForEachInstrumentationOp(Isolate* isolate, Handle<Script> script,
         if (CompileTopLevel(isolate, script)) continue;
         recordreplay::Warning("PossibleBreakpointsTopLevelCompileFailed",
                               {{"scriptId", script->id()}});
+        complete = false;
       }
     }
 
@@ -3640,8 +3655,9 @@ static void ForEachInstrumentationOp(Isolate* isolate, Handle<Script> script,
         }
       }
     }
-    return;
+    return complete;
   }
+  UNREACHABLE();
 }
 
 // Information about breakpoints that have been sent to the record replay driver.
@@ -3693,7 +3709,8 @@ static void GetInstrumentationSiteLocation(Handle<Script> script, int instrument
   *pcolumn = info.column;
 }
 
-static void ForEachInstrumentationOpInRange(
+// Returns false as ForEachInstrumentationOp does.
+static bool ForEachInstrumentationOpInRange(
   Isolate* isolate, Handle<Object> params,
   const std::function<void(Handle<Script> script, int bytecode_offset,
                            const std::string& function_id, int line, int column)> callback) {
@@ -3701,7 +3718,7 @@ static void ForEachInstrumentationOpInRange(
   MaybeHandle<Script> maybe_script = MaybeGetScript(isolate, script_id);
 
   if (maybe_script.is_null()) {
-    return;
+    return true;
   }
 
   Handle<Script> script = maybe_script.ToHandleChecked();
@@ -3712,7 +3729,7 @@ static void ForEachInstrumentationOpInRange(
   int endLine = INT32_MAX, endColumn = INT32_MAX;
   DecodeLocationProperty(isolate, params, "end", &endLine, &endColumn);
 
-  ForEachInstrumentationOp(isolate, script, [&](Handle<SharedFunctionInfo> shared,
+  return ForEachInstrumentationOp(isolate, script, [&](Handle<SharedFunctionInfo> shared,
                                                 int instrumentation_index, bool first) {
     if (strcmp(InstrumentationSiteKind(instrumentation_index), "breakpoint")) {
       return;
@@ -3768,7 +3785,7 @@ static Handle<Object> RecordReplayGetPossibleBreakpoints(Isolate* isolate,
   std::vector<std::vector<int>> lineColumns;
   size_t numLines = 0;
 
-  ForEachInstrumentationOpInRange(isolate, params,
+  bool complete = ForEachInstrumentationOpInRange(isolate, params,
      [&](Handle<Script> script, int bytecode_offset,
          const std::string& function_id, int line, int column) {
     while ((size_t)line >= lineColumns.size()) {
@@ -3806,6 +3823,9 @@ static Handle<Object> RecordReplayGetPossibleBreakpoints(Isolate* isolate,
 
   Handle<JSObject> rv = NewPlainObject(isolate);
   SetProperty(isolate, rv, "lineLocations", lineLocationsArray);
+  if (!complete) {
+    SetProperty(isolate, rv, "incomplete", isolate->factory()->true_value());
+  }
   return rv;
 }
 
