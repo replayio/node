@@ -4426,10 +4426,6 @@ MaybeDirectHandle<JSFunction> Compiler::GetWrappedFunction(
       is_compiled_scope = result->is_compiled_scope(isolate);
       if (is_compiled_scope.is_compiled()) {
         consuming_code_cache_succeeded = true;
-        // The cached code runs in this context, so it was compiled for this
-        // context's scope chain, whichever build produced the cache.
-        Cast<Script>(result->script())
-            ->set_wrapped_without_outer_scope(IsNativeContext(*context));
         // Promote to per-isolate compilation cache.
         compilation_cache->PutScript(source, language_mode, result);
       }
@@ -4464,6 +4460,9 @@ MaybeDirectHandle<JSFunction> Compiler::GetWrappedFunction(
     }
     script = NewScript(isolate, &parse_info, source, script_details,
                        NOT_NATIVES_CODE);
+    // The bit is part of the script's flags, which a code cache made from this
+    // script stores and deserialization restores, so a script from the cache
+    // has the value of the compile that produced its code.
     script->set_wrapped_without_outer_scope(IsNativeContext(*context));
 
     DirectHandle<SharedFunctionInfo> top_level;
