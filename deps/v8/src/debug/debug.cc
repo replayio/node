@@ -3642,6 +3642,12 @@ static bool ForEachInstrumentationOp(Isolate* isolate, Handle<Script> script,
       if (!candidate->HasBytecodeArray()) {
         continue;
       }
+      // Compiler::GetWrappedFunction calls the wrapper directly, so a wrapped
+      // script's top level never runs. It also shares the wrapper's function
+      // id (both start at position 0).
+      if (candidate->is_toplevel() && script->is_wrapped()) {
+        continue;
+      }
       Handle<BytecodeArray> bytecode(candidate->GetBytecodeArray(isolate), isolate);
 
       bool first = true;
@@ -3657,7 +3663,6 @@ static bool ForEachInstrumentationOp(Isolate* isolate, Handle<Script> script,
     }
     return complete;
   }
-  UNREACHABLE();
 }
 
 // Information about breakpoints that have been sent to the record replay driver.

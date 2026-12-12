@@ -493,6 +493,12 @@ class V8_EXPORT_PRIVATE BytecodeArrayBuilder final {
 
   BytecodeArrayBuilder& RecordReplayIncExecutionProgressCounter();
   BytecodeArrayBuilder& RecordReplayAssertValue(const std::string& desc);
+  // The function whose bytecode this builds, so that compiling it again
+  // reuses its instrumentation sites.
+  void RecordReplaySetFunction(int script_id, int function_literal_id) {
+    record_replay_script_id_ = script_id;
+    record_replay_function_literal_id_ = function_literal_id;
+  }
   int RecordReplayRegisterInstrumentationSite(const char* kind,
                                               int source_position);
   BytecodeArrayBuilder& RecordReplayInstrumentation(
@@ -747,6 +753,8 @@ class V8_EXPORT_PRIVATE BytecodeArrayBuilder final {
   BytecodeSourceInfo deferred_source_info_;
   int most_recent_source_position_ = -1;
   bool emit_record_replay_opcodes_ = false;
+  int record_replay_script_id_ = -1;
+  int record_replay_function_literal_id_ = -1;
   std::unordered_set<int> record_replay_instrumentation_site_locations_;
   struct RecordReplayPendingBreakpoint {
     int site_index;

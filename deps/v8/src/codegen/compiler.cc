@@ -4426,6 +4426,10 @@ MaybeDirectHandle<JSFunction> Compiler::GetWrappedFunction(
       is_compiled_scope = result->is_compiled_scope(isolate);
       if (is_compiled_scope.is_compiled()) {
         consuming_code_cache_succeeded = true;
+        // The cached code runs in this context, so it was compiled for this
+        // context's scope chain, whichever build produced the cache.
+        Cast<Script>(result->script())
+            ->set_wrapped_without_outer_scope(IsNativeContext(*context));
         // Promote to per-isolate compilation cache.
         compilation_cache->PutScript(source, language_mode, result);
       }
@@ -4460,7 +4464,7 @@ MaybeDirectHandle<JSFunction> Compiler::GetWrappedFunction(
     }
     script = NewScript(isolate, &parse_info, source, script_details,
                        NOT_NATIVES_CODE);
-    script->set_wrapped_without_outer_scope(maybe_outer_scope_info.is_null());
+    script->set_wrapped_without_outer_scope(IsNativeContext(*context));
 
     DirectHandle<SharedFunctionInfo> top_level;
     maybe_result = v8::internal::CompileToplevel(&parse_info, script,

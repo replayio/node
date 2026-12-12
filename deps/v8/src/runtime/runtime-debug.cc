@@ -3,7 +3,9 @@
 // found in the LICENSE file.
 
 #include <algorithm>
+#include <cstring>
 #include <sstream>
+#include <unordered_map>
 #include <vector>
 
 #include "src/base/replayio.h"
@@ -1491,18 +1493,53 @@ struct InstrumentationSite {
 typedef std::vector<InstrumentationSite> InstrumentationSiteVector;
 static InstrumentationSiteVector* gInstrumentationSites;
 
+// Main thread only. Each function's sites, by (script id, function literal
+// id), indexed by function_index_ - 1. A function compiled again, e.g. after
+// the GC collected it, registers the same sites, which then are not added
+// again.
+typedef std::unordered_map<uint64_t, std::vector<int>> FunctionSitesMap;
+static FunctionSitesMap* gFunctionSites;
+
+static std::vector<int>* GetFunctionSites(int script_id,
+                                          int function_literal_id) {
+  if (script_id < 0 || function_literal_id < 0) return nullptr;
+  if (!gFunctionSites) {
+    gFunctionSites = new FunctionSitesMap();
+  }
+  uint64_t key = (static_cast<uint64_t>(script_id) << 32) |
+                 static_cast<uint32_t>(function_literal_id);
+  return &(*gFunctionSites)[key];
+}
+
 int RegisterInstrumentationSite(const char* kind, int source_position,
-                                int function_index) {
+                                int function_index, int script_id,
+                                int function_literal_id) {
   CHECK(IsMainThread());
+  if (!gInstrumentationSites) {
+    gInstrumentationSites = new InstrumentationSiteVector();
+  }
+  std::vector<int>* function_sites =
+      GetFunctionSites(script_id, function_literal_id);
+  size_t slot = static_cast<size_t>(function_index - 1);
+  if (function_sites && slot < function_sites->size() &&
+      (*function_sites)[slot] >= 0) {
+    int index = (*function_sites)[slot];
+    const InstrumentationSite& existing = (*gInstrumentationSites)[index];
+    if (!strcmp(existing.kind_, kind) &&
+        existing.source_position_ == source_position) {
+      return index + BytecodeSiteOffset;
+    }
+  }
   InstrumentationSite site;
   site.kind_ = kind;
   site.source_position_ = source_position;
   site.function_index_ = function_index;
-  if (!gInstrumentationSites) {
-    gInstrumentationSites = new InstrumentationSiteVector();
-  }
   int index = (int)gInstrumentationSites->size();
   gInstrumentationSites->push_back(site);
+  if (function_sites) {
+    if (slot >= function_sites->size()) function_sites->resize(slot + 1, -1);
+    (*function_sites)[slot] = index;
+  }
   return index + BytecodeSiteOffset;
 }
 

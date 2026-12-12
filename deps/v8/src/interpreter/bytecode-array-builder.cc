@@ -28,7 +28,8 @@ namespace internal {
 extern int RegisterAssertValueSite(const std::string& desc,
                                    int source_position);
 extern int RegisterInstrumentationSite(const char* kind, int source_position,
-                                       int function_index);
+                                       int function_index, int script_id,
+                                       int function_literal_id);
 extern bool gRecordReplayAssertValues;
 extern bool RecordReplayShouldEmitOpcodes(bool record_replay_ignore);
 
@@ -1544,7 +1545,9 @@ int BytecodeArrayBuilder::RecordReplayRegisterInstrumentationSite(
   // so to ensure unique function indices to be used for all registered instrumentation sites
   // we use a dedicated counter for this
   int function_index = ++record_replay_instrumentation_site_counter_;
-  return RegisterInstrumentationSite(kind, source_position, function_index);
+  return RegisterInstrumentationSite(kind, source_position, function_index,
+                                     record_replay_script_id_,
+                                     record_replay_function_literal_id_);
 }
 
 bool BytecodeArrayBuilder::EmitRecordReplayInstrumentationOpcodes() const {
