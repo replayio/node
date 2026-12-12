@@ -70,7 +70,8 @@ std::optional<std::string> ProcessFipsOptions();
 bool IsFipsEnabled();
 void InstallFipsIndicatorCallback();
 
-// Orders the FIPS state mutex under Record/Replay.
+// Orders the mutexes crypto holds across OpenSSL's ordered locks under
+// Record/Replay: per_process::cli_options_mutex and the FIPS state mutex.
 void InitializeOncePerProcess();
 
 bool InitCryptoOnce(v8::Isolate* isolate);

@@ -485,8 +485,9 @@ bool InitCryptoOnce(Isolate* isolate) {
 // be part of a larger mutex for global OpenSSL state.
 static Mutex fips_mutex;
 
-// It is held across OpenSSL's own ordered locks.
+// Both are held across OpenSSL's own ordered locks, e.g. by GetFipsCrypto.
 void InitializeOncePerProcess() {
+  per_process::cli_options_mutex.MarkOrdered();
   fips_mutex.MarkOrdered();
 }
 

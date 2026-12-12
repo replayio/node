@@ -1214,8 +1214,6 @@ InitializeOncePerProcessInternal(const std::vector<std::string>& args,
 
   worker::SiblingGroup::InitializeOncePerProcess();
   SigintWatchdogHelper::InitializeOncePerProcess();
-  // Held across OpenSSL's ordered locks, e.g. by crypto's GetFipsCrypto.
-  per_process::cli_options_mutex.MarkOrdered();
 #if HAVE_OPENSSL
   crypto::InitializeOncePerProcess();
 #endif  // HAVE_OPENSSL
