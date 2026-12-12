@@ -4,8 +4,6 @@
 
 #include "src/debug/debug-coverage.h"
 
-#include <unordered_set>
-
 #include "src/ast/ast-source-ranges.h"
 #include "src/base/hashmap.h"
 #include "src/common/assert-scope.h"
@@ -929,12 +927,10 @@ RecordReplayPreserveCoverageScope::RecordReplayPreserveCoverageScope(
     if (!debug_info->HasCoverageInfo()) continue;
     Tagged<CoverageInfo> coverage_info =
         Cast<CoverageInfo>(debug_info->coverage_info());
-    std::vector<int32_t> counts(coverage_info->slot_count());
+    coverage_infos_.push_back(handle(coverage_info, isolate));
     for (int i = 0; i < coverage_info->slot_count(); i++) {
-      counts[i] = coverage_info->slots_block_count(i);
+      block_counts_.push_back(coverage_info->slots_block_count(i));
     }
-    block_counts_.push_back(
-        {handle(coverage_info, isolate), std::move(counts)});
   }
 }
 
@@ -942,13 +938,18 @@ RecordReplayPreserveCoverageScope::~RecordReplayPreserveCoverageScope() {
   if (mode_ == debug::CoverageMode::kBestEffort) {
     return;
   }
-  // Replay's own JS does not select a coverage mode.
-  CHECK_EQ(isolate_->code_coverage_mode(), mode_);
+  // The program's own code that a command evaluates, e.g. at a pause, can
+  // select another mode (v8.stopCoverage()). That rebuilt or dropped the
+  // counters, so the saved counts no longer apply. A round trip back to the
+  // same mode inside the scope is not detected: the vector list it rebuilds
+  // is restored by index.
+  if (isolate_->code_coverage_mode() != mode_) {
+    return;
+  }
   DisallowGarbageCollection no_gc;
   Tagged<ArrayList> vectors = Cast<ArrayList>(
       *isolate_->factory()->feedback_vectors_for_profiling_tools());
   const int num_counts = static_cast<int>(invocation_counts_.size());
-  CHECK_GE(vectors->length(), num_counts);
   for (int i = 0; i < vectors->length(); i++) {
     Cast<FeedbackVector>(vectors->get(i))
         ->set_invocation_count(i < num_counts ? invocation_counts_[i] : 0,
@@ -957,23 +958,23 @@ RecordReplayPreserveCoverageScope::~RecordReplayPreserveCoverageScope() {
   if (!IsBlockMode(mode_)) {
     return;
   }
-  std::unordered_set<Address> restored;
-  for (const BlockCounts& block_counts : block_counts_) {
-    Tagged<CoverageInfo> coverage_info = *block_counts.coverage_info;
-    for (int i = 0; i < coverage_info->slot_count(); i++) {
-      coverage_info->set_slots_block_count(i, block_counts.counts[i]);
-    }
-    restored.insert(coverage_info.ptr());
-  }
+  // Zero every CoverageInfo, which covers the ones made inside the scope, then
+  // put back the saved ones.
   DebugInfoCollection::Iterator it(&isolate_->debug()->debug_infos_);
   for (; it.HasNext(); it.Advance()) {
     Tagged<DebugInfo> debug_info = it.Next();
     if (!debug_info->HasCoverageInfo()) continue;
     Tagged<CoverageInfo> coverage_info =
         Cast<CoverageInfo>(debug_info->coverage_info());
-    if (restored.contains(coverage_info.ptr())) continue;
     for (int i = 0; i < coverage_info->slot_count(); i++) {
       coverage_info->ResetBlockCount(i);
+    }
+  }
+  size_t next = 0;
+  for (IndirectHandle<CoverageInfo> saved : coverage_infos_) {
+    Tagged<CoverageInfo> coverage_info = *saved;
+    for (int i = 0; i < coverage_info->slot_count(); i++) {
+      coverage_info->set_slots_block_count(i, block_counts_[next++]);
     }
   }
 }
