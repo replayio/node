@@ -725,6 +725,7 @@ class V8_EXPORT_PRIVATE Debug {
   friend class DebugScope;
   friend class DisableBreak;
   friend class DisableTemporaryObjectTracking;
+  friend class RecordReplaySuspendSideEffectCheckScope;
   friend class LiveEdit;
   friend class SuppressDebug;
 
@@ -802,6 +803,27 @@ class DisableTemporaryObjectTracking {
  private:
   Debug* debug_;
   bool previous_tracking_disabled_;
+};
+
+// Replay's own JS, entered from C++ (a bookmark's ClearPauseData, a command),
+// can run inside a side effect checking evaluation (throwOnSideEffect). It is
+// not part of that evaluation: suspend its side effect checks and state.
+class V8_NODISCARD RecordReplaySuspendSideEffectCheckScope {
+ public:
+  explicit RecordReplaySuspendSideEffectCheckScope(Isolate* isolate);
+  ~RecordReplaySuspendSideEffectCheckScope();
+  RecordReplaySuspendSideEffectCheckScope(
+      const RecordReplaySuspendSideEffectCheckScope&) = delete;
+  RecordReplaySuspendSideEffectCheckScope& operator=(
+      const RecordReplaySuspendSideEffectCheckScope&) = delete;
+
+ private:
+  Debug* debug_;
+  bool suspended_;
+  bool side_effect_check_failed_ = false;
+  std::unique_ptr<Debug::TemporaryObjectsTracker> temporary_objects_;
+  bool temporary_objects_disabled_ = false;
+  IndirectHandle<RegExpMatchInfo> regexp_match_info_;
 };
 
 class SuppressDebug {

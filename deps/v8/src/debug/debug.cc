@@ -3143,6 +3143,49 @@ void Debug::StopSideEffectCheckMode() {
   UpdateDebugInfosForExecutionMode();
 }
 
+RecordReplaySuspendSideEffectCheckScope::
+    RecordReplaySuspendSideEffectCheckScope(Isolate* isolate)
+    : debug_(isolate->debug()),
+      suspended_(isolate->debug_execution_mode() == DebugInfo::kSideEffects) {
+  if (!suspended_) {
+    return;
+  }
+  // Stash the state StartSideEffectCheckMode set up: a nested evaluation sets
+  // up its own.
+  side_effect_check_failed_ = debug_->side_effect_check_failed_;
+  debug_->side_effect_check_failed_ = false;
+  // The tracker stays registered: it must still follow its objects' GC moves.
+  // It only stops recording allocations, as DisableTemporaryObjectTracking.
+  temporary_objects_ = std::move(debug_->temporary_objects_);
+  temporary_objects_disabled_ = temporary_objects_->disabled;
+  temporary_objects_->disabled = true;
+  regexp_match_info_ = debug_->regexp_match_info_;
+  debug_->regexp_match_info_ = Handle<RegExpMatchInfo>::null();
+
+  isolate->set_debug_execution_mode(DebugInfo::kBreakpoints);
+  debug_->UpdateHookOnFunctionCall();
+  debug_->UpdateDebugInfosForExecutionMode();
+}
+
+RecordReplaySuspendSideEffectCheckScope::
+    ~RecordReplaySuspendSideEffectCheckScope() {
+  if (!suspended_) {
+    return;
+  }
+  Isolate* isolate = debug_->isolate_;
+  CHECK_EQ(isolate->debug_execution_mode(), DebugInfo::kBreakpoints);
+  CHECK(!debug_->temporary_objects_);
+
+  debug_->side_effect_check_failed_ = side_effect_check_failed_;
+  temporary_objects_->disabled = temporary_objects_disabled_;
+  debug_->temporary_objects_ = std::move(temporary_objects_);
+  debug_->regexp_match_info_ = regexp_match_info_;
+
+  isolate->set_debug_execution_mode(DebugInfo::kSideEffects);
+  debug_->UpdateHookOnFunctionCall();
+  debug_->UpdateDebugInfosForExecutionMode();
+}
+
 void Debug::ApplySideEffectChecks(DirectHandle<DebugInfo> debug_info) {
   RCS_SCOPE(isolate_, RuntimeCallCounterId::kDebugger);
   DCHECK(debug_info->HasInstrumentedBytecodeArray());
@@ -4263,6 +4306,7 @@ char* CommandCallback(const char* command, const char* params) {
   Isolate* isolate = Isolate::Current();
   std::optional<SaveAndSwitchContext> ssc;
   EnsureIsolateContext(isolate, ssc);
+  RecordReplaySuspendSideEffectCheckScope suspend_side_effect_checks(isolate);
 
   HandleScope scope(isolate);
 
@@ -4320,6 +4364,7 @@ void ClearPauseDataCallback() {
   Isolate* isolate = Isolate::Current();
   std::optional<SaveAndSwitchContext> ssc;
   EnsureIsolateContext(isolate, ssc);
+  RecordReplaySuspendSideEffectCheckScope suspend_side_effect_checks(isolate);
 
   HandleScope scope(isolate);
 
