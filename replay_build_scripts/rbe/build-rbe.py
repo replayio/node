@@ -385,6 +385,10 @@ def read_dynamic_symbols(path):
     start = sections[table][4] + offset
     return data[start:data.index(b"\0", start)].decode()
 
+  types = {section[1] for section in sections}
+  if SHT_DYNAMIC not in types or SHT_DYNSYM not in types:
+    raise RuntimeError(f"{path} has no dynamic section or no .dynsym section")
+
   needed, defined = [], set()
   for _, sh_type, _, _, offset, size, link, _, _, entsize in sections:
     if sh_type == SHT_DYNAMIC:
