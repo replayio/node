@@ -3852,6 +3852,7 @@ static void EnsureIsolateContext(Isolate* isolate, std::optional<SaveAndSwitchCo
 }
 
 extern void RecordReplayAddPossibleBreakpoint(int line, int column, const char* function, int function_index);
+extern void RecordReplaySetPossibleBreakpointsIncomplete();
 
 void PossibleBreakpointsCallback(const char* source_id) {
   CHECK(IsMainThread());
@@ -3874,7 +3875,7 @@ void PossibleBreakpointsCallback(const char* source_id) {
 
   std::string currentFunctionId;
 
-  ForEachInstrumentationOp(isolate, script, [&](Handle<SharedFunctionInfo> shared,
+  bool complete = ForEachInstrumentationOp(isolate, script, [&](Handle<SharedFunctionInfo> shared,
                                                 int instrumentation_index, bool first) {
     if (first) {
       currentFunctionId = GetRecordReplayFunctionId(shared);
@@ -3890,6 +3891,9 @@ void PossibleBreakpointsCallback(const char* source_id) {
     int function_index = InstrumentationSiteFunctionIndex(instrumentation_index);
     RecordReplayAddPossibleBreakpoint(line, column, currentFunctionId.c_str(), function_index);
   });
+  if (!complete) {
+    RecordReplaySetPossibleBreakpointsIncomplete();
+  }
 }
 
 Handle<Object> RecordReplayConvertLocationToFunctionOffset(Isolate* isolate,

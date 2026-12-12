@@ -12053,6 +12053,7 @@ static void (*gRecordReplayWarning)(const char* kind,
                                     size_t count);
 static void (*gRecordReplayOnInstrument)(const char* kind, const char* function, int function_index);
 static void (*gRecordReplayAddPossibleBreakpoint)(int line, int column, const char* function, int function_index);
+static void (*gRecordReplaySetPossibleBreakpointsIncomplete)();
 static void (*gRecordReplayAssert)(const char*, va_list);
 static void (*gRecordReplayAssertBytes)(const char* why, const void* ptr, size_t nbytes);
 static void (*gRecordReplayDescribeAssertData)(const char* text);
@@ -12932,6 +12933,12 @@ void RecordReplayAddPossibleBreakpoint(int line, int column, const char* functio
   gRecordReplayAddPossibleBreakpoint(line, column, function, function_index);
 }
 
+void RecordReplaySetPossibleBreakpointsIncomplete() {
+  if (gRecordReplaySetPossibleBreakpointsIncomplete) {
+    gRecordReplaySetPossibleBreakpointsIncomplete();
+  }
+}
+
 } // namespace internal
 
 template <typename Src, typename Dst>
@@ -13075,6 +13082,9 @@ void recordreplay::SetRecordingOrReplaying(void* handle) {
   RecordReplayLoadSymbol(handle, "RecordReplayValue", gRecordReplayValue);
   RecordReplayLoadSymbol(handle, "RecordReplayOnInstrument", gRecordReplayOnInstrument);
   RecordReplayLoadSymbol(handle, "RecordReplayAddPossibleBreakpoint", gRecordReplayAddPossibleBreakpoint);
+  // Recording drivers built before this symbol existed do not have it.
+  CastPointer(dlsym(handle, "RecordReplaySetPossibleBreakpointsIncomplete"),
+              &gRecordReplaySetPossibleBreakpointsIncomplete);
   RecordReplayLoadSymbol(handle, "RecordReplayAreEventsDisallowed", gRecordReplayAreEventsDisallowed);
   RecordReplayLoadSymbol(handle, "RecordReplayAreEventsPassedThrough", gRecordReplayAreEventsPassedThrough);
   RecordReplayLoadSymbol(handle, "RecordReplayFeatureEnabled", gRecordReplayFeatureEnabled);
