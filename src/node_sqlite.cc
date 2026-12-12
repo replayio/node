@@ -1551,6 +1551,10 @@ Database::Database(Environment* env,
                    bool open,
                    bool allow_load_extension)
     : BaseObject(env, object), open_config_(std::move(open_config)) {
+  // Closing the connection takes SQLite mutexes, which are ordered locks when
+  // recording/replaying, so the GC must not close it, see RecordReplayTrack.
+  // Statements and sessions hold their database, and are tracked as well.
+  RecordReplayTrack("Database");
   MakeWeak();
   allow_load_extension_ = allow_load_extension;
   enable_load_extension_ = allow_load_extension;
@@ -3414,6 +3418,8 @@ Statement::Statement(Environment* env,
                      StatementPtr stmt)
     : BaseObject(env, object), db_(std::move(db)), statement_(std::move(stmt)) {
   db_->TrackStatement(this);
+  // Finalizing takes its database's mutex, see Database::Database.
+  RecordReplayTrack("Statement");
   MakeWeak();
   use_big_ints_ = db_->use_big_ints();
   return_arrays_ = db_->return_arrays();
@@ -4276,6 +4282,8 @@ SQLTagStore::SQLTagStore(Environment* env,
     : BaseObject(env, object),
       database_(std::move(database)),
       sql_tags_(capacity) {
+  // Holds statements, see Database::Database.
+  RecordReplayTrack("SQLTagStore");
   MakeWeak();
 }
 
@@ -4664,6 +4672,8 @@ StatementIterator::StatementIterator(Environment* env,
                                      Local<Object> object,
                                      BaseObjectPtr<Statement> stmt)
     : BaseObject(env, object), stmt_(std::move(stmt)) {
+  // Holds a statement, see Database::Database.
+  RecordReplayTrack("StatementIterator");
   MakeWeak();
   done_ = false;
   statement_reset_generation_ = stmt_->reset_generation_;
@@ -4825,6 +4835,8 @@ Session::Session(Environment* env,
       session_(std::move(session)),
       database_(std::move(database)) {
   database_->sessions_.insert(this);
+  // Deleting takes its database's mutex, see Database::Database.
+  RecordReplayTrack("Session");
   MakeWeak();
 }
 
