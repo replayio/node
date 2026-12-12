@@ -1214,6 +1214,9 @@ InitializeOncePerProcessInternal(const std::vector<std::string>& args,
 
   worker::SiblingGroup::InitializeOncePerProcess();
   SigintWatchdogHelper::InitializeOncePerProcess();
+#if HAVE_OPENSSL
+  crypto::InitializeOncePerProcess();
+#endif  // HAVE_OPENSSL
 
   if (!(flags & ProcessInitializationFlags::kNoParseGlobalDebugVariables)) {
     // Initialized the enabled list for Debug() calls with system
