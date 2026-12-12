@@ -39,6 +39,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -55,8 +56,13 @@ TOOLCHAIN_STAMP = os.path.join(BUILD_DIR, ".toolchain")
 # The archives -static-libstdc++ and -static-libgcc link in.
 CXX_RUNTIME_ARCHIVES = ("libstdc++.a", "libstdc++_nonshared.a", "libsupc++.a", "libgcc.a",
                         "libgcc_eh.a")
-# Symbols only those archives define.
-CXX_RUNTIME_SENTINELS = ("__cxa_throw", "_ZNSt6locale7classicEv", "_Unwind_RaiseException")
+# Symbols only those archives define: libsupc++, libstdc++, libgcc_eh, libgcc.
+CXX_RUNTIME_SENTINELS = ("__cxa_throw", "_ZNSt6locale7classicEv", "_Unwind_RaiseException",
+                         "__cpu_indicator_init")
+SHT_DYNAMIC = 6
+SHT_DYNSYM = 11
+SHN_UNDEF = 0
+DT_NEEDED = 1
 # The libraries the replay binds rather than runs (backend binary/ELF.cpp
 # gBoundSystemLibraries), by name without the version suffix.
 BOUND_SYSTEM_LIBRARIES = ("ld-linux-x86-64", "libc", "libdl", "libm", "libpthread", "librt",
@@ -353,21 +359,45 @@ def check_cxx_runtime(rv):
   if rv:
     return rv
   node = os.path.join(BUILD_DIR, "node")
-  needed = [line.split("[", 1)[1].rstrip("]")
-            for line in readelf("--dynamic", node) if "(NEEDED)" in line]
+  needed, defined = read_dynamic_symbols(node)
   unbound = [name for name in needed if name.split(".so")[0] not in BOUND_SYSTEM_LIBRARIES]
-  # Rows: Num Value Size Type Bind Vis Ndx Name.
-  exported = [row[7] for row in map(str.split, readelf("--dyn-syms", node))
-              if len(row) == 8 and row[6] != "UND" and row[7] in CXX_RUNTIME_SENTINELS]
+  exported = sorted(defined.intersection(CXX_RUNTIME_SENTINELS))
   if unbound or exported:
     log(f"ERROR: {node} needs libraries the replay does not bind {unbound} or exports "
         f"its C++ runtime {exported}; see configure().")
     return 1
+  log(f"{node} needs only libraries the replay binds {needed} and does not export its "
+      "C++ runtime")
   return rv
 
 
-def readelf(option, path):
-  return subprocess.check_output(["readelf", "--wide", option, path], text=True).splitlines()
+def read_dynamic_symbols(path):
+  """The DT_NEEDED names of an ELF64 file, and the names its .dynsym defines."""
+  with open(path, "rb") as f:
+    data = f.read()
+  shoff, = struct.unpack_from("<Q", data, 0x28)
+  shentsize, shnum = struct.unpack_from("<HH", data, 0x3A)
+  # Elf64_Shdr: name, type, flags, addr, offset, size, link, info, addralign, entsize.
+  sections = [struct.unpack_from("<IIQQQQIIQQ", data, shoff + i * shentsize)
+              for i in range(shnum)]
+
+  def string(table, offset):
+    start = sections[table][4] + offset
+    return data[start:data.index(b"\0", start)].decode()
+
+  needed, defined = [], set()
+  for _, sh_type, _, _, offset, size, link, _, _, entsize in sections:
+    if sh_type == SHT_DYNAMIC:
+      # Elf64_Dyn: tag, value.
+      for tag, value in struct.iter_unpack("<qQ", data[offset:offset + size]):
+        if tag == DT_NEEDED:
+          needed.append(string(link, value))
+    elif sh_type == SHT_DYNSYM:
+      # Elf64_Sym: name, info, other, shndx, value, size.
+      for name, _, _, shndx, _, _ in struct.iter_unpack("<IBBHQQ", data[offset:offset + size]):
+        if shndx != SHN_UNDEF:
+          defined.add(string(link, name))
+  return needed, defined
 
 
 def check_pie(rv):
