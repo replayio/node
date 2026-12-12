@@ -19,6 +19,7 @@
 #include "src/common/assert-scope.h"
 #include "src/common/globals.h"
 #include "src/common/message-template.h"
+#include "src/debug/debug-coverage.h"
 #include "src/debug/debug-evaluate.h"
 #include "src/debug/liveedit.h"
 #include "src/deoptimizer/deoptimizer.h"
@@ -4307,6 +4308,7 @@ char* CommandCallback(const char* command, const char* params) {
   std::optional<SaveAndSwitchContext> ssc;
   EnsureIsolateContext(isolate, ssc);
   RecordReplaySuspendSideEffectCheckScope suspend_side_effect_checks(isolate);
+  RecordReplayPreserveCoverageScope preserve_coverage(isolate);
 
   HandleScope scope(isolate);
 
@@ -4365,6 +4367,7 @@ void ClearPauseDataCallback() {
   std::optional<SaveAndSwitchContext> ssc;
   EnsureIsolateContext(isolate, ssc);
   RecordReplaySuspendSideEffectCheckScope suspend_side_effect_checks(isolate);
+  RecordReplayPreserveCoverageScope preserve_coverage(isolate);
 
   HandleScope scope(isolate);
 

@@ -725,6 +725,7 @@ class V8_EXPORT_PRIVATE Debug {
   friend class DebugScope;
   friend class DisableBreak;
   friend class DisableTemporaryObjectTracking;
+  friend class RecordReplayPreserveCoverageScope;
   friend class RecordReplaySuspendSideEffectCheckScope;
   friend class LiveEdit;
   friend class SuppressDebug;

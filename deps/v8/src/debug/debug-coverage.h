@@ -6,6 +6,7 @@
 #define V8_DEBUG_DEBUG_COVERAGE_H_
 
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "src/debug/debug-interface.h"
@@ -15,6 +16,7 @@ namespace v8 {
 namespace internal {
 
 // Forward declaration.
+class CoverageInfo;
 class Isolate;
 
 struct CoverageBlock {
@@ -75,6 +77,36 @@ class Coverage : public std::vector<CoverageScript> {
       Isolate* isolate, v8::debug::CoverageMode collectionMode);
 
   Coverage() = default;
+};
+
+// Replay's own JS, entered from C++ (a command, a bookmark's ClearPauseData),
+// is not part of the program, and runs when replaying only. The invocation and
+// block counts it adds would show in the coverage the program takes later.
+// Puts back the counts of the precise and block coverage modes on exit.
+// Best-effort coverage keeps no counts to put back.
+class V8_NODISCARD RecordReplayPreserveCoverageScope {
+ public:
+  explicit RecordReplayPreserveCoverageScope(Isolate* isolate);
+  ~RecordReplayPreserveCoverageScope();
+  RecordReplayPreserveCoverageScope(const RecordReplayPreserveCoverageScope&) =
+      delete;
+  RecordReplayPreserveCoverageScope& operator=(
+      const RecordReplayPreserveCoverageScope&) = delete;
+
+ private:
+  Isolate* isolate_;
+  debug::CoverageMode mode_;
+  // Holds the CoverageInfo handles below until the scope exits.
+  std::optional<HandleScope> handle_scope_;
+  // Of the feedback vectors in feedback_vectors_for_profiling_tools(), which
+  // only grows while the mode stays. Ones added later start at zero.
+  std::vector<int32_t> invocation_counts_;
+  struct BlockCounts {
+    IndirectHandle<CoverageInfo> coverage_info;
+    std::vector<int32_t> counts;
+  };
+  // Of every CoverageInfo, in block modes. Ones added later start at zero.
+  std::vector<BlockCounts> block_counts_;
 };
 
 }  // namespace internal

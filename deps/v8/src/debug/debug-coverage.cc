@@ -4,6 +4,8 @@
 
 #include "src/debug/debug-coverage.h"
 
+#include <unordered_set>
+
 #include "src/ast/ast-source-ranges.h"
 #include "src/base/hashmap.h"
 #include "src/common/assert-scope.h"
@@ -901,6 +903,79 @@ void Coverage::SelectMode(Isolate* isolate, debug::CoverageMode mode) {
     }
   }
   isolate->set_code_coverage_mode(mode);
+}
+
+RecordReplayPreserveCoverageScope::RecordReplayPreserveCoverageScope(
+    Isolate* isolate)
+    : isolate_(isolate), mode_(isolate->code_coverage_mode()) {
+  if (mode_ == debug::CoverageMode::kBestEffort) {
+    return;
+  }
+  handle_scope_.emplace(isolate);
+  DisallowGarbageCollection no_gc;
+  Tagged<ArrayList> vectors = Cast<ArrayList>(
+      *isolate->factory()->feedback_vectors_for_profiling_tools());
+  invocation_counts_.reserve(vectors->length());
+  for (int i = 0; i < vectors->length(); i++) {
+    invocation_counts_.push_back(
+        Cast<FeedbackVector>(vectors->get(i))->invocation_count());
+  }
+  if (!IsBlockMode(mode_)) {
+    return;
+  }
+  DebugInfoCollection::Iterator it(&isolate->debug()->debug_infos_);
+  for (; it.HasNext(); it.Advance()) {
+    Tagged<DebugInfo> debug_info = it.Next();
+    if (!debug_info->HasCoverageInfo()) continue;
+    Tagged<CoverageInfo> coverage_info =
+        Cast<CoverageInfo>(debug_info->coverage_info());
+    std::vector<int32_t> counts(coverage_info->slot_count());
+    for (int i = 0; i < coverage_info->slot_count(); i++) {
+      counts[i] = coverage_info->slots_block_count(i);
+    }
+    block_counts_.push_back(
+        {handle(coverage_info, isolate), std::move(counts)});
+  }
+}
+
+RecordReplayPreserveCoverageScope::~RecordReplayPreserveCoverageScope() {
+  if (mode_ == debug::CoverageMode::kBestEffort) {
+    return;
+  }
+  // Replay's own JS does not select a coverage mode.
+  CHECK_EQ(isolate_->code_coverage_mode(), mode_);
+  DisallowGarbageCollection no_gc;
+  Tagged<ArrayList> vectors = Cast<ArrayList>(
+      *isolate_->factory()->feedback_vectors_for_profiling_tools());
+  const int num_counts = static_cast<int>(invocation_counts_.size());
+  CHECK_GE(vectors->length(), num_counts);
+  for (int i = 0; i < vectors->length(); i++) {
+    Cast<FeedbackVector>(vectors->get(i))
+        ->set_invocation_count(i < num_counts ? invocation_counts_[i] : 0,
+                               kRelaxedStore);
+  }
+  if (!IsBlockMode(mode_)) {
+    return;
+  }
+  std::unordered_set<Address> restored;
+  for (const BlockCounts& block_counts : block_counts_) {
+    Tagged<CoverageInfo> coverage_info = *block_counts.coverage_info;
+    for (int i = 0; i < coverage_info->slot_count(); i++) {
+      coverage_info->set_slots_block_count(i, block_counts.counts[i]);
+    }
+    restored.insert(coverage_info.ptr());
+  }
+  DebugInfoCollection::Iterator it(&isolate_->debug()->debug_infos_);
+  for (; it.HasNext(); it.Advance()) {
+    Tagged<DebugInfo> debug_info = it.Next();
+    if (!debug_info->HasCoverageInfo()) continue;
+    Tagged<CoverageInfo> coverage_info =
+        Cast<CoverageInfo>(debug_info->coverage_info());
+    if (restored.contains(coverage_info.ptr())) continue;
+    for (int i = 0; i < coverage_info->slot_count(); i++) {
+      coverage_info->ResetBlockCount(i);
+    }
+  }
 }
 
 }  // namespace internal
