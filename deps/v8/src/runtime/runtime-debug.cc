@@ -37,6 +37,7 @@
 #include <dlfcn.h>
 #include <sys/time.h>
 #include <unistd.h>
+#include "include/replayio.h"
 namespace v8 {
 namespace internal {
 
@@ -1538,6 +1539,9 @@ static bool gDumpFunctionLocations;
 std::string GetRecordReplayFunctionId(Handle<SharedFunctionInfo> shared) {
   Tagged<Script> script = Cast<Script>(shared->script());
 
+  // Instrumentation runs only when replaying: the recording has no events for
+  // the calls libstdc++ makes here, e.g. the locale's pthread_once.
+  replayio::AutoPassThroughEvents pass_through;
   std::ostringstream os;
 
   // When recording/replaying we use a function ID we can parse to a script
