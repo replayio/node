@@ -52,6 +52,16 @@ OUT = os.path.join(ROOT, "out")
 BUILD_DIR = os.path.join(OUT, "Release")
 TOOLCHAIN_STAMP = os.path.join(BUILD_DIR, ".toolchain")
 
+# The archives -static-libstdc++ and -static-libgcc link in.
+CXX_RUNTIME_ARCHIVES = ("libstdc++.a", "libstdc++_nonshared.a", "libsupc++.a", "libgcc.a",
+                        "libgcc_eh.a")
+# Symbols only those archives define.
+CXX_RUNTIME_SENTINELS = ("__cxa_throw", "_ZNSt6locale7classicEv", "_Unwind_RaiseException")
+# The libraries the replay binds rather than runs (backend binary/ELF.cpp
+# gBoundSystemLibraries), by name without the version suffix.
+BOUND_SYSTEM_LIBRARIES = ("ld-linux-x86-64", "libc", "libdl", "libm", "libpthread", "librt",
+                          "libutil")
+
 with open(os.path.join(SCRIPT_DIR, "toolchain.json")) as f:
   PINS = json.load(f)
 
@@ -307,6 +317,11 @@ def configure():
     env[var] = f"{env.get(var, '')} -fPIE".strip()
   for var in ("LDFLAGS", "LDFLAGS_host"):
     env[var] = f"{env.get(var, '')} -pie".strip()
+  # The C++ runtime --partly-static links in (below) stays node's own: node is
+  # linked -rdynamic (common.gypi) and the loader searches the executable
+  # first, so exported copies would also serve the recorder loaded into node
+  # and node's addons, which run on the system's libstdc++.
+  env["LDFLAGS"] += f" -Wl,--exclude-libs={':'.join(CXX_RUNTIME_ARCHIVES)}"
   env.pop("REPLAY_RBE_REPROXY", None)
   before = {}
   for path in configure_outputs():
@@ -329,6 +344,30 @@ def configure():
       os.utime(path, ns=(mtime, mtime))
       kept += 1
   log(f"configured; {kept} unchanged outputs keep their timestamps")
+
+
+def check_cxx_runtime(rv):
+  """Fail a build whose node needs a library the replay does not bind, or
+  exports its C++ runtime (see configure): either one has the replay run C++
+  runtime code that the recording did not record."""
+  if rv:
+    return rv
+  node = os.path.join(BUILD_DIR, "node")
+  needed = [line.split("[", 1)[1].rstrip("]")
+            for line in readelf("--dynamic", node) if "(NEEDED)" in line]
+  unbound = [name for name in needed if name.split(".so")[0] not in BOUND_SYSTEM_LIBRARIES]
+  # Rows: Num Value Size Type Bind Vis Ndx Name.
+  exported = [row[7] for row in map(str.split, readelf("--dyn-syms", node))
+              if len(row) == 8 and row[6] != "UND" and row[7] in CXX_RUNTIME_SENTINELS]
+  if unbound or exported:
+    log(f"ERROR: {node} needs libraries the replay does not bind {unbound} or exports "
+        f"its C++ runtime {exported}; see configure().")
+    return 1
+  return rv
+
+
+def readelf(option, path):
+  return subprocess.check_output(["readelf", "--wide", option, path], text=True).splitlines()
 
 
 def check_pie(rv):
@@ -361,7 +400,7 @@ def build_local(jobs, in_image):
   rv = subprocess.call([os.path.join(TC, "ninja", "ninja"), "-C", BUILD_DIR, f"-j{jobs}"],
                        cwd=ROOT, env={**os.environ, "RECORD_REPLAY_DONT_RECORD": "1"})
   log(f"ninja finished in {time.time() - start:.0f}s with exit code {rv}")
-  sys.exit(check_pie(rv))
+  sys.exit(check_cxx_runtime(check_pie(rv)))
 
 
 def main():
@@ -407,7 +446,7 @@ def main():
   log(f"ninja finished in {time.time() - start:.0f}s with exit code {rv}")
   # A worker image EngFlow can't pull (or any other remote failure) silently
   # degrades into local compiles; CI sets this so that fails loudly instead.
-  rv = check_pie(rv)
+  rv = check_cxx_runtime(check_pie(rv))
   fallbacks = re.search(r"(\d+) local fallbacks?", stats)
   if rv == 0 and fallbacks and os.environ.get("REPLAY_RBE_REQUIRE_REMOTE") == "1":
     log(f"{fallbacks.group(1)} compiles fell back to local execution; "
