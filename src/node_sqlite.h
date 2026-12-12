@@ -211,7 +211,9 @@ class BindingData : public BaseObject {
   SET_MEMORY_INFO_NAME(BindingData)
   SET_SELF_SIZE(BindingData)
 
-  std::unordered_set<Database*> open_databases;
+  // Insertion order, unlike pointer order, is the same when replaying. Each
+  // database takes its own mutex, which Record/Replay orders.
+  std::vector<Database*> open_databases;
 
   static void CreatePerContextProperties(v8::Local<v8::Object> target,
                                          v8::Local<v8::Value> unused,
@@ -360,7 +362,8 @@ class Database : public BaseObject {
   // SQLite owns these scalar and aggregate/window function registrations. Its
   // destroy callbacks untrack replaced functions and failed registrations.
   std::unordered_set<const void*> user_defined_functions_;
-  std::set<BackupJob*> backups_;
+  // Insertion order, see BindingData::open_databases.
+  std::vector<BackupJob*> backups_;
   std::unordered_set<Session*> sessions_;
   std::unordered_set<Statement*> statements_;
   // Weak ref: BindingData is the sole owner of Channels, so a strong ref here

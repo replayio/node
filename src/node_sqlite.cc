@@ -1557,7 +1557,7 @@ Database::Database(Environment* env,
   ignore_next_sqlite_error_ = false;
 
   BindingData* binding = env->principal_realm()->GetBindingData<BindingData>();
-  if (binding != nullptr) binding->open_databases.insert(this);
+  if (binding != nullptr) binding->open_databases.push_back(this);
 
   if (open) {
     Open();
@@ -1565,11 +1565,12 @@ Database::Database(Environment* env,
 }
 
 void Database::AddBackup(BackupJob* job) {
-  backups_.insert(job);
+  backups_.push_back(job);
 }
 
 void Database::RemoveBackup(BackupJob* job) {
-  backups_.erase(job);
+  backups_.erase(std::remove(backups_.begin(), backups_.end(), job),
+                 backups_.end());
 }
 
 std::vector<BaseObjectPtr<Session>> Database::PinSessions() const {
@@ -1596,7 +1597,10 @@ Database::~Database() {
 
   BindingData* binding =
       env()->principal_realm()->GetBindingData<BindingData>();
-  if (binding != nullptr) binding->open_databases.erase(this);
+  if (binding != nullptr) {
+    auto& dbs = binding->open_databases;
+    dbs.erase(std::remove(dbs.begin(), dbs.end(), this), dbs.end());
+  }
 
   FinalizeBackups();
 
