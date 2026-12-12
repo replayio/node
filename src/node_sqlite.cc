@@ -1551,13 +1551,17 @@ Database::Database(Environment* env,
                    bool open,
                    bool allow_load_extension)
     : BaseObject(env, object), open_config_(std::move(open_config)) {
+  // Closing the connection takes SQLite mutexes, which are ordered locks when
+  // recording/replaying, so the GC must not close it, see RecordReplayTrack.
+  // Statements and sessions hold their database, and are tracked as well.
+  RecordReplayTrack("Database");
   MakeWeak();
   allow_load_extension_ = allow_load_extension;
   enable_load_extension_ = allow_load_extension;
   ignore_next_sqlite_error_ = false;
 
   BindingData* binding = env->principal_realm()->GetBindingData<BindingData>();
-  if (binding != nullptr) binding->open_databases.insert(this);
+  if (binding != nullptr) binding->open_databases.push_back(this);
 
   if (open) {
     Open();
@@ -1565,11 +1569,12 @@ Database::Database(Environment* env,
 }
 
 void Database::AddBackup(BackupJob* job) {
-  backups_.insert(job);
+  backups_.push_back(job);
 }
 
 void Database::RemoveBackup(BackupJob* job) {
-  backups_.erase(job);
+  backups_.erase(std::remove(backups_.begin(), backups_.end(), job),
+                 backups_.end());
 }
 
 std::vector<BaseObjectPtr<Session>> Database::PinSessions() const {
@@ -1596,7 +1601,10 @@ Database::~Database() {
 
   BindingData* binding =
       env()->principal_realm()->GetBindingData<BindingData>();
-  if (binding != nullptr) binding->open_databases.erase(this);
+  if (binding != nullptr) {
+    auto& dbs = binding->open_databases;
+    dbs.erase(std::remove(dbs.begin(), dbs.end(), this), dbs.end());
+  }
 
   FinalizeBackups();
 
@@ -3410,6 +3418,8 @@ Statement::Statement(Environment* env,
                      StatementPtr stmt)
     : BaseObject(env, object), db_(std::move(db)), statement_(std::move(stmt)) {
   db_->TrackStatement(this);
+  // Finalizing takes its database's mutex, see Database::Database.
+  RecordReplayTrack("Statement");
   MakeWeak();
   use_big_ints_ = db_->use_big_ints();
   return_arrays_ = db_->return_arrays();
@@ -4272,6 +4282,8 @@ SQLTagStore::SQLTagStore(Environment* env,
     : BaseObject(env, object),
       database_(std::move(database)),
       sql_tags_(capacity) {
+  // Holds statements, see Database::Database.
+  RecordReplayTrack("SQLTagStore");
   MakeWeak();
 }
 
@@ -4660,6 +4672,8 @@ StatementIterator::StatementIterator(Environment* env,
                                      Local<Object> object,
                                      BaseObjectPtr<Statement> stmt)
     : BaseObject(env, object), stmt_(std::move(stmt)) {
+  // Holds a statement, see Database::Database.
+  RecordReplayTrack("StatementIterator");
   MakeWeak();
   done_ = false;
   statement_reset_generation_ = stmt_->reset_generation_;
@@ -4821,6 +4835,8 @@ Session::Session(Environment* env,
       session_(std::move(session)),
       database_(std::move(database)) {
   database_->sessions_.insert(this);
+  // Deleting takes its database's mutex, see Database::Database.
+  RecordReplayTrack("Session");
   MakeWeak();
 }
 
