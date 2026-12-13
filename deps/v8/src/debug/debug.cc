@@ -3768,7 +3768,8 @@ static bool ForEachInstrumentationOpInRange(
   });
 }
 
-static void GenerateBreakpointInfo(Isolate* isolate, Handle<Script> script) {
+// Returns false as ForEachInstrumentationOp does.
+static bool GenerateBreakpointInfo(Isolate* isolate, Handle<Script> script) {
   if (!gBreakpoints) {
     gBreakpoints = new BreakpointInfoMap();
   }
@@ -3776,8 +3777,8 @@ static void GenerateBreakpointInfo(Isolate* isolate, Handle<Script> script) {
     gBreakpointPositions = new BreakpointPositionMap();
   }
 
-  ForEachInstrumentationOp(isolate, script, [&](Handle<SharedFunctionInfo> shared,
-                                                int instrumentation_index, bool first) {
+  return ForEachInstrumentationOp(isolate, script, [&](Handle<SharedFunctionInfo> shared,
+                                                       int instrumentation_index, bool first) {
     int line, column;
     GetInstrumentationSiteLocation(script, instrumentation_index, &line, &column);
 
@@ -3911,11 +3912,15 @@ Handle<Object> RecordReplayConvertLocationToFunctionOffset(Isolate* isolate,
   auto iter = gBreakpoints->find(key);
   if (iter == gBreakpoints->end()) {
     Handle<Script> script = GetScript(isolate, sourceId);
-    GenerateBreakpointInfo(isolate, script);
+    bool complete = GenerateBreakpointInfo(isolate, script);
 
     iter = gBreakpoints->find(key);
     if (iter == gBreakpoints->end()) {
-      return NewPlainObject(isolate);
+      Handle<JSObject> rv = NewPlainObject(isolate);
+      if (!complete) {
+        SetProperty(isolate, rv, "incomplete", isolate->factory()->true_value());
+      }
+      return rv;
     }
   }
 
@@ -3953,6 +3958,8 @@ static Handle<Object> RecordReplayConvertFunctionOffsetToLocation(Isolate* isola
   // The offset may or may not be present. If the offset is present, use it as the
   // instrumentation site to get the source position.
   int line = 0, column = 0;
+  // An unknown offset of a script whose possible breakpoints are incomplete.
+  bool incomplete = false;
   if (IsNumber(*offset_raw)) {
     int bytecode_offset = Object::NumberValue(*offset_raw);
 
@@ -3961,8 +3968,9 @@ static Handle<Object> RecordReplayConvertFunctionOffsetToLocation(Isolate* isola
       GenerateBreakpointInfo(isolate, script);
     }
     auto iter = gBreakpointPositions->find(key);
+    bool complete = true;
     if (iter == gBreakpointPositions->end()) {
-      GenerateBreakpointInfo(isolate, script);
+      complete = GenerateBreakpointInfo(isolate, script);
       iter = gBreakpointPositions->find(key);
     }
 
@@ -3970,6 +3978,7 @@ static Handle<Object> RecordReplayConvertFunctionOffsetToLocation(Isolate* isola
       line = iter->second.line_;
       column = iter->second.column_;
     } else {
+      incomplete = !complete;
       recordreplay::Diagnostic("Unknown offset %s %d for RecordReplayConvertFunctionOffsetToLocation",
                                 function_id.c_str(), bytecode_offset);
     }
@@ -3995,6 +4004,9 @@ static Handle<Object> RecordReplayConvertFunctionOffsetToLocation(Isolate* isola
 
   Handle<JSObject> rv = NewPlainObject(isolate);
   SetProperty(isolate, rv, "location", location);
+  if (incomplete) {
+    SetProperty(isolate, rv, "incomplete", isolate->factory()->true_value());
+  }
   return rv;
 }
 
@@ -4048,7 +4060,7 @@ size_t RecordReplayCountStackFramesCallback() {
 static Handle<Object> RecordReplayGetFunctionsInRange(Isolate* isolate,
                                                       Handle<Object> params) {
   std::set<std::string> functions;
-  ForEachInstrumentationOpInRange(isolate, params,
+  bool complete = ForEachInstrumentationOpInRange(isolate, params,
      [&](Handle<Script> script, int bytecode_offset,
          const std::string& function_id, int line, int column) {
     functions.insert(function_id);
@@ -4068,6 +4080,9 @@ static Handle<Object> RecordReplayGetFunctionsInRange(Isolate* isolate,
 
   Handle<JSObject> rv = NewPlainObject(isolate);
   SetProperty(isolate, rv, "functions", functionsJSArray);
+  if (!complete) {
+    SetProperty(isolate, rv, "incomplete", isolate->factory()->true_value());
+  }
   return rv;
 }
 

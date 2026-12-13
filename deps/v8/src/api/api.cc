@@ -12934,9 +12934,7 @@ void RecordReplayAddPossibleBreakpoint(int line, int column, const char* functio
 }
 
 void RecordReplaySetPossibleBreakpointsIncomplete() {
-  if (gRecordReplaySetPossibleBreakpointsIncomplete) {
-    gRecordReplaySetPossibleBreakpointsIncomplete();
-  }
+  gRecordReplaySetPossibleBreakpointsIncomplete();
 }
 
 } // namespace internal
@@ -13082,9 +13080,7 @@ void recordreplay::SetRecordingOrReplaying(void* handle) {
   RecordReplayLoadSymbol(handle, "RecordReplayValue", gRecordReplayValue);
   RecordReplayLoadSymbol(handle, "RecordReplayOnInstrument", gRecordReplayOnInstrument);
   RecordReplayLoadSymbol(handle, "RecordReplayAddPossibleBreakpoint", gRecordReplayAddPossibleBreakpoint);
-  // Recording drivers built before this symbol existed do not have it.
-  CastPointer(dlsym(handle, "RecordReplaySetPossibleBreakpointsIncomplete"),
-              &gRecordReplaySetPossibleBreakpointsIncomplete);
+  RecordReplayLoadSymbol(handle, "RecordReplaySetPossibleBreakpointsIncomplete", gRecordReplaySetPossibleBreakpointsIncomplete);
   RecordReplayLoadSymbol(handle, "RecordReplayAreEventsDisallowed", gRecordReplayAreEventsDisallowed);
   RecordReplayLoadSymbol(handle, "RecordReplayAreEventsPassedThrough", gRecordReplayAreEventsPassedThrough);
   RecordReplayLoadSymbol(handle, "RecordReplayFeatureEnabled", gRecordReplayFeatureEnabled);
