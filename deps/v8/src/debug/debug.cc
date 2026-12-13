@@ -3575,6 +3575,17 @@ static void DecodeLocationProperty(Isolate* isolate, Handle<Object> params,
   *column = Object::NumberValue(*columnProperty);
 }
 
+// Whether a function of the script was collected and not created again. A
+// wrapped script's top level is left out: it never runs and has no sites.
+static bool HasCollectedFunction(Tagged<Script> script) {
+  Tagged<WeakFixedArray> infos = script->infos();
+  for (int i = 0; i < infos->length(); i++) {
+    if (i == kFunctionLiteralIdTopLevel && script->is_wrapped()) continue;
+    if (infos->get(i).IsCleared()) return true;
+  }
+  return false;
+}
+
 // Returns false if functions the GC collected could not be compiled again, so
 // some of the script's sites were not visited.
 static bool ForEachInstrumentationOp(Isolate* isolate, Handle<Script> script,
@@ -3582,7 +3593,6 @@ static bool ForEachInstrumentationOp(Isolate* isolate, Handle<Script> script,
                                                         int, bool)> aCallback) {
   // Based on Debug::GetPossibleBreakpoints.
   bool tried_top_level_compile = false;
-  bool complete = true;
   while (true) {
     HandleScope scope(isolate);
     std::vector<Handle<SharedFunctionInfo>> candidates;
@@ -3611,7 +3621,6 @@ static bool ForEachInstrumentationOp(Isolate* isolate, Handle<Script> script,
         if (CompileTopLevel(isolate, script)) continue;
         recordreplay::Warning("PossibleBreakpointsTopLevelCompileFailed",
                               {{"scriptId", script->id()}});
-        complete = false;
       }
     }
 
@@ -3635,6 +3644,8 @@ static bool ForEachInstrumentationOp(Isolate* isolate, Handle<Script> script,
     // If we did any compilation, restart and look for any new functions
     // that need to be compiled.
     if (was_compiled) continue;
+
+    const bool complete = !HasCollectedFunction(*script);
 
     // Now we have a complete list of the functions in the script.
     // Build the final locations.
