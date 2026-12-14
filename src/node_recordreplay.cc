@@ -145,7 +145,8 @@ bool ThrowIfEventsUnavailable(const v8::FunctionCallbackInfo<v8::Value>& args,
 } // namespace recordreplay
 
 void RecordReplayFinishRecording() {
-  if (gRecordReplayFinishRecording) {
+  // Once per process: a failed execve has finished it before exit does.
+  if (gRecordReplayFinishRecording && !recordreplay::gRecordingFinished) {
     gRecordReplayFinishRecording();
     recordreplay::gRecordingFinished = true;
 
