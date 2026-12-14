@@ -85,6 +85,10 @@ namespace internal {
 
 extern bool RecordReplayIgnoreScriptByURL(const char* url);
 extern MaybeHandle<Script> MaybeGetScript(Isolate* isolate, int script_id);
+extern void RecordReplaySetScriptCompileDetails(
+    Isolate* isolate, int script_id, LanguageMode language_mode,
+    int parameters_end_pos,
+    MaybeDirectHandle<ScopeInfo> maybe_outer_scope_info);
 
 // Whether the replay can find the script with this id, for a compilation
 // cache hit on it to be recorded. On the main thread these are the scripts
@@ -3316,6 +3320,16 @@ MaybeHandle<SharedFunctionInfo> Compiler::CompileToplevel(
 }
 
 // static
+MaybeHandle<SharedFunctionInfo> Compiler::RecordReplayCompileToplevel(
+    ParseInfo* parse_info, Handle<Script> script,
+    MaybeDirectHandle<ScopeInfo> maybe_outer_scope_info, Isolate* isolate,
+    IsCompiledScope* is_compiled_scope) {
+  return v8::internal::CompileToplevel(parse_info, script,
+                                       maybe_outer_scope_info, isolate,
+                                       is_compiled_scope);
+}
+
+// static
 bool Compiler::FinalizeBackgroundCompileTask(BackgroundCompileTask* task,
                                              Isolate* isolate,
                                              ClearExceptionFlag flag) {
@@ -3511,6 +3525,9 @@ MaybeDirectHandle<JSFunction> Compiler::GetFunctionFromEval(
              .ToHandle(&shared_info)) {
       return MaybeDirectHandle<JSFunction>();
     }
+    RecordReplaySetScriptCompileDetails(isolate, script->id(), language_mode,
+                                        parameters_end_pos,
+                                        maybe_outer_scope_info);
     allow_eval_cache = parse_info.allow_eval_cache();
   }
 
@@ -4428,6 +4445,12 @@ MaybeDirectHandle<JSFunction> Compiler::GetWrappedFunction(
         consuming_code_cache_succeeded = true;
         // Promote to per-isolate compilation cache.
         compilation_cache->PutScript(source, language_mode, result);
+        if (result->HasOuterScopeInfo()) {
+          RecordReplaySetScriptCompileDetails(
+              isolate, Cast<Script>(result->script())->id(), language_mode,
+              kNoSourcePosition,
+              direct_handle(result->GetOuterScopeInfo(), isolate));
+        }
       }
     }
     if (!consuming_code_cache_succeeded) {
@@ -4467,6 +4490,9 @@ MaybeDirectHandle<JSFunction> Compiler::GetWrappedFunction(
                                                  isolate, &is_compiled_scope);
     if (maybe_result.is_null()) isolate->ReportPendingMessages();
     ASSIGN_RETURN_ON_EXCEPTION(isolate, top_level, maybe_result);
+    RecordReplaySetScriptCompileDetails(isolate, script->id(), language_mode,
+                                        kNoSourcePosition,
+                                        maybe_outer_scope_info);
 
     SharedFunctionInfo::ScriptIterator infos(isolate, *script);
     for (Tagged<SharedFunctionInfo> info = infos.Next(); !info.is_null();
