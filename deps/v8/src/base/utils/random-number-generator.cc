@@ -40,7 +40,7 @@ static int gRecordReplayEntropyLock = 0;
 void RandomNumberGenerator::RecordReplayInitialize() {
 #if V8_OS_POSIX
   gRecordReplayEntropyLock = static_cast<int>(
-      V8RecordReplayCreateOrderedLock("RandomNumberGenerator entropy"));
+      V8RecordReplayCreateOrderedLock("RandomNumberGenerator.entropy"));
   gRecordReplayEntropyOrdered = true;
 #endif
 }
