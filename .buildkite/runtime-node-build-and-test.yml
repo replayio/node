@@ -175,6 +175,7 @@ steps:
     key: "node-test-node-recording"
     depends_on:
       - "build-node-linux"
+    timeout_in_minutes: 60
     # In-house suite expected to pass deterministically: take shared can_replay agents before other jobs.
     priority: 1
     agents:
