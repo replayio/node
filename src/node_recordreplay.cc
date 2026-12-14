@@ -575,7 +575,7 @@ static void RecordReplayNetworkKeys(const FunctionCallbackInfo<Value>& args) {
   }
   Isolate* isolate = args.GetIsolate();
   auto keys = v8::ObjectTemplate::New(isolate);
-  for (const char* name : {"http", "undici", "fetch", "http2"}) {
+  for (const char* name : {"http", "undici", "fetch"}) {
     keys->Set(isolate, name, v8::Private::New(isolate));
   }
   args.GetReturnValue().Set(
