@@ -3567,49 +3567,53 @@ static void DecodeLocationProperty(Isolate* isolate, Handle<Object> params,
   *column = Object::NumberValue(*columnProperty);
 }
 
-// The scope a script from eval or ScriptCompiler::CompileFunction was compiled
-// in, which the Script doesn't keep.
-struct RecordReplayScriptOuterScope {
+// What a script from eval, the Function constructor or
+// ScriptCompiler::CompileFunction was compiled with, which the Script doesn't
+// keep.
+struct RecordReplayScriptCompileDetails {
   LanguageMode language_mode = LanguageMode::kSloppy;
+  // Only known for the Function constructor. Tells the parser not to declare
+  // the name in the source the constructor puts together.
+  int parameters_end_pos = kNoSourcePosition;
   // Null for the native context.
-  IndirectHandle<ScopeInfo> scope_info;
+  IndirectHandle<ScopeInfo> outer_scope_info;
 };
 
-// By script id, for the scripts compiled in strict code or outside of the
-// native context.
-static std::unordered_map<int, RecordReplayScriptOuterScope>*
-    gRecordReplayScriptOuterScopes;
+// By script id, for the scripts which have any of it.
+static std::unordered_map<int, RecordReplayScriptCompileDetails>*
+    gRecordReplayScriptCompileDetails;
 
-void RecordReplaySetScriptOuterScope(
+void RecordReplaySetScriptCompileDetails(
     Isolate* isolate, int script_id, LanguageMode language_mode,
+    int parameters_end_pos,
     MaybeDirectHandle<ScopeInfo> maybe_outer_scope_info) {
   if (!recordreplay::IsReplaying() || !IsMainThread()) {
     return;
   }
   DirectHandle<ScopeInfo> outer_scope_info;
   if (!maybe_outer_scope_info.ToHandle(&outer_scope_info) &&
-      is_sloppy(language_mode)) {
+      is_sloppy(language_mode) && parameters_end_pos == kNoSourcePosition) {
     return;
   }
-  if (!gRecordReplayScriptOuterScopes) {
-    gRecordReplayScriptOuterScopes =
-        new std::unordered_map<int, RecordReplayScriptOuterScope>();
+  if (!gRecordReplayScriptCompileDetails) {
+    gRecordReplayScriptCompileDetails =
+        new std::unordered_map<int, RecordReplayScriptCompileDetails>();
   }
-  RecordReplayScriptOuterScope& scope =
-      (*gRecordReplayScriptOuterScopes)[script_id];
-  scope.language_mode = language_mode;
+  RecordReplayScriptCompileDetails& details =
+      (*gRecordReplayScriptCompileDetails)[script_id];
+  details.language_mode = language_mode;
+  details.parameters_end_pos = parameters_end_pos;
   if (!outer_scope_info.is_null()) {
     // Never released, like the scripts in gRecordReplayScripts.
-    scope.scope_info = isolate->global_handles()->Create(*outer_scope_info);
+    details.outer_scope_info =
+        isolate->global_handles()->Create(*outer_scope_info);
   }
 }
 
 // Like CompileTopLevel, but also for scripts from eval, the Function
 // constructor and ScriptCompiler::CompileFunction, which compiles CommonJS
-// modules. Those have to be compiled in the scope info of their first compile
-// and not an equal one, because the compiler tells the script's own scopes from
-// the outer ones by identity when it reuses the scope infos of functions that
-// are still alive.
+// modules. Those have to be compiled as they first were, for the source to
+// parse and to get the same breakpoints.
 static bool RecordReplayRecompileTopLevel(Isolate* isolate,
                                           Handle<Script> script) {
   UnoptimizedCompileState compile_state;
@@ -3622,18 +3626,21 @@ static bool RecordReplayRecompileTopLevel(Isolate* isolate,
     flags.set_is_eval(true);
   }
 
+  int parameters_end_pos = kNoSourcePosition;
   MaybeDirectHandle<ScopeInfo> maybe_outer_scope_info;
-  if (gRecordReplayScriptOuterScopes) {
-    auto iter = gRecordReplayScriptOuterScopes->find(script->id());
-    if (iter != gRecordReplayScriptOuterScopes->end()) {
+  if (gRecordReplayScriptCompileDetails) {
+    auto iter = gRecordReplayScriptCompileDetails->find(script->id());
+    if (iter != gRecordReplayScriptCompileDetails->end()) {
       flags.set_outer_language_mode(iter->second.language_mode);
-      if (!iter->second.scope_info.is_null()) {
-        maybe_outer_scope_info = iter->second.scope_info;
+      parameters_end_pos = iter->second.parameters_end_pos;
+      if (!iter->second.outer_scope_info.is_null()) {
+        maybe_outer_scope_info = iter->second.outer_scope_info;
       }
     }
   }
 
   ParseInfo parse_info(isolate, flags, &compile_state, &reusable_state);
+  parse_info.set_parameters_end_pos(parameters_end_pos);
   IsCompiledScope is_compiled_scope;
   if (Compiler::RecordReplayCompileToplevel(&parse_info, script,
                                             maybe_outer_scope_info, isolate,
