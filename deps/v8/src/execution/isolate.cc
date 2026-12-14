@@ -6416,7 +6416,7 @@ bool Isolate::Init(SnapshotData* startup_snapshot_data,
   // Once the roots exist, so that the flag and the promise hook protector are
   // updated together: optimized code must not inline promise operations that
   // would skip the hook.
-  if (recordreplay::DependencyGraphInstrumented()) {
+  if (RecordReplayDependencyGraph::ReportsPromises()) {
     PromiseHookStateUpdated();
   }
 
@@ -7007,15 +7007,14 @@ void Isolate::UpdatePromiseHookProtector() {
 }
 
 void Isolate::PromiseHookStateUpdated() {
-  // Main thread isolates force the isolate promise hook while
-  // recordreplay::DependencyGraphInstrumented(), so that promise builtins take
-  // the runtime paths that call it. That changes which paths they take, so the
-  // value is the one the recording was made with, even where the driver
-  // disables the dependency-graph feature only when replaying.
+  // The promise hook is forced only while promises are reported, so promises
+  // keep their fast paths while recording. A replay then takes other builtin
+  // paths than the recording did, which must not differ in recorded events or
+  // in what the program observes.
   promise_hook_flags_ =
       (promise_hook_flags_ & PromiseHookFields::HasContextPromiseHook::kMask) |
       PromiseHookFields::HasIsolatePromiseHook::encode(
-          promise_hook_ || recordreplay::DependencyGraphInstrumented()) |
+          promise_hook_ || RecordReplayDependencyGraph::ReportsPromises()) |
       PromiseHookFields::HasAsyncEventDelegate::encode(async_event_delegate_) |
       PromiseHookFields::IsDebugActive::encode(debug()->is_active());
 
@@ -7482,7 +7481,7 @@ void Isolate::RunPromiseHook(PromiseHookType type,
     RecordReplayDependencyGraph::OnPromiseHook(this, type, promise, parent);
   }
   // Without an embedder hook, the flag is set by
-  // recordreplay::DependencyGraphInstrumented().
+  // RecordReplayDependencyGraph::ReportsPromises().
   if (!promise_hook_) return;
   promise_hook_(type, v8::Utils::ToLocal(promise), v8::Utils::ToLocal(parent));
 }
