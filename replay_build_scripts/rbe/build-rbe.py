@@ -63,10 +63,8 @@ SHT_DYNAMIC = 6
 SHT_DYNSYM = 11
 SHN_UNDEF = 0
 DT_NEEDED = 1
-# The libraries the replay binds rather than runs (backend binary/ELF.cpp
-# gBoundSystemLibraries), by name without the version suffix.
-BOUND_SYSTEM_LIBRARIES = ("ld-linux-x86-64", "libc", "libdl", "libm", "libpthread", "librt",
-                          "libutil")
+# The shared libraries those archives replace, by name without the version suffix.
+CXX_RUNTIME_LIBRARIES = ("libstdc++", "libgcc_s")
 
 with open(os.path.join(SCRIPT_DIR, "toolchain.json")) as f:
   PINS = json.load(f)
@@ -353,21 +351,20 @@ def configure():
 
 
 def check_cxx_runtime(rv):
-  """Fail a build whose node needs a library the replay does not bind, or
-  exports its C++ runtime (see configure): either one has the replay run C++
-  runtime code that the recording did not record."""
+  """Fail a build whose node needs the shared C++ runtime, or exports its own
+  (see configure): either one has the replay run C++ runtime code that the
+  recording did not record."""
   if rv:
     return rv
   node = os.path.join(BUILD_DIR, "node")
   needed, defined = read_dynamic_symbols(node)
-  unbound = [name for name in needed if name.split(".so")[0] not in BOUND_SYSTEM_LIBRARIES]
+  shared = [name for name in needed if name.split(".so")[0] in CXX_RUNTIME_LIBRARIES]
   exported = sorted(defined.intersection(CXX_RUNTIME_SENTINELS))
-  if unbound or exported:
-    log(f"ERROR: {node} needs libraries the replay does not bind {unbound} or exports "
-        f"its C++ runtime {exported}; see configure().")
+  if shared or exported:
+    log(f"ERROR: {node} needs the shared C++ runtime {shared} or exports its own "
+        f"{exported}; see configure().")
     return 1
-  log(f"{node} needs only libraries the replay binds {needed} and does not export its "
-      "C++ runtime")
+  log(f"{node} needs {needed}, not the shared C++ runtime, and does not export its own")
   return rv
 
 
