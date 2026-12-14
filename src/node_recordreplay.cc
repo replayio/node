@@ -363,8 +363,13 @@ static const char* const kSeaConfigOptions[] = {"--build-sea",
 
 // Whether the SEA config at `path` sets "useSnapshot", as
 // sea::ParseSingleExecutableConfig reads it. Errors are left to that parse to
-// report: a config it rejects builds nothing.
+// report: a config it rejects builds nothing. Only a regular file is read: a
+// pipe (/dev/stdin, <(...)) read here would be empty for that parse.
 static bool SeaConfigUsesSnapshot(const char* path) {
+  std::error_code error;
+  if (!std::filesystem::is_regular_file(path, error)) {
+    return false;
+  }
   std::string config;
   if (ReadFileSync(path, &config) != 0) {
     return false;
