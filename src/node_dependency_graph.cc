@@ -27,6 +27,9 @@ namespace {
 // A node's JSON: {"kind":kind, ...fields}.
 template <typename... Fields>
 std::string NodeJson(std::string_view kind, const Fields&... fields) {
+  // Replay-only (DependencyGraphEnabled): the recording has no events for the
+  // calls libstdc++ makes here, e.g. the locale's pthread_once.
+  v8::replayio::AutoPassThroughEvents pass_through;
   std::ostringstream out;
   out << std::setprecision(std::numeric_limits<double>::max_digits10);
   JSONWriter writer(out, true);
