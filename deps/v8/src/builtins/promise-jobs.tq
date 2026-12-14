@@ -8,6 +8,7 @@
 namespace promise {
 extern macro IsJSPromiseMap(Map): bool;
 extern macro NeedsAnyPromiseHooks(): bool;
+extern macro RecordReplayOnlyReportsPromises(): bool;
 
 // https://tc39.es/ecma262/#sec-promiseresolvethenablejob
 transitioning builtin PromiseResolveThenableJob(
@@ -55,6 +56,16 @@ transitioning builtin PromiseResolveThenableJob(
     //   promise_to_resolve)
     //
     // which performs exactly the same (observable) steps.
+    return PerformPromiseThen(
+        UnsafeCast<JSPromise>(thenable), UndefinedConstant(),
+        UndefinedConstant(), promiseToResolve);
+  } else if (
+      RecordReplayOnlyReportsPromises() && TaggedEqual(then, promiseThen) &&
+      IsJSPromiseMap(thenableMap) &&
+      IsPromiseSpeciesLookupChainIntact(nativeContext, thenableMap)) {
+    // Reporting promises to the Replay dependency graph doesn't disable the
+    // optimization above, which then reports the temporary promise it skips.
+    runtime::RecordReplayReportThenableJobShortcut(promiseToResolve, thenable);
     return PerformPromiseThen(
         UnsafeCast<JSPromise>(thenable), UndefinedConstant(),
         UndefinedConstant(), promiseToResolve);

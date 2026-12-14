@@ -7,6 +7,7 @@
 #include "src/execution/arguments-inl.h"
 #include "src/execution/microtask-queue.h"
 #include "src/objects/js-promise-inl.h"
+#include "src/replay/dependency-graph.h"
 
 namespace v8 {
 namespace internal {
@@ -92,6 +93,9 @@ RUNTIME_FUNCTION(Runtime_PromiseHookBefore) {
   if (IsJSPromise(*promise)) {
     isolate->OnPromiseBefore(Cast<JSPromise>(promise));
     RETURN_FAILURE_IF_EXCEPTION(isolate);
+  } else if (RecordReplayDependencyGraph::IsThrowaway(isolate, *promise)) {
+    RecordReplayDependencyGraph::OnThrowawayHook(
+        isolate, PromiseHookType::kBefore, promise);
   }
   return ReadOnlyRoots(isolate).undefined_value();
 }
@@ -103,7 +107,30 @@ RUNTIME_FUNCTION(Runtime_PromiseHookAfter) {
   if (IsJSPromise(*promise)) {
     isolate->OnPromiseAfter(Cast<JSPromise>(promise));
     RETURN_FAILURE_IF_EXCEPTION(isolate);
+  } else if (RecordReplayDependencyGraph::IsThrowaway(isolate, *promise)) {
+    RecordReplayDependencyGraph::OnThrowawayHook(
+        isolate, PromiseHookType::kAfter, promise);
   }
+  return ReadOnlyRoots(isolate).undefined_value();
+}
+
+// Called where a reaction on {value} needs no throwaway promise without hooks.
+// For the await of a primitive {value}, {outer_promise} is the promise of the
+// async function, and the wrapper promise of {value} is skipped as well.
+RUNTIME_FUNCTION(Runtime_RecordReplayReportThrowawayPromise) {
+  HandleScope scope(isolate);
+  DCHECK_EQ(2, args.length());
+  return *RecordReplayDependencyGraph::NewThrowawayCapability(
+      isolate, args.at(0), args.at(1));
+}
+
+// Called where resolving {promise} with {thenable} reacts to {thenable}
+// directly, without the temporary promise of calling then().
+RUNTIME_FUNCTION(Runtime_RecordReplayReportThenableJobShortcut) {
+  HandleScope scope(isolate);
+  DCHECK_EQ(2, args.length());
+  RecordReplayDependencyGraph::OnThenableJobShortcut(
+      isolate, args.at<JSPromise>(0), args.at<JSReceiver>(1));
   return ReadOnlyRoots(isolate).undefined_value();
 }
 

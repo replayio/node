@@ -7007,16 +7007,19 @@ void Isolate::UpdatePromiseHookProtector() {
 }
 
 void Isolate::PromiseHookStateUpdated() {
-  // The promise hook is forced only while promises are reported, so promises
-  // keep their fast paths while recording. A replay then takes other builtin
-  // paths than the recording did, which must not differ in recorded events or
-  // in what the program observes.
+  // The promise hook is forced while promises are reported, which is normally
+  // only when replaying. Promise builtins then call the runtime, but must take
+  // the same shortcuts as without the forced hook: skipped promises are
+  // observable through hooks the program enables later. The shortcuts check
+  // RecordReplayForcedIsolatePromiseHook, and report the skipped promises.
   promise_hook_flags_ =
       (promise_hook_flags_ & PromiseHookFields::HasContextPromiseHook::kMask) |
       PromiseHookFields::HasIsolatePromiseHook::encode(
           promise_hook_ || RecordReplayDependencyGraph::ReportsPromises()) |
       PromiseHookFields::HasAsyncEventDelegate::encode(async_event_delegate_) |
-      PromiseHookFields::IsDebugActive::encode(debug()->is_active());
+      PromiseHookFields::IsDebugActive::encode(debug()->is_active()) |
+      PromiseHookFields::RecordReplayForcedIsolatePromiseHook::encode(
+          !promise_hook_ && RecordReplayDependencyGraph::ReportsPromises());
 
   if (promise_hook_flags_ != 0) {
     UpdatePromiseHookProtector();

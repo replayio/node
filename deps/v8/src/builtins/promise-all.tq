@@ -239,7 +239,8 @@ Reject(JSAny) {
       // the PromiseReaction (aka we can pass undefined to
       // PerformPromiseThen), since this is only necessary for DevTools and
       // PromiseHooks.
-      if (promiseResolveFunction != Undefined || NeedsAnyPromiseHooks() ||
+      if (promiseResolveFunction != Undefined ||
+          (NeedsAnyPromiseHooks() && !RecordReplayOnlyReportsPromises()) ||
           IsPromiseSpeciesProtectorCellInvalid() || Is<Smi>(nextValue) ||
           !IsPromiseThenLookupChainIntact(
               nativeContext, UnsafeCast<HeapObject>(nextValue).map)) {
@@ -262,9 +263,15 @@ Reject(JSAny) {
                 context, thenResult, kPromiseHandledBySymbol, promise);
           }
       } else {
+        // Report the chained promise to the Replay dependency graph.
+        let throwaway: PromiseCapability|Undefined = Undefined;
+        if (RecordReplayOnlyReportsPromises()) deferred {
+            throwaway = runtime::RecordReplayReportThrowawayPromise(
+                nextValue, Undefined);
+          }
         PerformPromiseThenImpl(
             UnsafeCast<JSPromise>(nextValue), resolveElementFun,
-            rejectElementFun, Undefined);
+            rejectElementFun, throwaway);
       }
 
       // Set index to index + 1.
