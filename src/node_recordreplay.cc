@@ -393,14 +393,27 @@ static bool SeaConfigUsesSnapshot(const char* path) {
   return use_snapshot;
 }
 
+// Whether `arg` starts with `option`, read as node's option parser reads option
+// names: after the leading "--", `_` is `-` (OptionsParser::Parse,
+// node_options-inl.h).
+static bool OptionNameStartsWith(const char* arg, const char* option) {
+  for (size_t i = 0; option[i]; i++) {
+    char c = i >= 2 && arg[i] == '_' ? '-' : arg[i];
+    if (c != option[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // The config path an argument names when it is `option`, in its --opt=value or
 // --opt value form, else nullptr.
 static const char* OptionValue(int argc, char** argv, int i,
                                const char* option) {
-  size_t length = strlen(option);
-  if (strncmp(argv[i], option, length)) {
+  if (!OptionNameStartsWith(argv[i], option)) {
     return nullptr;
   }
+  size_t length = strlen(option);
   if (argv[i][length] == '=') {
     return argv[i] + length + 1;
   }
@@ -421,7 +434,7 @@ static bool BuildingStartupSnapshot(int argc, char** argv) {
   for (int i = 1; i < argc; i++) {
     // Covers --build-snapshot-config, which implies --build-snapshot, in both
     // its --opt=value and --opt value forms.
-    if (!strncmp(argv[i], "--build-snapshot", strlen("--build-snapshot"))) {
+    if (OptionNameStartsWith(argv[i], "--build-snapshot")) {
       return true;
     }
     for (const char* option : kSeaConfigOptions) {
