@@ -4445,10 +4445,11 @@ MaybeDirectHandle<JSFunction> Compiler::GetWrappedFunction(
         consuming_code_cache_succeeded = true;
         // Promote to per-isolate compilation cache.
         compilation_cache->PutScript(source, language_mode, result);
-        if (!IsNativeContext(*context)) {
+        if (result->HasOuterScopeInfo()) {
           RecordReplaySetScriptCompileDetails(
               isolate, Cast<Script>(result->script())->id(), language_mode,
-              kNoSourcePosition, direct_handle(context->scope_info(), isolate));
+              kNoSourcePosition,
+              direct_handle(result->GetOuterScopeInfo(), isolate));
         }
       }
     }
