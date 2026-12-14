@@ -5,10 +5,12 @@
 #include "inspector_agent.h"
 #include "node.h"
 #include "node_external_reference.h"
+#include "node_file_utils.h"
 #include "node_internals.h"
 #include "node_url.h"
 #include "path.h"
 #include "replayio.h"
+#include "simdjson.h"
 #include "util-inl.h"
 #include "v8-inspector.h"
 #include "v8.h"
@@ -23,6 +25,7 @@
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 static const char* AnnotationHookJSName = "recordreplay.annotationHook";
@@ -352,18 +355,80 @@ void ApplyRecordReplayCpuFeatures() {
   V8::SetFlagsFromString(kFlags, sizeof(kFlags) - 1);
 }
 
+// The options that build a single executable application from the config they
+// name. A config with "useSnapshot" builds a V8 startup snapshot in this
+// process (sea::GenerateSnapshotForSEA).
+static const char* const kSeaConfigOptions[] = {"--build-sea",
+                                                "--experimental-sea-config"};
+
+// Whether the SEA config at `path` sets "useSnapshot", as
+// sea::ParseSingleExecutableConfig reads it. Errors are left to that parse to
+// report: a config it rejects builds nothing.
+static bool SeaConfigUsesSnapshot(const char* path) {
+  std::string config;
+  if (ReadFileSync(path, &config) != 0) {
+    return false;
+  }
+  simdjson::ondemand::parser parser;
+  simdjson::ondemand::document document;
+  simdjson::ondemand::object object;
+  if (parser.iterate(simdjson::pad(config)).get(document) ||
+      document.get_object().get(object)) {
+    return false;
+  }
+  bool use_snapshot = false;
+  for (auto field : object) {
+    std::string_view key;
+    if (field.unescaped_key().get(key)) {
+      return false;
+    }
+    if (key == "useSnapshot") {
+      bool value;
+      if (field.value().get_bool().get(value)) {
+        return false;
+      }
+      use_snapshot |= value;
+    }
+  }
+  return use_snapshot;
+}
+
+// The config path an argument names when it is `option`, in its --opt=value or
+// --opt value form, else nullptr.
+static const char* OptionValue(int argc, char** argv, int i,
+                               const char* option) {
+  size_t length = strlen(option);
+  if (strncmp(argv[i], option, length)) {
+    return nullptr;
+  }
+  if (argv[i][length] == '=') {
+    return argv[i] + length + 1;
+  }
+  if (argv[i][length] == '\0' && i + 1 < argc) {
+    return argv[i + 1];
+  }
+  return nullptr;
+}
+
 // Whether the command line asks node to build a V8 startup snapshot, which is
-// not recorded (see InitializeRecordReplay). --build-snapshot and
-// --build-snapshot-config are not allowed in NODE_OPTIONS, so the command line
-// is their only source, and node only parses it later: this runs before the
-// driver rewrites the arguments for a replay. Every argument is looked at, so a
-// program whose own arguments contain --build-snapshot is not recorded either.
+// not recorded (see InitializeRecordReplay). --build-snapshot,
+// --build-snapshot-config and the SEA options are not allowed in NODE_OPTIONS,
+// so the command line is their only source, and node only parses it later:
+// this runs before the driver rewrites the arguments for a replay. Every
+// argument is looked at, so a program whose own arguments contain them is not
+// recorded either.
 static bool BuildingStartupSnapshot(int argc, char** argv) {
   for (int i = 1; i < argc; i++) {
     // Covers --build-snapshot-config, which implies --build-snapshot, in both
     // its --opt=value and --opt value forms.
     if (!strncmp(argv[i], "--build-snapshot", strlen("--build-snapshot"))) {
       return true;
+    }
+    for (const char* option : kSeaConfigOptions) {
+      const char* config = OptionValue(argc, argv, i, option);
+      if (config && SeaConfigUsesSnapshot(config)) {
+        return true;
+      }
     }
   }
   return false;
