@@ -3567,6 +3567,86 @@ static void DecodeLocationProperty(Isolate* isolate, Handle<Object> params,
   *column = Object::NumberValue(*columnProperty);
 }
 
+// The scope a script from eval or ScriptCompiler::CompileFunction was compiled
+// in, which the Script doesn't keep.
+struct RecordReplayScriptOuterScope {
+  LanguageMode language_mode = LanguageMode::kSloppy;
+  // Null for the native context.
+  IndirectHandle<ScopeInfo> scope_info;
+};
+
+// By script id, for the scripts compiled in strict code or outside of the
+// native context.
+static std::unordered_map<int, RecordReplayScriptOuterScope>*
+    gRecordReplayScriptOuterScopes;
+
+void RecordReplaySetScriptOuterScope(
+    Isolate* isolate, int script_id, LanguageMode language_mode,
+    MaybeDirectHandle<ScopeInfo> maybe_outer_scope_info) {
+  if (!recordreplay::IsReplaying() || !IsMainThread()) {
+    return;
+  }
+  DirectHandle<ScopeInfo> outer_scope_info;
+  if (!maybe_outer_scope_info.ToHandle(&outer_scope_info) &&
+      is_sloppy(language_mode)) {
+    return;
+  }
+  if (!gRecordReplayScriptOuterScopes) {
+    gRecordReplayScriptOuterScopes =
+        new std::unordered_map<int, RecordReplayScriptOuterScope>();
+  }
+  RecordReplayScriptOuterScope& scope =
+      (*gRecordReplayScriptOuterScopes)[script_id];
+  scope.language_mode = language_mode;
+  if (!outer_scope_info.is_null()) {
+    // Never released, like the scripts in gRecordReplayScripts.
+    scope.scope_info = isolate->global_handles()->Create(*outer_scope_info);
+  }
+}
+
+// Like CompileTopLevel, but also for scripts from eval, the Function
+// constructor and ScriptCompiler::CompileFunction, which compiles CommonJS
+// modules. Those have to be compiled in the scope info of their first compile
+// and not an equal one, because the compiler tells the script's own scopes from
+// the outer ones by identity when it reuses the scope infos of functions that
+// are still alive.
+static bool RecordReplayRecompileTopLevel(Isolate* isolate,
+                                          Handle<Script> script) {
+  UnoptimizedCompileState compile_state;
+  ReusableUnoptimizedCompileState reusable_state(isolate);
+  UnoptimizedCompileFlags flags =
+      UnoptimizedCompileFlags::ForScriptCompile(isolate, *script);
+  flags.set_is_reparse(true);
+  if (script->is_wrapped()) {
+    // As in Compiler::GetWrappedFunction.
+    flags.set_is_eval(true);
+  }
+
+  MaybeDirectHandle<ScopeInfo> maybe_outer_scope_info;
+  if (gRecordReplayScriptOuterScopes) {
+    auto iter = gRecordReplayScriptOuterScopes->find(script->id());
+    if (iter != gRecordReplayScriptOuterScopes->end()) {
+      flags.set_outer_language_mode(iter->second.language_mode);
+      if (!iter->second.scope_info.is_null()) {
+        maybe_outer_scope_info = iter->second.scope_info;
+      }
+    }
+  }
+
+  ParseInfo parse_info(isolate, flags, &compile_state, &reusable_state);
+  IsCompiledScope is_compiled_scope;
+  if (Compiler::RecordReplayCompileToplevel(&parse_info, script,
+                                            maybe_outer_scope_info, isolate,
+                                            &is_compiled_scope)
+          .is_null()) {
+    if (isolate->has_exception()) {
+      isolate->clear_exception();
+    }
+    return false;
+  }
+  return true;
+}
+
 static void ForEachInstrumentationOp(Isolate* isolate, Handle<Script> script,
                                      std::function<void(Handle<SharedFunctionInfo>,
                                                         int, bool)> aCallback) {
@@ -3586,7 +3666,8 @@ static void ForEachInstrumentationOp(Isolate* isolate, Handle<Script> script,
 
     // The GC collects the top-level function once nothing references it, and
     // with it the functions only its bytecode referenced. Recompiling it
-    // recreates them, as Debug::FindSharedFunctionInfosIntersectingRange does.
+    // recreates them, as Debug::FindSharedFunctionInfosIntersectingRange does
+    // for host scripts.
     if (!tried_top_level_compile && script->infos()->length() > 0) {
       Tagged<MaybeObject> top_level =
           script->infos()->get(kFunctionLiteralIdTopLevel);
@@ -3594,7 +3675,7 @@ static void ForEachInstrumentationOp(Isolate* isolate, Handle<Script> script,
       if (!top_level.GetHeapObject(&heap_object) ||
           IsUndefined(heap_object)) {
         tried_top_level_compile = true;
-        if (CompileTopLevel(isolate, script)) continue;
+        if (RecordReplayRecompileTopLevel(isolate, script)) continue;
         recordreplay::Warning("PossibleBreakpointsTopLevelCompileFailed",
                               {{"scriptId", script->id()}});
       }
@@ -3625,6 +3706,13 @@ static void ForEachInstrumentationOp(Isolate* isolate, Handle<Script> script,
     // Build the final locations.
     for (const auto& candidate : candidates) {
       if (!candidate->HasBytecodeArray()) {
+        continue;
+      }
+      // The top level of a script from ScriptCompiler::CompileFunction never
+      // runs, as only the function it wraps the source in is called. Its
+      // breakpoint would have the function id and offset of that function's
+      // first one.
+      if (script->is_wrapped() && candidate->is_toplevel()) {
         continue;
       }
       Handle<BytecodeArray> bytecode(candidate->GetBytecodeArray(isolate), isolate);

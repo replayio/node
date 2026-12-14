@@ -85,6 +85,9 @@ namespace internal {
 
 extern bool RecordReplayIgnoreScriptByURL(const char* url);
 extern MaybeHandle<Script> MaybeGetScript(Isolate* isolate, int script_id);
+extern void RecordReplaySetScriptOuterScope(
+    Isolate* isolate, int script_id, LanguageMode language_mode,
+    MaybeDirectHandle<ScopeInfo> maybe_outer_scope_info);
 
 // Whether the replay can find the script with this id, for a compilation
 // cache hit on it to be recorded. On the main thread these are the scripts
@@ -3316,6 +3319,16 @@ MaybeHandle<SharedFunctionInfo> Compiler::CompileToplevel(
 }
 
 // static
+MaybeHandle<SharedFunctionInfo> Compiler::RecordReplayCompileToplevel(
+    ParseInfo* parse_info, Handle<Script> script,
+    MaybeDirectHandle<ScopeInfo> maybe_outer_scope_info, Isolate* isolate,
+    IsCompiledScope* is_compiled_scope) {
+  return v8::internal::CompileToplevel(parse_info, script,
+                                       maybe_outer_scope_info, isolate,
+                                       is_compiled_scope);
+}
+
+// static
 bool Compiler::FinalizeBackgroundCompileTask(BackgroundCompileTask* task,
                                              Isolate* isolate,
                                              ClearExceptionFlag flag) {
@@ -3504,6 +3517,8 @@ MaybeDirectHandle<JSFunction> Compiler::GetFunctionFromEval(
       }
     }
     script->set_eval_from_position(eval_position);
+    RecordReplaySetScriptOuterScope(isolate, script->id(), language_mode,
+                                    maybe_outer_scope_info);
 
     if (!v8::internal::CompileToplevel(&parse_info, script,
                                        maybe_outer_scope_info, isolate,
@@ -4460,6 +4475,8 @@ MaybeDirectHandle<JSFunction> Compiler::GetWrappedFunction(
     }
     script = NewScript(isolate, &parse_info, source, script_details,
                        NOT_NATIVES_CODE);
+    RecordReplaySetScriptOuterScope(isolate, script->id(), language_mode,
+                                    maybe_outer_scope_info);
 
     DirectHandle<SharedFunctionInfo> top_level;
     maybe_result = v8::internal::CompileToplevel(&parse_info, script,
