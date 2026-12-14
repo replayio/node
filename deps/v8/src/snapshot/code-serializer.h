@@ -31,6 +31,11 @@ class V8_EXPORT_PRIVATE AlignedCachedData {
 
   void Reject() { rejected_ = true; }
 
+  // Set when replaying, for a cache the recording accepted. The flags differ
+  // between the two, so the replay would reject it.
+  bool record_replay_accepted() const { return record_replay_accepted_; }
+  void RecordReplaySetAccepted() { record_replay_accepted_ = true; }
+
   bool HasDataOwnership() const { return owns_data_; }
 
   void AcquireDataOwnership() {
@@ -46,6 +51,7 @@ class V8_EXPORT_PRIVATE AlignedCachedData {
  private:
   bool owns_data_ : 1;
   bool rejected_ : 1;
+  bool record_replay_accepted_ = false;
   const uint8_t* data_;
   int length_;
 };

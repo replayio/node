@@ -10,5 +10,11 @@ bool AreEventsAvailable() {
          !recordreplay::HasDivergedFromRecording();
 }
 
+static const char* gBuildId = "";
+
+void SetBuildId(const char* build_id) { gBuildId = build_id; }
+
+const char* BuildId() { return gBuildId; }
+
 }  // namespace replayio
 }  // namespace v8

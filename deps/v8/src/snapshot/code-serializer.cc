@@ -24,6 +24,7 @@
 #include "src/objects/shared-function-info.h"
 #include "src/objects/slots.h"
 #include "src/objects/visitors.h"
+#include "src/replay/code-cache.h"
 #include "src/snapshot/object-deserializer.h"
 #include "src/snapshot/snapshot-utils.h"
 #include "src/snapshot/snapshot.h"
@@ -50,6 +51,10 @@ CodeSerializer::CodeSerializer(Isolate* isolate, uint32_t source_hash)
 // static
 ScriptCompiler::CachedData* CodeSerializer::Serialize(
     Isolate* isolate, Handle<SharedFunctionInfo> info) {
+  if (replayio::AreCodeCachesRecorded()) {
+    // Calls this again when recording, with events disallowed.
+    return replayio::RecordReplaySerializeCodeCache(isolate, info);
+  }
   TRACE_EVENT_CALL_STATS_SCOPED(isolate, "v8", "V8.SerializeCode");
   NestedTimedHistogramScope histogram_timer(
       isolate->counters()->compile_serialize());
@@ -865,6 +870,10 @@ SerializedCodeData SerializedCodeData::FromCachedData(
   *rejection_result = scd.SanityCheck(
       Snapshot::ExtractReadOnlySnapshotChecksum(isolate->snapshot_blob()),
       expected_source_hash);
+  if (*rejection_result == SerializedCodeSanityCheckResult::kFlagsMismatch &&
+      cached_data->record_replay_accepted()) {
+    *rejection_result = SerializedCodeSanityCheckResult::kSuccess;
+  }
   if (*rejection_result != SerializedCodeSanityCheckResult::kSuccess) {
     cached_data->Reject();
     return SerializedCodeData(nullptr, 0);

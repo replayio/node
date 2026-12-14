@@ -512,6 +512,7 @@ void InitializeRecordReplay(int* pargc, char*** pargv) {
     gRecordReplayAttach(gBuildId);
     gRecordReplayRecordCommandLineArguments(pargc, pargv);
     v8::recordreplay::SetRecordingOrReplaying(handle);
+    v8::replayio::SetBuildId(gBuildId);
     v8::replayio::SetScriptNameToURL(inspector::RecordReplayScriptNameToURL);
 
     if (gRecordReplaySaveRecording) {

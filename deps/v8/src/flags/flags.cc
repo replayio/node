@@ -25,6 +25,7 @@
 #include "src/codegen/cpu-features.h"
 #include "src/flags/flags-impl.h"
 #include "src/logging/tracing-flags.h"
+#include "src/replay/replayio.h"
 #include "src/tracing/tracing-category-observer.h"
 #include "src/utils/allocation.h"
 #include "src/utils/memcopy.h"
@@ -486,6 +487,11 @@ uint32_t ComputeFlagListHash() {
   if (DEBUG_BOOL) modified_args_as_string << "debug";
   if (base::FPU::GetFlushDenormals()) {
     modified_args_as_string << "flush-denormals";
+  }
+  if (recordreplay::IsRecordingOrReplaying()) {
+    // Builds with the same V8 version can differ in the bytecode they compile
+    // when recording, so they don't take each other's code caches.
+    modified_args_as_string << replayio::BuildId();
   }
 
 #ifdef DEBUG
@@ -1346,6 +1352,15 @@ uint32_t FlagList::Hash() {
   // The hash is recorded when it is read, not when it is computed: the driver
   // applies its heap limit on one side only, which recomputes it on that side
   // only, while reads come from the program and happen the same on both.
+  //
+  // Other threads can't tell when the main thread recorded it, so they record
+  // every read.
+  if (recordreplay::IsRecordingOrReplaying() && !IsMainThread() &&
+      replayio::AreEventsAvailable()) {
+    return static_cast<uint32_t>(recordreplay::RecordReplayValue(
+        "FlagList::Hash.OtherThread",
+        flag_hash.load(std::memory_order_relaxed)));
+  }
   if (!flag_hash_recorded && recordreplay::IsRecordingOrReplaying() &&
       IsMainThread() && !recordreplay::AreEventsDisallowed("FlagList::Hash") &&
       !recordreplay::AreEventsPassedThrough("FlagList::Hash")) {
