@@ -212,8 +212,9 @@ void MainThreadInterface::Post(std::unique_ptr<Request> request) {
   // interface is dispatched right away, in its own queue: Replay's own session
   // makes some only when replaying, with events disallowed, so they must not
   // touch requests_, its lock or the dispatch state requests from other threads
-  // use. Those, e.g. from the IO thread of a client connected with --inspect or
-  // from a worker's session on the main thread, are only dispatched by the
+  // use. Those, e.g. from the IO thread of a client connected with --inspect,
+  // from a worker's session on the main thread or from a worker announcing its
+  // start or finish (ParentInspectorHandle), are only dispatched by the
   // interrupt below, which V8 runs where the progress counter next advances
   // when recording, and at the same point when replaying. Requests the main
   // thread makes to a worker's interface (e.g. replies to that worker's
