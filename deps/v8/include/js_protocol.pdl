@@ -580,6 +580,8 @@ domain Debugger
     parameters
       # Maximum number of frame locations to return
       optional number maxFrames
+      # Return only the first non-ignored location for Replay's own session.
+      optional boolean replayTopFrame
     returns
       array of Location frameLocations
 
