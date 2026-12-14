@@ -717,7 +717,12 @@ void* SigintWatchdogHelper::RunSigintWatchdog(void* arg) {
   // Inside the helper thread.
   bool is_stopping;
   do {
-    uv_sem_wait(&instance.sem_);
+    // HandleSignal() posts the semaphore from a signal handler, which doesn't
+    // run when replaying. Every wakeup is recorded instead, and reading it back
+    // blocks this thread until the replay gets to it. The mutexes order what
+    // the thread then does against the others.
+    if (!v8::recordreplay::IsReplaying()) uv_sem_wait(&instance.sem_);
+    v8::recordreplay::RecordReplayValue("SigintWatchdogHelper.wakeup", 0);
     is_stopping = InformWatchdogsAboutSignal();
   } while (!is_stopping);
 
