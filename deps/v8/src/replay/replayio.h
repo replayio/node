@@ -8,6 +8,10 @@ namespace replayio {
 // and ids handed out consistently.
 bool AreEventsAvailable();
 
+// Whether this thread is in an AutoConsumeBuiltinCodeCache scope while
+// recording or replaying.
+bool IsConsumingBuiltinCodeCache();
+
 }  // namespace replayio
 }  // namespace v8
 

@@ -183,6 +183,26 @@ V8_EXPORT std::vector<SourceMappedScript> GetSourceMappedScripts(
 using ScriptNameToURL = std::string (*)(const std::string& name);
 V8_EXPORT void SetScriptNameToURL(ScriptNameToURL callback);
 
+// Entered by the embedder to compile one of its own built-in scripts from a
+// code cache which was made without recording. V8 rejects a cache made with
+// other flags, and recording and replaying change some. That has to stay so
+// for the program's scripts, as bytecode compiled without recording doesn't
+// advance the progress counter. Built-in scripts never do, so for them this
+// scope leaves the flags which recording and replaying change out of the check
+// (see FlagList::RecordReplayBuiltinCodeCacheHash).
+class V8_EXPORT AutoConsumeBuiltinCodeCache {
+ public:
+  AutoConsumeBuiltinCodeCache();
+  ~AutoConsumeBuiltinCodeCache();
+
+  AutoConsumeBuiltinCodeCache(const AutoConsumeBuiltinCodeCache&) = delete;
+  AutoConsumeBuiltinCodeCache& operator=(const AutoConsumeBuiltinCodeCache&) =
+      delete;
+
+ private:
+  bool previous_;
+};
+
 }  // namespace replayio
 }  // namespace v8
 

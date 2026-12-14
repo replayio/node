@@ -10,5 +10,18 @@ bool AreEventsAvailable() {
          !recordreplay::HasDivergedFromRecording();
 }
 
+static thread_local bool gConsumingBuiltinCodeCache = false;
+
+AutoConsumeBuiltinCodeCache::AutoConsumeBuiltinCodeCache()
+    : previous_(gConsumingBuiltinCodeCache) {
+  gConsumingBuiltinCodeCache = recordreplay::IsRecordingOrReplaying();
+}
+
+AutoConsumeBuiltinCodeCache::~AutoConsumeBuiltinCodeCache() {
+  gConsumingBuiltinCodeCache = previous_;
+}
+
+bool IsConsumingBuiltinCodeCache() { return gConsumingBuiltinCodeCache; }
+
 }  // namespace replayio
 }  // namespace v8

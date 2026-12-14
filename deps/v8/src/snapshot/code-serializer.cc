@@ -24,6 +24,7 @@
 #include "src/objects/shared-function-info.h"
 #include "src/objects/slots.h"
 #include "src/objects/visitors.h"
+#include "src/replay/replayio.h"
 #include "src/snapshot/object-deserializer.h"
 #include "src/snapshot/snapshot-utils.h"
 #include "src/snapshot/snapshot.h"
@@ -797,7 +798,9 @@ SerializedCodeSanityCheckResult SerializedCodeData::SanityCheckWithoutSource(
     return SerializedCodeSanityCheckResult::kVersionMismatch;
   }
   uint32_t flags_hash = GetHeaderValue(kFlagHashOffset);
-  if (flags_hash != FlagList::Hash()) {
+  if (flags_hash != (replayio::IsConsumingBuiltinCodeCache()
+                         ? FlagList::RecordReplayBuiltinCodeCacheHash()
+                         : FlagList::Hash())) {
     return SerializedCodeSanityCheckResult::kFlagsMismatch;
   }
   uint32_t ro_snapshot_checksum =
