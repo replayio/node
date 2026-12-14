@@ -1832,7 +1832,7 @@ Response V8DebuggerAgentImpl::getCallFrames(
 }
 
 Response V8DebuggerAgentImpl::getFrameLocations(
-    std::optional<double> maxFrames,
+    std::optional<double> maxFrames, std::optional<bool> replayTopFrame,
     std::unique_ptr<Array<protocol::Debugger::Location>>* result) {
   if (!isPaused()) {
     *result = std::make_unique<Array<protocol::Debugger::Location>>();
@@ -1841,25 +1841,32 @@ Response V8DebuggerAgentImpl::getFrameLocations(
   v8::HandleScope handles(m_isolate);
   *result = std::make_unique<Array<protocol::Debugger::Location>>();
   auto iterator = v8::debug::StackTraceIterator::Create(m_isolate);
-  int frameOrdinal = 0;
-  for (; !iterator->Done(); iterator->Advance(), frameOrdinal++) {
+  const bool topFrame = replayOwned() && replayTopFrame.value_or(false);
+  int frameCount = 0;
+  for (; !iterator->Done(); iterator->Advance()) {
     if (!iterator->IsValid()) {
-      *result = std::make_unique<Array<protocol::Debugger::Location>>();
+      (*result)->clear();
       return Response::Success();
     }
-    v8::debug::Location loc = iterator->GetSourceLocation();
-
-    v8::Local<v8::debug::Script> script = iterator->GetScript();
-    std::unique_ptr<protocol::Debugger::Location> location =
-        protocol::Debugger::Location::create()
-            .setScriptId(String16::fromInteger(script->Id()))
-            .setLineNumber(loc.GetLineNumber())
-            .setColumnNumber(loc.GetColumnNumber())
-            .build();
-    (*result)->emplace_back(std::move(location));
-    if ((*result)->size() >= maxFrames.value_or(std::numeric_limits<double>::max())) {
-      break;
+    ++frameCount;
+    if (!topFrame || (*result)->empty()) {
+      int scriptId = iterator->GetScript()->Id();
+      if (topFrame && v8::debug::RecordReplayIgnoreScript(m_isolate, scriptId)) {
+        continue;
+      }
+      v8::debug::Location loc = iterator->GetSourceLocation();
+      (*result)->emplace_back(
+          protocol::Debugger::Location::create()
+              .setScriptId(String16::fromInteger(scriptId))
+              .setLineNumber(loc.GetLineNumber())
+              .setColumnNumber(loc.GetColumnNumber())
+              .build());
     }
+    // An invalid frame discards the whole query. A match in the first ten
+    // frames needs only those ten validated. A deeper match needs the rest
+    // of the stack validated too.
+    if (topFrame && frameCount == 10 && !(*result)->empty()) break;
+    if (maxFrames && (*result)->size() >= *maxFrames) break;
   }
   return Response::Success();
 }
