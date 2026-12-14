@@ -740,6 +740,21 @@ bool DeclarationScope::Analyze(ParseInfo* info) {
         scope, info->ast_value_factory(), info->zone());
   }
 
+  // Replay's own session only looks at frames of instrumented scripts, so the
+  // variables of other scripts are allocated as when recording. Some of their
+  // functions come from the startup snapshot or a code cache, compiled without
+  // forcing any. When V8 flushes the bytecode of one and compiles it again,
+  // its nested functions may still have theirs, which reads the shared
+  // variables from the context slots they had before.
+  if (recordreplay::IsReplaying() && info->flags().record_replay_ignore()) {
+    scope->ForEach([](Scope* inner_scope) -> Iteration {
+      for (Variable* var : inner_scope->locals_) {
+        var->RecordReplayClearForced();
+      }
+      return Iteration::kDescend;
+    });
+  }
+
   if (!scope->AllocateVariables(info)) return false;
   scope->RewriteReplGlobalVariables();
 
