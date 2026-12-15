@@ -96,6 +96,9 @@ class Variable final : public ZoneObject {
     return record_replay_bits_ & kRecordReplayForced;
   }
   void RecordReplaySetForced() { record_replay_bits_ |= kRecordReplayForced; }
+  void RecordReplayClearForced() {
+    record_replay_bits_ &= ~kRecordReplayForced;
+  }
   bool RecordReplayIsUnreferenced() const {
     return record_replay_bits_ & kRecordReplayUnreferenced;
   }
