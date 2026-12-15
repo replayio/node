@@ -12759,9 +12759,10 @@ void recordreplay::NotifyActivity() {
 }
 
 // Called by RecordReplayNotifyActivity bytecodes, which are only emitted when
-// replaying.
+// replaying. The runtime functions behind them can also be called through
+// --allow-natives-syntax, so this checks the mode as well.
 extern "C" void V8RecordReplayNotifyActivity() {
-  gRecordReplayNotifyActivity();
+  recordreplay::NotifyActivity();
 }
 
 uint64_t recordreplay::NewBookmark() {
