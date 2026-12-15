@@ -528,8 +528,9 @@ std::unique_ptr<v8::ScriptCompiler::CachedData> RecordReplayCodeCache(
     std::unique_ptr<v8::ScriptCompiler::CachedData> cached_data,
     bool may_be_passed_back = true);
 
-// Takes the buffer JS is handed with the bytes RecordReplayCodeCache returned.
-// The cache the replay serialized in their place is kept while JS holds it.
+// Takes the buffer JS is handed with the bytes RecordReplayCodeCache returned,
+// before any JS runs. The cache the replay serialized in their place is kept
+// while JS holds the buffer.
 void RecordReplayKeepCodeCacheFor(Environment* env,
                                   v8::Local<v8::Object> buffer);
 

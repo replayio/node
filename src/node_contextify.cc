@@ -1142,8 +1142,11 @@ Maybe<void> StoreCodeCacheResult(
       if (!Buffer::Copy(env,
                         reinterpret_cast<const char*>(new_cached_data->data),
                         new_cached_data->length)
-               .ToLocal(&buf) ||
-          target->Set(context, env->cached_data_string(), buf).IsNothing() ||
+               .ToLocal(&buf)) {
+        return Nothing<void>();
+      }
+      recordreplay::RecordReplayKeepCodeCacheFor(env, buf);
+      if (target->Set(context, env->cached_data_string(), buf).IsNothing() ||
           target
               ->Set(context,
                     env->cached_data_produced_string(),
@@ -1151,7 +1154,6 @@ Maybe<void> StoreCodeCacheResult(
               .IsNothing()) {
         return Nothing<void>();
       }
-      recordreplay::RecordReplayKeepCodeCacheFor(env, buf);
     }
   }
   return JustVoid();

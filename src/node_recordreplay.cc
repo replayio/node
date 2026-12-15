@@ -133,6 +133,7 @@ struct ReplayedCodeCache;
 struct CodeCacheBufferRef {
   ReplayedCodeCache* cache;
   v8::Global<v8::ArrayBuffer> buffer;
+  std::list<CodeCacheBufferRef>::iterator position;
 };
 
 struct ReplayedCodeCache {
@@ -151,11 +152,19 @@ struct ReplayedCodeCache {
 // with those bytes. JS can also pass a copy of the bytes back, so once no such
 // buffer is left the cache is kept further, up to a budget of bytes, past which
 // the oldest go. All are dropped when the thread's environment is torn down,
-// as the replay linker runs no destructors of thread-locals.
+// as the replay linker runs no destructors of thread-locals. Buffers are
+// collected at different times in different replaying processes, so past the
+// budget, whether a copy still finds the replay's cache can differ between
+// them. A buffer whose contents were transferred to another ArrayBuffer counts
+// as dropped.
 struct ReplayedCodeCaches {
   static constexpr size_t kMaxUnreferencedBytes = 64 * 1024 * 1024;
   std::unordered_map<std::string_view, std::unique_ptr<ReplayedCodeCache>>
       by_recorded_bytes;
+  // The cache last serialized, until RecordReplayKeepCodeCacheFor gets the
+  // buffer JS is handed with its recorded bytes. It stays out of the budget
+  // meanwhile, so that nothing evicts it first.
+  std::unique_ptr<ReplayedCodeCache> pending;
   std::list<ReplayedCodeCache*> unreferenced;
   size_t unreferenced_bytes = 0;
 };
@@ -202,20 +211,14 @@ void RememberReplayedCodeCache(const uint8_t* recorded,
                                const uint8_t* replayed,
                                size_t replayed_length) {
   ReplayedCodeCaches* caches = ReplayedCodeCachesOfThisThread();
-  if (caches == nullptr ||
-      caches->by_recorded_bytes.count(std::string_view(
-          reinterpret_cast<const char*>(recorded), recorded_length))) {
+  if (caches == nullptr) {
     return;
   }
-  auto cache = std::make_unique<ReplayedCodeCache>();
-  cache->recorded.assign(reinterpret_cast<const char*>(recorded),
-                         recorded_length);
-  cache->replayed.assign(reinterpret_cast<const char*>(replayed),
-                         replayed_length);
-  ReplayedCodeCache* entry = cache.get();
-  caches->by_recorded_bytes.emplace(entry->recorded, std::move(cache));
-  // Until RecordReplayKeepCodeCacheFor gets the buffer JS is handed.
-  MarkUnreferenced(caches, entry);
+  caches->pending = std::make_unique<ReplayedCodeCache>();
+  caches->pending->recorded.assign(reinterpret_cast<const char*>(recorded),
+                                   recorded_length);
+  caches->pending->replayed.assign(reinterpret_cast<const char*>(replayed),
+                                   replayed_length);
 }
 
 }  // namespace
@@ -261,10 +264,17 @@ void RecordReplayKeepCodeCacheFor(Environment* env,
   if (gReplayedCodeCaches == nullptr || !v8::recordreplay::IsReplaying()) {
     return;
   }
-  auto it = gReplayedCodeCaches->by_recorded_bytes.find(
-      std::string_view(Buffer::Data(buffer), Buffer::Length(buffer)));
+  std::string_view bytes(Buffer::Data(buffer), Buffer::Length(buffer));
+  std::unique_ptr<ReplayedCodeCache> pending =
+      std::move(gReplayedCodeCaches->pending);
+  auto it = gReplayedCodeCaches->by_recorded_bytes.find(bytes);
   if (it == gReplayedCodeCaches->by_recorded_bytes.end()) {
-    return;
+    if (!pending || pending->recorded != bytes) {
+      return;
+    }
+    it = gReplayedCodeCaches->by_recorded_bytes
+             .emplace(pending->recorded, std::move(pending))
+             .first;
   }
   ReplayedCodeCache* cache = it->second.get();
   if (cache->unreferenced) {
@@ -274,6 +284,7 @@ void RecordReplayKeepCodeCacheFor(Environment* env,
   }
   CodeCacheBufferRef& ref = cache->buffers.emplace_back();
   ref.cache = cache;
+  ref.position = std::prev(cache->buffers.end());
   ref.buffer.Reset(env->isolate(), buffer.As<v8::Uint8Array>()->Buffer());
   ref.buffer.SetWeak(
       &ref,
@@ -281,8 +292,7 @@ void RecordReplayKeepCodeCacheFor(Environment* env,
         CodeCacheBufferRef* ref = info.GetParameter();
         ReplayedCodeCache* cache = ref->cache;
         ref->buffer.Reset();
-        cache->buffers.remove_if(
-            [ref](const CodeCacheBufferRef& other) { return &other == ref; });
+        cache->buffers.erase(ref->position);
         if (cache->buffers.empty()) {
           MarkUnreferenced(gReplayedCodeCaches, cache);
         }
