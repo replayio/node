@@ -86,10 +86,9 @@ TNode<Object> AsyncBuiltinsAssembler::Await(TNode<Context> context,
   // TODO(yagiznizipli): This fast path could potentially be extended to
   // non-primitive non-thenables as well (e.g., plain objects with known maps
   // where we can verify no "then" property exists).
-  TVARIABLE(HeapObject, var_fast_throwaway, UndefinedConstant());
-  Label if_non_thenable_fast_path(this, &var_fast_throwaway),
-      if_thenable_slow_path(this), done(this),
-      if_record_replay_reports(this, Label::kDeferred);
+  Label if_non_thenable_fast_path(this), if_thenable_slow_path(this),
+      done(this);
+  Label if_record_replay_reports(this, Label::kDeferred);
   TVARIABLE(Object, var_result);
   {
     TNode<Uint32T> promiseHookFlags = PromiseHookFlags();
@@ -120,10 +119,14 @@ TNode<Object> AsyncBuiltinsAssembler::Await(TNode<Context> context,
       Branch(IsJSReceiver(CAST(value)), &if_thenable_slow_path,
              &if_non_thenable);
       BIND(&if_non_thenable);
-      var_fast_throwaway = CAST(
-          CallRuntime(Runtime::kRecordReplayReportThrowawayPromise,
-                      native_context, value, outer_promise));
-      Goto(&if_non_thenable_fast_path);
+      TNode<HeapObject> throwaway =
+          CAST(CallRuntime(Runtime::kRecordReplayReportThrowawayPromise,
+                           native_context, value, outer_promise));
+      auto [on_resolve, on_reject] = get_closures(native_context);
+      CallBuiltin(Builtin::kAsyncAwaitNonThenableFastPath, native_context,
+                  value, on_resolve, throwaway);
+      var_result = UndefinedConstant();
+      Goto(&done);
     }
   }
 
@@ -134,7 +137,7 @@ TNode<Object> AsyncBuiltinsAssembler::Await(TNode<Context> context,
     // Directly enqueue a microtask for the non-thenable value.
     // We pass Undefined as throwaway since no hooks are enabled.
     CallBuiltin(Builtin::kAsyncAwaitNonThenableFastPath, native_context, value,
-                on_resolve, var_fast_throwaway.value());
+                on_resolve, UndefinedConstant());
     // Return undefined - the caller will handle the actual return value.
     // This matches what PerformPromiseThen returns for the throwaway promise.
     var_result = UndefinedConstant();

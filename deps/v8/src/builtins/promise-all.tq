@@ -239,11 +239,26 @@ Reject(JSAny) {
       // the PromiseReaction (aka we can pass undefined to
       // PerformPromiseThen), since this is only necessary for DevTools and
       // PromiseHooks.
-      if (promiseResolveFunction != Undefined ||
-          (NeedsAnyPromiseHooks() && !RecordReplayOnlyReportsPromises()) ||
+      if (promiseResolveFunction != Undefined || NeedsAnyPromiseHooks() ||
           IsPromiseSpeciesProtectorCellInvalid() || Is<Smi>(nextValue) ||
           !IsPromiseThenLookupChainIntact(
               nativeContext, UnsafeCast<HeapObject>(nextValue).map)) {
+        // Reporting promises to the Replay dependency graph doesn't disable the
+        // shortcut below, which is taken here and reports the promise it skips.
+        if (RecordReplayOnlyReportsPromises() &&
+            promiseResolveFunction == Undefined &&
+            !IsPromiseSpeciesProtectorCellInvalid() && !Is<Smi>(nextValue) &&
+            IsPromiseThenLookupChainIntact(
+                nativeContext, UnsafeCast<HeapObject>(nextValue).map)) deferred {
+            const throwaway = runtime::RecordReplayReportThrowawayPromise(
+                nextValue, Undefined);
+            PerformPromiseThenImpl(
+                UnsafeCast<JSPromise>(nextValue), resolveElementFun,
+                rejectElementFun, throwaway);
+            index += 1;
+            continue;
+          }
+
         // Let nextPromise be ? Call(constructor, _promiseResolve_, «
         // nextValue »).
         const nextPromise =
@@ -263,15 +278,9 @@ Reject(JSAny) {
                 context, thenResult, kPromiseHandledBySymbol, promise);
           }
       } else {
-        // Report the chained promise to the Replay dependency graph.
-        let throwaway: PromiseCapability|Undefined = Undefined;
-        if (RecordReplayOnlyReportsPromises()) deferred {
-            throwaway = runtime::RecordReplayReportThrowawayPromise(
-                nextValue, Undefined);
-          }
         PerformPromiseThenImpl(
             UnsafeCast<JSPromise>(nextValue), resolveElementFun,
-            rejectElementFun, throwaway);
+            rejectElementFun, Undefined);
       }
 
       // Set index to index + 1.

@@ -4749,19 +4749,19 @@ RecordReplayDependencyGraph::NewThrowawayCapability(
   DirectHandle<JSObject> throwaway = isolate->factory()->NewExternal(
       &gPromiseDependencyGraphDataMap, kFirstExternalTypeTag);
 
-  PromiseDependencyGraphData* value_data;
-  if (IsJSPromise(*value)) {
-    value_data = &GetOrCreatePromiseDependencyGraphData(isolate, value);
-  } else {
-    // Awaiting a primitive also skips its wrapper promise.
-    PromiseDependencyGraphData& outer_data =
-        GetOrCreatePromiseDependencyGraphData(isolate, outer_promise);
-    value_data = &NewSkippedPromiseDependencyGraphData();
-    ReportNewPromise(*value_data, &outer_data);
-    ReportPromiseSettled(*value_data);
+  // Awaiting a primitive also skips its wrapper promise.
+  PromiseDependencyGraphData* wrapper_data = nullptr;
+  if (!IsJSPromise(*value)) {
+    wrapper_data = &NewSkippedPromiseDependencyGraphData();
+    ReportNewPromise(*wrapper_data, &GetOrCreatePromiseDependencyGraphData(
+                                        isolate, outer_promise));
+    ReportPromiseSettled(*wrapper_data);
   }
-  ReportNewPromise(GetOrCreatePromiseDependencyGraphData(isolate, throwaway),
-                   value_data);
+  PromiseDependencyGraphData& data =
+      GetOrCreatePromiseDependencyGraphData(isolate, throwaway);
+  ReportNewPromise(data, wrapper_data ? wrapper_data
+                                      : &GetOrCreatePromiseDependencyGraphData(
+                                            isolate, value));
 
   DirectHandle<PromiseCapability> capability = Cast<PromiseCapability>(
       isolate->factory()->NewStruct(PROMISE_CAPABILITY_TYPE,
@@ -4805,13 +4805,11 @@ void RecordReplayDependencyGraph::OnThenableJobShortcut(
     Isolate* isolate, DirectHandle<JSPromise> promise,
     DirectHandle<JSReceiver> thenable) {
   DCHECK(ReportsPromises());
-  PromiseDependencyGraphData& data =
-      GetOrCreatePromiseDependencyGraphData(isolate, promise);
-  PromiseDependencyGraphData& thenable_data =
-      GetOrCreatePromiseDependencyGraphData(isolate, thenable);
   PromiseDependencyGraphData& skipped = NewSkippedPromiseDependencyGraphData();
-  ReportNewPromise(skipped, &thenable_data);
-  data.skipped_then_promise_id = skipped.persistent_id;
+  ReportNewPromise(skipped,
+                   &GetOrCreatePromiseDependencyGraphData(isolate, thenable));
+  GetOrCreatePromiseDependencyGraphData(isolate, promise)
+      .skipped_then_promise_id = skipped.persistent_id;
 }
 
 inline int HashBytes(const void* aPtr, size_t aSize) {

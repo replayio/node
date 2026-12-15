@@ -62,8 +62,8 @@ transitioning builtin PromiseResolveThenableJob(
         UnsafeCast<JSPromise>(thenable), UndefinedConstant(),
         UndefinedConstant(), promiseToResolve);
   } else if (
-      RecordReplayOnlyReportsPromises() && TaggedEqual(then, promiseThen) &&
-      IsJSPromiseMap(thenableMap) &&
+      TaggedEqual(then, promiseThen) && IsJSPromiseMap(thenableMap) &&
+      RecordReplayOnlyReportsPromises() &&
       IsPromiseSpeciesLookupChainIntact(nativeContext, thenableMap)) {
     // Reporting promises to the Replay dependency graph doesn't disable the
     // optimization above, which then reports the temporary promise it skips.
