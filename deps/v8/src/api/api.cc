@@ -132,6 +132,7 @@
 #include "src/profiler/tick-sample.h"
 #include "src/regexp/regexp-utils.h"
 #include "src/replay/dependency-graph.h"
+#include "src/replay/wasm-progress.h"
 #include "src/roots/static-roots.h"
 #include "src/runtime/runtime.h"
 #include "src/sandbox/external-pointer.h"
@@ -12235,6 +12236,9 @@ extern size_t RecordReplayCountStackFramesCallback();
 // Whether execution within node internal scripts should advance the progress counter.
 static bool gRecordReplayInstrumentNodeInternals;
 
+// See src/replay/wasm-progress.h.
+bool gRecordReplayWasmDebugging;
+
 // Whether JS assertions for execution and/or values are enabled.
 // This is not static so that it can be tested directly, for efficiency.
 bool gRecordReplayAssertValues;
@@ -13052,6 +13056,14 @@ static void RecordReplayApplyFlagOverrides() {
   // pooled pages are still released on teardown and before memory pressure
   // GCs, which is what node 24's page pool did with no timer at all.
   internal::v8_flags.memory_pool_timeout = 0;
+
+  // Wasm code advances the progress counter when debugging wasm, and wasm
+  // bodies inlined into JS would skip their entry tick. TurboFan then only
+  // inlines JS-to-wasm wrappers (see the JSInliningHeuristic mode in its
+  // pipeline), and Turboshaft's body inlining stays off.
+  if (internal::gRecordReplayWasmDebugging) {
+    internal::v8_flags.turboshaft_wasm_in_js_inlining = false;
+  }
 }
 
 void recordreplay::SetRecordingOrReplaying(void* handle) {
@@ -13177,6 +13189,9 @@ void recordreplay::SetRecordingOrReplaying(void* handle) {
   gAssertsDisabled = gRecordReplayAreAssertsDisabled();
 
   internal::gRecordReplayInstrumentNodeInternals = !!getenv("RECORD_REPLAY_INSTRUMENT_NODE");
+  internal::gRecordReplayWasmDebugging =
+      IsRecordingOrReplaying() &&
+      !!getenv("RECORD_REPLAY_ENABLE_WASM_DEBUGGING");
   internal::InitializeRecordReplayAsserts();
   internal::FutexEmulation::RecordReplayInitialize();
   if (IsRecordingOrReplaying()) {
