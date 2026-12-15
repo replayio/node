@@ -1358,7 +1358,8 @@ MaybeHandle<Code> CompileMaglev(Isolate* isolate, Handle<JSFunction> function,
 
     Compiler::FinalizeMaglevCompilationJob(job.get(), isolate);
 
-    // When replaying, concurrent requests get here too. A pending concurrent
+    // When recording or replaying with the dispatcher disabled, as it always is
+    // when replaying, concurrent requests get here too. A pending concurrent
     // Maglev request leaves only the small budget for Maglev OSR, and without
     // the raise below the function would be compiled by TurboFan once that is
     // used up.
