@@ -17,6 +17,9 @@ namespace v8 {
 namespace internal {
 namespace wasm {
 
+uint32_t gRecordReplayWasmFunctionsBegin = 0;
+uint32_t gRecordReplayWasmFunctionsEnd = std::numeric_limits<uint32_t>::max();
+
 ////////////////////////////////////////////////////////////////////////////////
 // Public interface.
 
@@ -1095,6 +1098,10 @@ void ModuleDisassembler::PrintModule(Indentation indentation, size_t max_mb) {
   }
   for (uint32_t i = module_->num_imported_functions;
        i < module_->functions.size(); i++) {
+    if (i < gRecordReplayWasmFunctionsBegin ||
+        i >= gRecordReplayWasmFunctionsEnd) {
+      continue;
+    }
     const WasmFunction* func = &module_->functions[i];
     out_.set_current_line_bytecode_offset(func->code.offset());
     out_ << indentation << "(func ";
