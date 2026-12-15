@@ -1028,8 +1028,9 @@ void ContextifyScript::New(const FunctionCallbackInfo<Value>& args) {
   ScriptCompiler::CachedData* cached_data = nullptr;
   if (!cached_data_buf.IsEmpty()) {
     uint8_t* data = static_cast<uint8_t*>(cached_data_buf->Buffer()->Data());
-    cached_data = new ScriptCompiler::CachedData(
-        data + cached_data_buf->ByteOffset(), cached_data_buf->ByteLength());
+    cached_data = recordreplay::RecordReplayConsumedCodeCache(
+        new ScriptCompiler::CachedData(data + cached_data_buf->ByteOffset(),
+                                       cached_data_buf->ByteLength()));
   }
 
   Local<PrimitiveArray> host_defined_options =
@@ -1133,14 +1134,22 @@ Maybe<void> StoreCodeCacheResult(
     }
   }
   if (produce_cached_data) {
+    // Only here, after setting cachedDataRejected, which can run a setter that
+    // produces other code caches, so that no JS runs before the buffer below
+    // is registered.
+    new_cached_data =
+        recordreplay::RecordReplayCodeCache(std::move(new_cached_data));
     bool cached_data_produced = new_cached_data != nullptr;
     if (cached_data_produced) {
       Local<Object> buf;
       if (!Buffer::Copy(env,
                         reinterpret_cast<const char*>(new_cached_data->data),
                         new_cached_data->length)
-               .ToLocal(&buf) ||
-          target->Set(context, env->cached_data_string(), buf).IsNothing() ||
+               .ToLocal(&buf)) {
+        return Nothing<void>();
+      }
+      recordreplay::RecordReplayKeepCodeCacheFor(env, buf);
+      if (target->Set(context, env->cached_data_string(), buf).IsNothing() ||
           target
               ->Set(context,
                     env->cached_data_produced_string(),
@@ -1164,8 +1173,11 @@ void ContextifyScript::CreateCachedData(
   Environment* env = Environment::GetCurrent(args);
   ContextifyScript* wrapped_script;
   ASSIGN_OR_RETURN_UNWRAP_CPPGC(&wrapped_script, args.This());
-  std::unique_ptr<ScriptCompiler::CachedData> cached_data(
-      ScriptCompiler::CreateCodeCache(wrapped_script->unbound_script()));
+  std::unique_ptr<ScriptCompiler::CachedData> cached_data =
+      recordreplay::RecordReplayCodeCache(
+          std::unique_ptr<ScriptCompiler::CachedData>(
+              ScriptCompiler::CreateCodeCache(
+                  wrapped_script->unbound_script())));
 
   auto maybeRet = ([&] {
     if (!cached_data) {
@@ -1178,6 +1190,7 @@ void ContextifyScript::CreateCachedData(
 
   Local<Object> ret;
   if (maybeRet.ToLocal(&ret)) {
+    recordreplay::RecordReplayKeepCodeCacheFor(env, ret);
     args.GetReturnValue().Set(ret);
   }
 }
@@ -1449,11 +1462,11 @@ void ContextifyFunction::CompileFunction(
   Local<Symbol> id_symbol = args[9].As<Symbol>();
 
   // Read cache from cached data buffer
-  ScriptCompiler::CachedData* cached_data = nullptr;
+  std::unique_ptr<ScriptCompiler::CachedData> cached_data;
   if (!cached_data_buf.IsEmpty()) {
     uint8_t* data = static_cast<uint8_t*>(cached_data_buf->Buffer()->Data());
-    cached_data = new ScriptCompiler::CachedData(
-      data + cached_data_buf->ByteOffset(), cached_data_buf->ByteLength());
+    cached_data.reset(new ScriptCompiler::CachedData(
+      data + cached_data_buf->ByteOffset(), cached_data_buf->ByteLength()));
   }
 
   Local<PrimitiveArray> host_defined_options =
@@ -1469,14 +1482,6 @@ void ContextifyFunction::CompileFunction(
                       false,           // is WASM
                       false,           // is ES Module
                       host_defined_options);
-  ScriptCompiler::Source source(code, origin, cached_data);
-
-  ScriptCompiler::CompileOptions options;
-  if (source.GetCachedData() != nullptr) {
-    options = ScriptCompiler::kConsumeCodeCache;
-  } else {
-    options = ScriptCompiler::kNoCompileOptions;
-  }
 
   Context::Scope scope(parsing_context);
 
@@ -1500,6 +1505,20 @@ void ContextifyFunction::CompileFunction(
       CHECK(val->IsString());
       params.push_back(val.As<String>());
     }
+  }
+
+  // Reading the arrays above can run getters that change the cache's bytes, so
+  // a replay looks them up only now.
+  ScriptCompiler::Source source(
+      code,
+      origin,
+      recordreplay::RecordReplayConsumedCodeCache(cached_data.release()));
+
+  ScriptCompiler::CompileOptions options;
+  if (source.GetCachedData() != nullptr) {
+    options = ScriptCompiler::kConsumeCodeCache;
+  } else {
+    options = ScriptCompiler::kNoCompileOptions;
   }
 
   TryCatchScope try_catch(env);

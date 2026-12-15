@@ -359,9 +359,9 @@ void ModuleWrap::New(const FunctionCallbackInfo<Value>& args) {
         Local<ArrayBufferView> cached_data_buf = args[5].As<ArrayBufferView>();
         uint8_t* data =
             static_cast<uint8_t*>(cached_data_buf->Buffer()->Data());
-        user_cached_data =
+        user_cached_data = recordreplay::RecordReplayConsumedCodeCache(
             new ScriptCompiler::CachedData(data + cached_data_buf->ByteOffset(),
-                                           cached_data_buf->ByteLength());
+                                           cached_data_buf->ByteLength()));
       }
 #ifndef DISABLE_SINGLE_EXECUTABLE_APPLICATION
       // For embedder ESM in a SEA, use the bundled code cache if available.
@@ -1515,8 +1515,10 @@ void ModuleWrap::CreateCachedData(const FunctionCallbackInfo<Value>& args) {
 
   Local<UnboundModuleScript> unbound_module_script =
       module->GetUnboundModuleScript();
-  std::unique_ptr<ScriptCompiler::CachedData> cached_data(
-      ScriptCompiler::CreateCodeCache(unbound_module_script));
+  std::unique_ptr<ScriptCompiler::CachedData> cached_data =
+      recordreplay::RecordReplayCodeCache(
+          std::unique_ptr<ScriptCompiler::CachedData>(
+              ScriptCompiler::CreateCodeCache(unbound_module_script)));
   Environment* env = Environment::GetCurrent(args);
   Local<Object> result;
   if (!cached_data) {
@@ -1529,6 +1531,7 @@ void ModuleWrap::CreateCachedData(const FunctionCallbackInfo<Value>& args) {
                   .ToLocal(&result)) {
     return;
   }
+  recordreplay::RecordReplayKeepCodeCacheFor(env, result);
   args.GetReturnValue().Set(result);
 }
 

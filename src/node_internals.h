@@ -518,6 +518,38 @@ bool ThrowIfEventsUnavailable(Environment* env, const char* operation_name);
 bool ThrowIfEventsUnavailable(const v8::FunctionCallbackInfo<v8::Value>& args,
                               const char* operation_name);
 
+// Code caches are serialized from the bytecode V8 generated, which differs
+// when replaying: instrumented scripts carry replay-only instrumentation, the
+// others report activity, and replaying forces variables into contexts. Takes
+// a code cache to be handed to JS or written out and returns the one the
+// recording produced at this point. One that may be passed back to be compiled
+// is remembered for RecordReplayConsumedCodeCache.
+std::unique_ptr<v8::ScriptCompiler::CachedData> RecordReplayCodeCache(
+    std::unique_ptr<v8::ScriptCompiler::CachedData> cached_data,
+    bool may_be_passed_back = true);
+
+// Takes the buffer JS is handed with the bytes RecordReplayCodeCache returned,
+// before JS can reach it. The cache the replay serialized in their place is
+// kept while JS holds the buffer.
+void RecordReplayKeepCodeCacheFor(Environment* env,
+                                  v8::Local<v8::Object> buffer);
+
+// Takes a code cache JS passes in to be compiled. Where a replay handed JS
+// these bytes in place of a cache it serialized on this thread, returns that
+// cache instead, so the replay runs its own bytecode with its instrumentation
+// and activity reports rather than the recording's. Other caches still give the
+// recording's bytecode: those made on another thread or by an earlier process,
+// and copies of buffers JS no longer holds once the replay's own caches for
+// those exceed a budget (node_recordreplay.cc). Only the exact bytes are
+// recognized, so a cache passed back with other bytes after it, which V8 can
+// still accept, gives the recording's bytecode too. Functions compiled from
+// them hit no breakpoints, and those a worker or another uninstrumented script
+// made report no activity. Making replays compile them from source instead
+// would have to keep every event deserializing records, such as the flag hash,
+// and run the progress counters the cache's bytecode had in the recording.
+v8::ScriptCompiler::CachedData* RecordReplayConsumedCodeCache(
+    v8::ScriptCompiler::CachedData* cached_data);
+
 // Whether we're recording or replaying and the recording can't be used here,
 // the condition ThrowIfEventsUnavailable() throws on. Matches
 // AreEventsUnavailable() in the Chromium fork.

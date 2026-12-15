@@ -2716,6 +2716,12 @@ void BaselineCompiler::VisitRecordReplayIncExecutionProgressCounter() {
               __ FunctionOperand(), kInterpreterAccumulatorRegister);
 }
 
+void BaselineCompiler::VisitRecordReplayNotifyActivity() {
+  // Returns the accumulator, see VisitRecordReplayIncExecutionProgressCounter.
+  CallRuntime(Runtime::kRecordReplayBaselineNotifyActivity,
+              kInterpreterAccumulatorRegister);
+}
+
 // The instrumentation calls return the accumulator, see
 // VisitRecordReplayIncExecutionProgressCounter.
 void BaselineCompiler::VisitRecordReplayInstrumentation() {

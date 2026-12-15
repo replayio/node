@@ -204,7 +204,7 @@ void BytecodeArrayBuilder::WriteJump(BytecodeNode* node, BytecodeLabel* label) {
 
 void BytecodeArrayBuilder::WriteJumpLoop(BytecodeNode* node,
                                          BytecodeLoopHeader* loop_header) {
-  RecordReplayIncExecutionProgressCounter();
+  RecordReplayOnProgress();
   AttachOrEmitDeferredSourceInfo(node);
   bytecode_array_writer_.WriteJumpLoop(node, loop_header);
 }
@@ -1513,10 +1513,21 @@ BytecodeArrayBuilder& BytecodeArrayBuilder::IncBlockCounter(
   return *this;
 }
 
-BytecodeArrayBuilder&
-BytecodeArrayBuilder::RecordReplayIncExecutionProgressCounter() {
+BytecodeArrayBuilder& BytecodeArrayBuilder::RecordReplayOnProgress() {
   if (emit_record_replay_opcodes_) {
     OutputRecordReplayIncExecutionProgressCounter();
+  } else if (recordreplay::IsReplaying() &&
+             !omit_record_replay_activity_reports_) {
+    // Scripts without progress counters still let the replay notice that the
+    // thread is busy and give it a place to stop for a fork.
+    //
+    // Bytecode that doesn't come from here has no such reports: functions
+    // deserialized from a code cache or a startup snapshot made while
+    // recording, whose source positions are then also collected without them
+    // (Compiler::CollectSourcePositions). Code caches serialized while
+    // replaying carry the extra bytecodes, so node hands JS the recording's
+    // (RecordReplayCodeCache).
+    OutputRecordReplayNotifyActivity();
   }
   return *this;
 }

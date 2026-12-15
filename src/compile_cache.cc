@@ -437,9 +437,21 @@ void CompileCacheHandler::Persist() {
 
     DCHECK_EQ(entry->cache->buffer_policy,
               ScriptCompiler::CachedData::BufferOwned);
+    // A replay writes out the code caches the recording did, as its own have
+    // another length. The entry keeps the replay's own, which a later compile
+    // of the same code consumes.
+    std::unique_ptr<ScriptCompiler::CachedData> written =
+        std::make_unique<ScriptCompiler::CachedData>(entry->cache->data,
+                                                     entry->cache->length);
+    if (entry->type != CachedCodeType::kStrippedTypeScript) {
+      written = recordreplay::RecordReplayCodeCache(std::move(written), false);
+    }
+    if (written == nullptr) {
+      continue;
+    }
     char* cache_ptr =
-        reinterpret_cast<char*>(const_cast<uint8_t*>(entry->cache->data));
-    uint32_t cache_size = static_cast<uint32_t>(entry->cache->length);
+        reinterpret_cast<char*>(const_cast<uint8_t*>(written->data));
+    uint32_t cache_size = static_cast<uint32_t>(written->length);
     uint32_t cache_hash = GetHash(cache_ptr, cache_size);
 
     // Generating headers.
@@ -491,7 +503,7 @@ void CompileCacheHandler::Persist() {
     // Write to the temporary file.
     uv_buf_t headers_buf = uv_buf_init(reinterpret_cast<char*>(headers.data()),
                                        headers.size() * sizeof(uint32_t));
-    uv_buf_t data_buf = uv_buf_init(cache_ptr, entry->cache->length);
+    uv_buf_t data_buf = uv_buf_init(cache_ptr, cache_size);
     uv_buf_t bufs[] = {headers_buf, data_buf};
 
     uv_fs_t write_req;

@@ -1853,6 +1853,10 @@ Type Typer::Visitor::TypeUnsigned32Divide(Node* node) {
 
 Type Typer::Visitor::TypeIncrementAndCheckProgressCounter(Node* node) { return Type::Any(); }
 
+Type Typer::Visitor::TypeRecordReplayCheckActivity(Node* node) {
+  return Type::Any();
+}
+
 Type Typer::Visitor::JSCallTyper(Type fun, Typer* t) {
   if (!fun.IsHeapConstant() || !fun.AsHeapConstant()->Ref().IsJSFunction()) {
     return Type::NonInternal();

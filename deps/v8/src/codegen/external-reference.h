@@ -663,6 +663,11 @@ class ExternalReference {
   V8_EXPORT_PRIVATE static ExternalReference
   address_of_code_pointer_table_base_address();
 
+  // Replay: the driver's activity request word, which is only bound when
+  // replaying. Not in EXTERNAL_REFERENCE_LIST, which serialized code needs:
+  // only Maglev and TurboFan code reads it, and that is never serialized.
+  V8_EXPORT_PRIVATE static ExternalReference record_replay_activity_requests();
+
   V8_EXPORT_PRIVATE V8_NOINLINE static ExternalReference
   runtime_function_table_address_for_unittests(Isolate* isolate);
 

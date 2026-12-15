@@ -16914,6 +16914,11 @@ ReduceResult MaglevGraphBuilder::VisitRecordReplayIncExecutionProgressCounter() 
   return ReduceResult::Done();
 }
 
+ReduceResult MaglevGraphBuilder::VisitRecordReplayNotifyActivity() {
+  RETURN_IF_ABORT(AddNewNode<RecordReplayCheckActivity>({}));
+  return ReduceResult::Done();
+}
+
 // The instrumentation calls do nothing while instrumentation is disabled, and
 // changing it discards all optimized code (see RecordReplayChangeInstrument),
 // so they are left out then, as TurboFan does. The generator's call always

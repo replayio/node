@@ -491,7 +491,10 @@ class V8_EXPORT_PRIVATE BytecodeArrayBuilder final {
   // Increment the block counter at the given slot (block code coverage).
   BytecodeArrayBuilder& IncBlockCounter(int slot);
 
-  BytecodeArrayBuilder& RecordReplayIncExecutionProgressCounter();
+  BytecodeArrayBuilder& RecordReplayOnProgress();
+  void RecordReplayOmitActivityReports() {
+    omit_record_replay_activity_reports_ = true;
+  }
   BytecodeArrayBuilder& RecordReplayAssertValue(const std::string& desc);
   int RecordReplayRegisterInstrumentationSite(const char* kind,
                                               int source_position);
@@ -747,6 +750,7 @@ class V8_EXPORT_PRIVATE BytecodeArrayBuilder final {
   BytecodeSourceInfo deferred_source_info_;
   int most_recent_source_position_ = -1;
   bool emit_record_replay_opcodes_ = false;
+  bool omit_record_replay_activity_reports_ = false;
   std::unordered_set<int> record_replay_instrumentation_site_locations_;
   struct RecordReplayPendingBreakpoint {
     int site_index;

@@ -5754,7 +5754,17 @@ bool Function::Experimental_IsNopFunction() const {
   i::Handle<i::BytecodeArray> bytecode_array(sfi->GetBytecodeArray(i_isolate),
                                              i_isolate);
   i::interpreter::BytecodeArrayIterator it(bytecode_array, 0);
-  if (it.current_bytecode() != i::interpreter::Bytecode::kLdaUndefined) {
+  // Replay: functions without instrumentation start with an activity report
+  // when replaying (BytecodeArrayBuilder::RecordReplayOnProgress), which the
+  // recording's bytecode doesn't have. It isn't part of what the function
+  // does, and the answer has to be the same on both sides.
+  while (!it.done() &&
+         it.current_bytecode() ==
+             i::interpreter::Bytecode::kRecordReplayNotifyActivity) {
+    it.Advance();
+  }
+  if (it.done() ||
+      it.current_bytecode() != i::interpreter::Bytecode::kLdaUndefined) {
     return false;
   }
   it.Advance();
@@ -12167,6 +12177,11 @@ void RecordReplayOnExceptionUnwind(Isolate* isolate) {
 static uint64_t gUnusedProgressCounter;
 uint64_t* gProgressCounter = &gUnusedProgressCounter;
 
+// The driver's word of pending activity requests, which optimized code for
+// RecordReplayNotifyActivity bytecodes checks. Those are only emitted when
+// replaying.
+void* gRecordReplayActivityRequests;
+
 bool gRecordReplayInstrumentationEnabled;
 
 void RecordReplayChangeInstrument(bool enabled) {
@@ -12743,6 +12758,13 @@ void recordreplay::NotifyActivity() {
   }
 }
 
+// Called by RecordReplayNotifyActivity bytecodes, which are only emitted when
+// replaying. The runtime functions behind them can also be called through
+// --allow-natives-syntax, so this checks the mode as well.
+extern "C" void V8RecordReplayNotifyActivity() {
+  recordreplay::NotifyActivity();
+}
+
 uint64_t recordreplay::NewBookmark() {
   if (IsRecordingOrReplaying()) {
     return gRecordReplayNewBookmark();
@@ -13147,6 +13169,13 @@ void recordreplay::SetRecordingOrReplaying(void* handle) {
   uint64_t* (*getProgressCounter)();
   RecordReplayLoadSymbol(handle, "RecordReplayProgressCounter", getProgressCounter);
   internal::gProgressCounter = getProgressCounter();
+
+  if (IsReplaying()) {
+    void* (*activity_requests)();
+    RecordReplayLoadSymbol(handle, "RecordReplayActivityRequests",
+                           activity_requests);
+    internal::gRecordReplayActivityRequests = activity_requests();
+  }
 
   void (*setChangeInstrumentCallback)(void (*callback)(bool wantInstrumentation));
   RecordReplayLoadSymbol(handle, "RecordReplaySetChangeInstrumentCallback", setChangeInstrumentCallback);
