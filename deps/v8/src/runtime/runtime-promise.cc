@@ -134,6 +134,16 @@ RUNTIME_FUNCTION(Runtime_RecordReplayReportThenableJobShortcut) {
   return ReadOnlyRoots(isolate).undefined_value();
 }
 
+// Runs the promise hook's resolve event for a builtin that resolves or rejects
+// {promise} without the runtime.
+RUNTIME_FUNCTION(Runtime_RecordReplayReportPromiseResolve) {
+  HandleScope scope(isolate);
+  DCHECK_EQ(1, args.length());
+  isolate->RunPromiseHook(PromiseHookType::kResolve, args.at<JSPromise>(0),
+                          isolate->factory()->undefined_value());
+  return ReadOnlyRoots(isolate).undefined_value();
+}
+
 RUNTIME_FUNCTION(Runtime_RejectPromise) {
   HandleScope scope(isolate);
   DCHECK_EQ(3, args.length());

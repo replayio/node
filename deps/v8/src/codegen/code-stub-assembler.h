@@ -4455,6 +4455,12 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
   TNode<BoolT> RecordReplayOnlyReportsPromises() {
     return RecordReplayOnlyReportsPromises(PromiseHookFlags());
   }
+  // Whether reporting promises is the only reason the flags send promise
+  // operations to the runtime. Context hooks are run by the builtins.
+  TNode<BoolT> RecordReplayRuntimeOnlyReportsPromises(TNode<Uint32T> flags);
+  TNode<BoolT> RecordReplayRuntimeOnlyReportsPromises() {
+    return RecordReplayRuntimeOnlyReportsPromises(PromiseHookFlags());
+  }
 
   // for..in helpers
   void CheckPrototypeEnumCache(TNode<JSReceiver> receiver,

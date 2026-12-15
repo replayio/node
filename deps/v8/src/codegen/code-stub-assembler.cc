@@ -18526,6 +18526,17 @@ TNode<BoolT> CodeStubAssembler::RecordReplayOnlyReportsPromises(
   return Word32Equal(flags, Uint32Constant(kForced));
 }
 
+TNode<BoolT> CodeStubAssembler::RecordReplayRuntimeOnlyReportsPromises(
+    TNode<Uint32T> flags) {
+  using Fields = Isolate::PromiseHookFields;
+  constexpr uint32_t kForced =
+      Fields::HasIsolatePromiseHook::kMask |
+      Fields::RecordReplayForcedIsolatePromiseHook::kMask;
+  return Word32Equal(
+      Word32And(flags, Uint32Constant(~Fields::HasContextPromiseHook::kMask)),
+      Uint32Constant(kForced));
+}
+
 TNode<Code> CodeStubAssembler::LoadBuiltin(TNode<Smi> builtin_id) {
   CSA_SBXCHECK(this,
                SmiBelow(builtin_id, SmiConstant(Builtins::kBuiltinCount)));

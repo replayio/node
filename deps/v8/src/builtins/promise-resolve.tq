@@ -99,7 +99,14 @@ transitioning builtin ResolvePromise(
   if (IsIsolatePromiseHookEnabledOrDebugIsActiveOrHasAsyncEventDelegate() ||
       TaggedEqual(promise, resolution))
     deferred {
-      return runtime::ResolvePromise(promise, resolution);
+      // The runtime would run the program's context hooks with another
+      // receiver, so the hook that only reports promises to the Replay
+      // dependency graph doesn't send resolutions there.
+      if (!RecordReplayRuntimeOnlyReportsPromises() ||
+          TaggedEqual(promise, resolution)) {
+        return runtime::ResolvePromise(promise, resolution);
+      }
+      runtime::RecordReplayReportPromiseResolve(promise);
     }
 
   let then: Object = Undefined;

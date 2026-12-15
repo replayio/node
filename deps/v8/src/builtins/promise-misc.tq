@@ -19,6 +19,9 @@ extern runtime RecordReplayReportThrowawayPromise(implicit context: Context)(
 
 extern runtime RecordReplayReportThenableJobShortcut(implicit context: Context)(
     JSPromise, JSReceiver): void;
+
+extern runtime RecordReplayReportPromiseResolve(implicit context: Context)(
+    JSPromise): void;
 }
 
 // Unsafe functions that should be used very carefully.
