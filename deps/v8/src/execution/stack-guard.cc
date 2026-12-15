@@ -333,6 +333,15 @@ Tagged<Object> StackGuard::HandleInterrupts(InterruptLevel level) {
       isolate_->maglev_concurrent_dispatcher()->FinalizeFinishedJobs();
     }
 #endif  // V8_ENABLE_MAGLEV
+    // A background thread whose allocation failed, as Maglev's can while it
+    // builds code when recording, blocks until this thread collects, which
+    // records nothing. A thread blocked in Atomics.wait would otherwise only
+    // collect once woken. The request stays pending for the GC's other uses.
+    if ((InterruptLevelMask(level) & GC_REQUEST) &&
+        isolate_->heap()->CollectionRequested()) {
+      isolate_->heap()->PerformRequestedGC(
+          isolate_->main_thread_local_heap());
+    }
 #if V8_ENABLE_WEBASSEMBLY
     // The wasm code GC waits for every isolate to report its live code, and
     // reporting records nothing, as the GC already runs at points which don't
