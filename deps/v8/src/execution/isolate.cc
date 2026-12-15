@@ -6416,7 +6416,7 @@ bool Isolate::Init(SnapshotData* startup_snapshot_data,
   // Once the roots exist, so that the flag and the promise hook protector are
   // updated together: optimized code must not inline promise operations that
   // would skip the hook.
-  if (recordreplay::DependencyGraphInstrumented()) {
+  if (RecordReplayDependencyGraph::ReportsPromises()) {
     PromiseHookStateUpdated();
   }
 
@@ -7007,17 +7007,19 @@ void Isolate::UpdatePromiseHookProtector() {
 }
 
 void Isolate::PromiseHookStateUpdated() {
-  // Main thread isolates force the isolate promise hook while
-  // recordreplay::DependencyGraphInstrumented(), so that promise builtins take
-  // the runtime paths that call it. That changes which paths they take, so the
-  // value is the one the recording was made with, even where the driver
-  // disables the dependency-graph feature only when replaying.
+  // The promise hook is forced while promises are reported, which is normally
+  // only when replaying. Promise builtins then call the runtime, but must take
+  // the same shortcuts as without the forced hook: skipped promises are
+  // observable through hooks the program enables later. The shortcuts check
+  // RecordReplayForcedIsolatePromiseHook, and report the skipped promises.
   promise_hook_flags_ =
       (promise_hook_flags_ & PromiseHookFields::HasContextPromiseHook::kMask) |
       PromiseHookFields::HasIsolatePromiseHook::encode(
-          promise_hook_ || recordreplay::DependencyGraphInstrumented()) |
+          promise_hook_ || RecordReplayDependencyGraph::ReportsPromises()) |
       PromiseHookFields::HasAsyncEventDelegate::encode(async_event_delegate_) |
-      PromiseHookFields::IsDebugActive::encode(debug()->is_active());
+      PromiseHookFields::IsDebugActive::encode(debug()->is_active()) |
+      PromiseHookFields::RecordReplayForcedIsolatePromiseHook::encode(
+          !promise_hook_ && RecordReplayDependencyGraph::ReportsPromises());
 
   if (promise_hook_flags_ != 0) {
     UpdatePromiseHookProtector();
@@ -7482,7 +7484,7 @@ void Isolate::RunPromiseHook(PromiseHookType type,
     RecordReplayDependencyGraph::OnPromiseHook(this, type, promise, parent);
   }
   // Without an embedder hook, the flag is set by
-  // recordreplay::DependencyGraphInstrumented().
+  // RecordReplayDependencyGraph::ReportsPromises().
   if (!promise_hook_) return;
   promise_hook_(type, v8::Utils::ToLocal(promise), v8::Utils::ToLocal(parent));
 }

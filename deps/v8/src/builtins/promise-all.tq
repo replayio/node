@@ -243,6 +243,22 @@ Reject(JSAny) {
           IsPromiseSpeciesProtectorCellInvalid() || Is<Smi>(nextValue) ||
           !IsPromiseThenLookupChainIntact(
               nativeContext, UnsafeCast<HeapObject>(nextValue).map)) {
+        // Reporting promises to the Replay dependency graph doesn't disable the
+        // shortcut below, which is taken here and reports the promise it skips.
+        if (RecordReplayOnlyReportsPromises() &&
+            promiseResolveFunction == Undefined &&
+            !IsPromiseSpeciesProtectorCellInvalid() && !Is<Smi>(nextValue) &&
+            IsPromiseThenLookupChainIntact(
+                nativeContext, UnsafeCast<HeapObject>(nextValue).map)) deferred {
+            const throwaway = runtime::RecordReplayReportThrowawayPromise(
+                nextValue, Undefined);
+            PerformPromiseThenImpl(
+                UnsafeCast<JSPromise>(nextValue), resolveElementFun,
+                rejectElementFun, throwaway);
+            index += 1;
+            continue;
+          }
+
         // Let nextPromise be ? Call(constructor, _promiseResolve_, «
         // nextValue »).
         const nextPromise =
