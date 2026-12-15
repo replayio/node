@@ -531,13 +531,14 @@ std::unique_ptr<v8::ScriptCompiler::CachedData> RecordReplayCodeCache(
 // Takes a code cache JS passes in to be compiled. Where a replay handed JS
 // these bytes in place of a cache it serialized on this thread, returns that
 // cache instead, so the replay runs its own bytecode with its instrumentation
-// and activity reports rather than the recording's. Other caches, such as
-// those made on another thread or by an earlier process, still give the
-// recording's bytecode: functions compiled from them hit no breakpoints, and
-// those a worker or another uninstrumented script made report no activity.
-// Making replays compile them from source instead would have to keep every
-// event deserializing records, such as the flag hash, and run the progress
-// counters the cache's bytecode had in the recording.
+// and activity reports rather than the recording's. Other caches still give
+// the recording's bytecode: those made on another thread or by an earlier
+// process, and those made so long before that the replay no longer keeps its
+// own (node_recordreplay.cc). Functions compiled from them hit no breakpoints,
+// and those a worker or another uninstrumented script made report no
+// activity. Making replays compile them from source instead would have to keep
+// every event deserializing records, such as the flag hash, and run the
+// progress counters the cache's bytecode had in the recording.
 v8::ScriptCompiler::CachedData* RecordReplayConsumedCodeCache(
     v8::ScriptCompiler::CachedData* cached_data);
 

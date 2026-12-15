@@ -127,14 +127,47 @@ bool AreEventsUnavailable() {
 namespace {
 
 // The code caches this thread serialized while replaying, by the recorded
-// bytes JS got in their place, oldest first. Only the most recent are kept, as
-// a program would typically consume a cache it made soon if at all.
+// bytes JS got in their place, oldest first. They are kept until the thread's
+// environment is torn down, as the replay linker runs no destructors of
+// thread-locals, and only up to a budget of bytes, past which the oldest go.
 struct ReplayedCodeCaches {
-  static constexpr size_t kMaxEntries = 64;
+  static constexpr size_t kMaxBytes = 64 * 1024 * 1024;
   std::unordered_map<std::string, std::string> by_recorded_bytes;
   std::deque<std::string> order;
+  size_t bytes = 0;
+  bool cleared_at_teardown = false;
 };
 thread_local ReplayedCodeCaches gReplayedCodeCaches;
+
+void RememberReplayedCodeCache(std::string recorded, std::string replayed) {
+  ReplayedCodeCaches& caches = gReplayedCodeCaches;
+  if (!caches.cleared_at_teardown) {
+    v8::Isolate* isolate = v8::Isolate::GetCurrent();
+    Environment* env = isolate && isolate->InContext()
+                           ? Environment::GetCurrent(isolate)
+                           : nullptr;
+    if (env == nullptr) {
+      return;
+    }
+    env->AddCleanupHook(
+        [](void*) { gReplayedCodeCaches = ReplayedCodeCaches(); }, nullptr);
+    caches.cleared_at_teardown = true;
+  }
+  size_t size = recorded.size() + replayed.size();
+  if (!caches.by_recorded_bytes.try_emplace(recorded, std::move(replayed))
+           .second) {
+    return;
+  }
+  caches.order.push_back(std::move(recorded));
+  caches.bytes += size;
+  while (caches.bytes > ReplayedCodeCaches::kMaxBytes &&
+         caches.order.size() > 1) {
+    auto oldest = caches.by_recorded_bytes.find(caches.order.front());
+    caches.bytes -= oldest->first.size() + oldest->second.size();
+    caches.by_recorded_bytes.erase(oldest);
+    caches.order.pop_front();
+  }
+}
 
 }  // namespace
 
@@ -167,17 +200,10 @@ std::unique_ptr<v8::ScriptCompiler::CachedData> RecordReplayCodeCache(
     return cached_data;
   }
   if (cached_data && may_be_passed_back) {
-    ReplayedCodeCaches& caches = gReplayedCodeCaches;
-    std::string recorded(reinterpret_cast<const char*>(data), length);
-    std::string replayed(reinterpret_cast<const char*>(cached_data->data),
-                         cached_data->length);
-    if (caches.by_recorded_bytes.insert_or_assign(recorded, replayed).second) {
-      caches.order.push_back(std::move(recorded));
-      if (caches.order.size() > ReplayedCodeCaches::kMaxEntries) {
-        caches.by_recorded_bytes.erase(caches.order.front());
-        caches.order.pop_front();
-      }
-    }
+    RememberReplayedCodeCache(
+        std::string(reinterpret_cast<const char*>(data), length),
+        std::string(reinterpret_cast<const char*>(cached_data->data),
+                    cached_data->length));
   }
   return std::make_unique<v8::ScriptCompiler::CachedData>(
       data, length, v8::ScriptCompiler::CachedData::BufferOwned);
