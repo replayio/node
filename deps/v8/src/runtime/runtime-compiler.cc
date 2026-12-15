@@ -179,9 +179,10 @@ void CompileOptimized(DirectHandle<JSFunction> function, ConcurrencyMode mode,
   }
 
 #ifdef V8_ENABLE_MAGLEV
-  // When replaying, Maglev compiles on this thread whatever the request asks
-  // for (see MaglevConcurrentDispatcher's constructor), so it needs the stack
-  // space of a synchronous compile.
+  // When recording or replaying with the dispatcher disabled, as it always is
+  // when replaying (see MaglevConcurrentDispatcher's constructor), Maglev
+  // compiles on this thread whatever the request asks for, so it needs the
+  // stack space of a synchronous compile.
   if (recordreplay::IsRecordingOrReplaying() &&
       target_kind == CodeKind::MAGLEV &&
       !isolate->maglev_concurrent_dispatcher()->is_enabled()) {

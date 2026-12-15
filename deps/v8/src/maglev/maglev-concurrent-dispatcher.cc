@@ -5,7 +5,6 @@
 #include "src/maglev/maglev-concurrent-dispatcher.h"
 
 #include "include/replayio.h"
-
 #include "src/base/fpu.h"
 #include "src/codegen/compiler.h"
 #include "src/compiler/compilation-dependencies.h"
@@ -334,7 +333,10 @@ MaglevConcurrentDispatcher::MaglevConcurrentDispatcher(Isolate* isolate)
   // When replaying, Maglev compiles on the thread that asks for it, with
   // events disallowed (see Compiler::CompileOptimized). Pauses discard and
   // reinstrument optimized code, and each would have to wait for compiles in
-  // flight.
+  // flight. A recording therefore runs functions in lower tiers for longer
+  // than its replay, with other frame sizes, so deep recursion can reach the
+  // stack limit at another depth. Overflowing the stack invalidates the
+  // recording (see Isolate::StackOverflow).
   if (recordreplay::IsReplaying()) enable = false;
   if (enable) {
     if (FlagsMightEnableMaglevTracing()) {
