@@ -522,19 +522,11 @@ bool ThrowIfEventsUnavailable(const v8::FunctionCallbackInfo<v8::Value>& args,
 // when replaying: instrumented scripts carry replay-only instrumentation, the
 // others report activity, and replaying forces variables into contexts. Takes
 // a code cache to be handed to JS and returns the one the recording produced
-// at this point.
+// at this point. JS passing those bytes back has the replay run the recording's
+// bytecode, as caches read from files always have: functions compiled from
+// them have no replay instrumentation, so breakpoints in them are not hit.
 std::unique_ptr<v8::ScriptCompiler::CachedData> RecordReplayCodeCache(
     std::unique_ptr<v8::ScriptCompiler::CachedData> cached_data);
-
-// Takes a code cache JS passes in to be compiled. Where a replay handed JS
-// these bytes in place of a cache it serialized on this thread, returns that
-// cache instead, so the replay runs its own bytecode with its instrumentation
-// and activity reports rather than the recording's. Other caches, such as
-// those an earlier process wrote to disk, still give the recording's bytecode,
-// without those: making replays compile them from source instead would have
-// to keep every event deserializing records, such as the flag hash.
-v8::ScriptCompiler::CachedData* RecordReplayConsumedCodeCache(
-    v8::ScriptCompiler::CachedData* cached_data);
 
 // Whether we're recording or replaying and the recording can't be used here,
 // the condition ThrowIfEventsUnavailable() throws on. Matches
