@@ -96,6 +96,7 @@ transitioning builtin ResolvePromise(
   // We also let the runtime handle it if promise == resolution.
   // We can use pointer comparison here, since the {promise} is guaranteed
   // to be a JSPromise inside this function and thus is reference comparable.
+  let recordReplayReportsAdoption: bool = false;
   if (IsIsolatePromiseHookEnabledOrDebugIsActiveOrHasAsyncEventDelegate() ||
       TaggedEqual(promise, resolution))
     deferred {
@@ -107,6 +108,7 @@ transitioning builtin ResolvePromise(
         return runtime::ResolvePromise(promise, resolution);
       }
       runtime::RecordReplayReportPromiseResolve(promise);
+      recordReplayReportsAdoption = true;
     }
 
   let then: Object = Undefined;
@@ -182,6 +184,11 @@ transitioning builtin ResolvePromise(
     }
     goto Enqueue;
   } label Enqueue {
+    if (recordReplayReportsAdoption) deferred {
+        runtime::RecordReplayReportPromiseAdoption(
+            promise, UnsafeCast<JSReceiver>(resolution));
+      }
+
     // 13. Let job be NewPromiseResolveThenableJob(promise, resolution,
     //                                             thenAction).
     const task = NewPromiseResolveThenableJobTask(

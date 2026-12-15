@@ -144,6 +144,16 @@ RUNTIME_FUNCTION(Runtime_RecordReplayReportPromiseResolve) {
   return ReadOnlyRoots(isolate).undefined_value();
 }
 
+// Reports to the dependency graph that {promise} adopts {thenable}, for a
+// builtin that resolves {promise} with it without the runtime.
+RUNTIME_FUNCTION(Runtime_RecordReplayReportPromiseAdoption) {
+  HandleScope scope(isolate);
+  DCHECK_EQ(2, args.length());
+  RecordReplayDependencyGraph::OnPromiseAdoption(
+      isolate, args.at<JSPromise>(0), args.at<JSReceiver>(1));
+  return ReadOnlyRoots(isolate).undefined_value();
+}
+
 RUNTIME_FUNCTION(Runtime_RejectPromise) {
   HandleScope scope(isolate);
   DCHECK_EQ(3, args.length());
