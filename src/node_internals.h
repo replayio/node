@@ -518,6 +518,14 @@ bool ThrowIfEventsUnavailable(Environment* env, const char* operation_name);
 bool ThrowIfEventsUnavailable(const v8::FunctionCallbackInfo<v8::Value>& args,
                               const char* operation_name);
 
+// Code caches are serialized from the bytecode V8 generated, which differs
+// when replaying: instrumented scripts carry replay-only instrumentation, the
+// others report activity, and replaying forces variables into contexts. Takes
+// a code cache to be handed to JS and returns the one the recording produced
+// at this point.
+std::unique_ptr<v8::ScriptCompiler::CachedData> RecordReplayCodeCache(
+    std::unique_ptr<v8::ScriptCompiler::CachedData> cached_data);
+
 // Whether we're recording or replaying and the recording can't be used here,
 // the condition ThrowIfEventsUnavailable() throws on. Matches
 // AreEventsUnavailable() in the Chromium fork.

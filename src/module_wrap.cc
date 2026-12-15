@@ -1515,8 +1515,10 @@ void ModuleWrap::CreateCachedData(const FunctionCallbackInfo<Value>& args) {
 
   Local<UnboundModuleScript> unbound_module_script =
       module->GetUnboundModuleScript();
-  std::unique_ptr<ScriptCompiler::CachedData> cached_data(
-      ScriptCompiler::CreateCodeCache(unbound_module_script));
+  std::unique_ptr<ScriptCompiler::CachedData> cached_data =
+      recordreplay::RecordReplayCodeCache(
+          std::unique_ptr<ScriptCompiler::CachedData>(
+              ScriptCompiler::CreateCodeCache(unbound_module_script)));
   Environment* env = Environment::GetCurrent(args);
   Local<Object> result;
   if (!cached_data) {

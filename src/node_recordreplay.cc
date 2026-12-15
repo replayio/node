@@ -122,6 +122,31 @@ bool AreEventsUnavailable() {
   return v8::recordreplay::IsRecordingOrReplaying() && !AreEventsAvailable();
 }
 
+std::unique_ptr<v8::ScriptCompiler::CachedData> RecordReplayCodeCache(
+    std::unique_ptr<v8::ScriptCompiler::CachedData> cached_data) {
+  if (!AreEventsAvailable()) {
+    return cached_data;
+  }
+  if (!v8::recordreplay::RecordReplayValue("RecordReplayCodeCache.produced",
+                                           cached_data != nullptr)) {
+    return nullptr;
+  }
+  int length = static_cast<int>(v8::recordreplay::RecordReplayValue(
+      "RecordReplayCodeCache.length", cached_data ? cached_data->length : 0));
+  if (!v8::recordreplay::IsReplaying()) {
+    v8::recordreplay::RecordReplayBytes(
+        "RecordReplayCodeCache.data",
+        const_cast<uint8_t*>(cached_data->data),
+        length);
+    return cached_data;
+  }
+  uint8_t* data = new uint8_t[length];
+  v8::recordreplay::RecordReplayBytes("RecordReplayCodeCache.data", data,
+                                      length);
+  return std::make_unique<v8::ScriptCompiler::CachedData>(
+      data, length, v8::ScriptCompiler::CachedData::BufferOwned);
+}
+
 bool ThrowIfEventsUnavailable(v8::Isolate* isolate,
                               const char* operation_name) {
   if (!AreEventsUnavailable()) {

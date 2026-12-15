@@ -1524,9 +1524,9 @@ BytecodeArrayBuilder& BytecodeArrayBuilder::RecordReplayOnProgress() {
     // Bytecode that doesn't come from here has no such reports: functions
     // deserialized from a code cache or a startup snapshot made while
     // recording, whose source positions are then also collected without them
-    // (Compiler::CollectSourcePositions). Code caches made while replaying
-    // carry the extra bytecodes, as those of instrumented scripts carry
-    // replay-only instrumentation.
+    // (Compiler::CollectSourcePositions). Code caches serialized while
+    // replaying carry the extra bytecodes, so node hands JS the recording's
+    // (RecordReplayCodeCache).
     OutputRecordReplayNotifyActivity();
   }
   return *this;

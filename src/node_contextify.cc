@@ -1076,7 +1076,9 @@ void ContextifyScript::New(const FunctionCallbackInfo<Value>& args) {
 
   std::unique_ptr<ScriptCompiler::CachedData> new_cached_data;
   if (produce_cached_data) {
-    new_cached_data.reset(ScriptCompiler::CreateCodeCache(v8_script));
+    new_cached_data = recordreplay::RecordReplayCodeCache(
+        std::unique_ptr<ScriptCompiler::CachedData>(
+            ScriptCompiler::CreateCodeCache(v8_script)));
   }
 
   auto self = args.This();
@@ -1164,8 +1166,11 @@ void ContextifyScript::CreateCachedData(
   Environment* env = Environment::GetCurrent(args);
   ContextifyScript* wrapped_script;
   ASSIGN_OR_RETURN_UNWRAP_CPPGC(&wrapped_script, args.This());
-  std::unique_ptr<ScriptCompiler::CachedData> cached_data(
-      ScriptCompiler::CreateCodeCache(wrapped_script->unbound_script()));
+  std::unique_ptr<ScriptCompiler::CachedData> cached_data =
+      recordreplay::RecordReplayCodeCache(
+          std::unique_ptr<ScriptCompiler::CachedData>(
+              ScriptCompiler::CreateCodeCache(
+                  wrapped_script->unbound_script())));
 
   auto maybeRet = ([&] {
     if (!cached_data) {
@@ -1603,7 +1608,9 @@ MaybeLocal<Object> ContextifyFunction::CompileFunctionAndCacheResult(
 
   std::unique_ptr<ScriptCompiler::CachedData> new_cached_data;
   if (produce_cached_data) {
-    new_cached_data.reset(ScriptCompiler::CreateCodeCacheForFunction(fn));
+    new_cached_data = recordreplay::RecordReplayCodeCache(
+        std::unique_ptr<ScriptCompiler::CachedData>(
+            ScriptCompiler::CreateCodeCacheForFunction(fn)));
   }
   if (StoreCodeCacheResult(env,
                            result,
