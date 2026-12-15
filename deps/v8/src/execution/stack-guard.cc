@@ -336,8 +336,11 @@ Tagged<Object> StackGuard::HandleInterrupts(InterruptLevel level) {
     // A background thread whose allocation failed, as Maglev's can while it
     // builds code when recording, blocks until this thread collects, which
     // records nothing. A thread blocked in Atomics.wait would otherwise only
-    // collect once woken. The request stays pending for the GC's other uses.
+    // collect once woken. The GC_REQUEST interrupt stays set, as it also
+    // carries memory pressure and marking requests, which are handled once
+    // events are allowed. Checking it first respects interrupt postponement.
     if ((InterruptLevelMask(level) & GC_REQUEST) &&
+        CheckInterrupt(GC_REQUEST) &&
         isolate_->heap()->CollectionRequested()) {
       isolate_->heap()->PerformRequestedGC(
           isolate_->main_thread_local_heap());
