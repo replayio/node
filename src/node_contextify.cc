@@ -1125,6 +1125,19 @@ Maybe<void> StoreCodeCacheResult(
   if (!target->GetCreationContext().ToLocal(&context)) {
     return Nothing<void>();
   }
+  bool cached_data_produced = new_cached_data != nullptr;
+  // The buffer is registered before any property is set, as setting one can
+  // run a setter that serializes another code cache.
+  Local<Object> buf;
+  if (produce_cached_data && cached_data_produced) {
+    if (!Buffer::Copy(env,
+                      reinterpret_cast<const char*>(new_cached_data->data),
+                      new_cached_data->length)
+             .ToLocal(&buf)) {
+      return Nothing<void>();
+    }
+    recordreplay::RecordReplayKeepCodeCacheFor(env, buf);
+  }
   if (compile_options == ScriptCompiler::kConsumeCodeCache) {
     if (target
             ->Set(
@@ -1136,16 +1149,7 @@ Maybe<void> StoreCodeCacheResult(
     }
   }
   if (produce_cached_data) {
-    bool cached_data_produced = new_cached_data != nullptr;
     if (cached_data_produced) {
-      Local<Object> buf;
-      if (!Buffer::Copy(env,
-                        reinterpret_cast<const char*>(new_cached_data->data),
-                        new_cached_data->length)
-               .ToLocal(&buf)) {
-        return Nothing<void>();
-      }
-      recordreplay::RecordReplayKeepCodeCacheFor(env, buf);
       if (target->Set(context, env->cached_data_string(), buf).IsNothing() ||
           target
               ->Set(context,
@@ -1458,7 +1462,33 @@ void ContextifyFunction::CompileFunction(
   CHECK(args[9]->IsSymbol());
   Local<Symbol> id_symbol = args[9].As<Symbol>();
 
-  // Read cache from cached data buffer
+  Context::Scope scope(parsing_context);
+
+  // Read context extensions from buffer
+  LocalVector<Object> context_extensions(isolate);
+  if (!context_extensions_buf.IsEmpty()) {
+    for (uint32_t n = 0; n < context_extensions_buf->Length(); n++) {
+      Local<Value> val;
+      if (!context_extensions_buf->Get(context, n).ToLocal(&val)) return;
+      CHECK(val->IsObject());
+      context_extensions.push_back(val.As<Object>());
+    }
+  }
+
+  // Read params from params buffer
+  LocalVector<String> params(isolate);
+  if (!params_buf.IsEmpty()) {
+    for (uint32_t n = 0; n < params_buf->Length(); n++) {
+      Local<Value> val;
+      if (!params_buf->Get(context, n).ToLocal(&val)) return;
+      CHECK(val->IsString());
+      params.push_back(val.As<String>());
+    }
+  }
+
+  // Read cache from cached data buffer. Reading the arrays above can run
+  // getters that change its bytes, and a replay may compile from a copy of
+  // another cache taken here, so it comes after them.
   ScriptCompiler::CachedData* cached_data = nullptr;
   if (!cached_data_buf.IsEmpty()) {
     uint8_t* data = static_cast<uint8_t*>(cached_data_buf->Buffer()->Data());
@@ -1487,30 +1517,6 @@ void ContextifyFunction::CompileFunction(
     options = ScriptCompiler::kConsumeCodeCache;
   } else {
     options = ScriptCompiler::kNoCompileOptions;
-  }
-
-  Context::Scope scope(parsing_context);
-
-  // Read context extensions from buffer
-  LocalVector<Object> context_extensions(isolate);
-  if (!context_extensions_buf.IsEmpty()) {
-    for (uint32_t n = 0; n < context_extensions_buf->Length(); n++) {
-      Local<Value> val;
-      if (!context_extensions_buf->Get(context, n).ToLocal(&val)) return;
-      CHECK(val->IsObject());
-      context_extensions.push_back(val.As<Object>());
-    }
-  }
-
-  // Read params from params buffer
-  LocalVector<String> params(isolate);
-  if (!params_buf.IsEmpty()) {
-    for (uint32_t n = 0; n < params_buf->Length(); n++) {
-      Local<Value> val;
-      if (!params_buf->Get(context, n).ToLocal(&val)) return;
-      CHECK(val->IsString());
-      params.push_back(val.As<String>());
-    }
   }
 
   TryCatchScope try_catch(env);
