@@ -4,6 +4,7 @@
 #include "env-inl.h"
 #include "inspector_agent.h"
 #include "node.h"
+#include "node_buffer.h"
 #include "node_external_reference.h"
 #include "node_file_utils.h"
 #include "node_internals.h"
@@ -23,8 +24,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <deque>
 #include <filesystem>
+#include <list>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -126,47 +128,94 @@ bool AreEventsUnavailable() {
 
 namespace {
 
-// The code caches this thread serialized while replaying, by the recorded
-// bytes JS got in their place, oldest first. They are kept until the thread's
-// environment is torn down, as the replay linker runs no destructors of
-// thread-locals, and only up to a budget of bytes, past which the oldest go.
-struct ReplayedCodeCaches {
-  static constexpr size_t kMaxBytes = 64 * 1024 * 1024;
-  std::unordered_map<std::string, std::string> by_recorded_bytes;
-  std::deque<std::string> order;
-  size_t bytes = 0;
-  bool cleared_at_teardown = false;
-};
-thread_local ReplayedCodeCaches gReplayedCodeCaches;
+struct ReplayedCodeCache;
 
-void RememberReplayedCodeCache(std::string recorded, std::string replayed) {
-  ReplayedCodeCaches& caches = gReplayedCodeCaches;
-  if (!caches.cleared_at_teardown) {
+struct CodeCacheBufferRef {
+  ReplayedCodeCache* cache;
+  v8::Global<v8::ArrayBuffer> buffer;
+};
+
+struct ReplayedCodeCache {
+  std::string recorded;
+  std::string replayed;
+  // The JS buffers that got the recorded bytes, held weakly.
+  std::list<CodeCacheBufferRef> buffers;
+  bool unreferenced = false;
+  std::list<ReplayedCodeCache*>::iterator unreferenced_position;
+
+  size_t size() const { return recorded.size() + replayed.size(); }
+};
+
+// The code caches this thread serialized while replaying, by the recorded
+// bytes JS got in their place. One is kept while JS holds a buffer it got
+// with those bytes. JS can also pass a copy of the bytes back, so once no such
+// buffer is left the cache is kept further, up to a budget of bytes, past which
+// the oldest go. All are dropped when the thread's environment is torn down,
+// as the replay linker runs no destructors of thread-locals.
+struct ReplayedCodeCaches {
+  static constexpr size_t kMaxUnreferencedBytes = 64 * 1024 * 1024;
+  std::unordered_map<std::string_view, std::unique_ptr<ReplayedCodeCache>>
+      by_recorded_bytes;
+  std::list<ReplayedCodeCache*> unreferenced;
+  size_t unreferenced_bytes = 0;
+};
+thread_local ReplayedCodeCaches* gReplayedCodeCaches = nullptr;
+
+ReplayedCodeCaches* ReplayedCodeCachesOfThisThread() {
+  if (gReplayedCodeCaches == nullptr) {
     v8::Isolate* isolate = v8::Isolate::GetCurrent();
     Environment* env = isolate && isolate->InContext()
                            ? Environment::GetCurrent(isolate)
                            : nullptr;
     if (env == nullptr) {
-      return;
+      return nullptr;
     }
+    gReplayedCodeCaches = new ReplayedCodeCaches();
     env->AddCleanupHook(
-        [](void*) { gReplayedCodeCaches = ReplayedCodeCaches(); }, nullptr);
-    caches.cleared_at_teardown = true;
+        [](void*) {
+          delete gReplayedCodeCaches;
+          gReplayedCodeCaches = nullptr;
+        },
+        nullptr);
   }
-  size_t size = recorded.size() + replayed.size();
-  if (!caches.by_recorded_bytes.try_emplace(recorded, std::move(replayed))
-           .second) {
+  return gReplayedCodeCaches;
+}
+
+void MarkUnreferenced(ReplayedCodeCaches* caches, ReplayedCodeCache* cache) {
+  cache->unreferenced = true;
+  cache->unreferenced_position =
+      caches->unreferenced.insert(caches->unreferenced.end(), cache);
+  caches->unreferenced_bytes += cache->size();
+  while (caches->unreferenced_bytes >
+             ReplayedCodeCaches::kMaxUnreferencedBytes &&
+         caches->unreferenced.size() > 1) {
+    ReplayedCodeCache* oldest = caches->unreferenced.front();
+    caches->unreferenced.pop_front();
+    caches->unreferenced_bytes -= oldest->size();
+    caches->by_recorded_bytes.erase(
+        caches->by_recorded_bytes.find(oldest->recorded));
+  }
+}
+
+void RememberReplayedCodeCache(const uint8_t* recorded,
+                               size_t recorded_length,
+                               const uint8_t* replayed,
+                               size_t replayed_length) {
+  ReplayedCodeCaches* caches = ReplayedCodeCachesOfThisThread();
+  if (caches == nullptr ||
+      caches->by_recorded_bytes.count(std::string_view(
+          reinterpret_cast<const char*>(recorded), recorded_length))) {
     return;
   }
-  caches.order.push_back(std::move(recorded));
-  caches.bytes += size;
-  while (caches.bytes > ReplayedCodeCaches::kMaxBytes &&
-         caches.order.size() > 1) {
-    auto oldest = caches.by_recorded_bytes.find(caches.order.front());
-    caches.bytes -= oldest->first.size() + oldest->second.size();
-    caches.by_recorded_bytes.erase(oldest);
-    caches.order.pop_front();
-  }
+  auto cache = std::make_unique<ReplayedCodeCache>();
+  cache->recorded.assign(reinterpret_cast<const char*>(recorded),
+                         recorded_length);
+  cache->replayed.assign(reinterpret_cast<const char*>(replayed),
+                         replayed_length);
+  ReplayedCodeCache* entry = cache.get();
+  caches->by_recorded_bytes.emplace(entry->recorded, std::move(cache));
+  // Until RecordReplayKeepCodeCacheFor gets the buffer JS is handed.
+  MarkUnreferenced(caches, entry);
 }
 
 }  // namespace
@@ -201,32 +250,68 @@ std::unique_ptr<v8::ScriptCompiler::CachedData> RecordReplayCodeCache(
   }
   if (cached_data && may_be_passed_back) {
     RememberReplayedCodeCache(
-        std::string(reinterpret_cast<const char*>(data), length),
-        std::string(reinterpret_cast<const char*>(cached_data->data),
-                    cached_data->length));
+        data, length, cached_data->data, cached_data->length);
   }
   return std::make_unique<v8::ScriptCompiler::CachedData>(
       data, length, v8::ScriptCompiler::CachedData::BufferOwned);
 }
 
+void RecordReplayKeepCodeCacheFor(Environment* env,
+                                  v8::Local<v8::Object> buffer) {
+  if (gReplayedCodeCaches == nullptr || !v8::recordreplay::IsReplaying()) {
+    return;
+  }
+  auto it = gReplayedCodeCaches->by_recorded_bytes.find(
+      std::string_view(Buffer::Data(buffer), Buffer::Length(buffer)));
+  if (it == gReplayedCodeCaches->by_recorded_bytes.end()) {
+    return;
+  }
+  ReplayedCodeCache* cache = it->second.get();
+  if (cache->unreferenced) {
+    gReplayedCodeCaches->unreferenced.erase(cache->unreferenced_position);
+    gReplayedCodeCaches->unreferenced_bytes -= cache->size();
+    cache->unreferenced = false;
+  }
+  CodeCacheBufferRef& ref = cache->buffers.emplace_back();
+  ref.cache = cache;
+  ref.buffer.Reset(env->isolate(), buffer.As<v8::Uint8Array>()->Buffer());
+  ref.buffer.SetWeak(
+      &ref,
+      [](const v8::WeakCallbackInfo<CodeCacheBufferRef>& info) {
+        CodeCacheBufferRef* ref = info.GetParameter();
+        ReplayedCodeCache* cache = ref->cache;
+        ref->buffer.Reset();
+        cache->buffers.remove_if(
+            [ref](const CodeCacheBufferRef& other) { return &other == ref; });
+        if (cache->buffers.empty()) {
+          MarkUnreferenced(gReplayedCodeCaches, cache);
+        }
+      },
+      v8::WeakCallbackType::kParameter);
+}
+
 v8::ScriptCompiler::CachedData* RecordReplayConsumedCodeCache(
     v8::ScriptCompiler::CachedData* cached_data) {
-  if (!cached_data || !v8::recordreplay::IsReplaying()) {
+  // A buffer past INT_MAX bytes narrows to a negative length, which goes to V8
+  // unchanged, as it does while recording.
+  if (!cached_data || cached_data->length <= 0 ||
+      gReplayedCodeCaches == nullptr || !v8::recordreplay::IsReplaying()) {
     return cached_data;
   }
-  const auto& caches = gReplayedCodeCaches.by_recorded_bytes;
+  const auto& caches = gReplayedCodeCaches->by_recorded_bytes;
   auto it = caches.find(
-      std::string(reinterpret_cast<const char*>(cached_data->data),
-                  cached_data->length));
+      std::string_view(reinterpret_cast<const char*>(cached_data->data),
+                       cached_data->length));
   if (it == caches.end()) {
     return cached_data;
   }
+  const std::string& replayed = it->second->replayed;
   delete cached_data;
-  uint8_t* data = new uint8_t[it->second.size()];
-  memcpy(data, it->second.data(), it->second.size());
+  uint8_t* data = new uint8_t[replayed.size()];
+  memcpy(data, replayed.data(), replayed.size());
   return new v8::ScriptCompiler::CachedData(
       data,
-      static_cast<int>(it->second.size()),
+      static_cast<int>(replayed.size()),
       v8::ScriptCompiler::CachedData::BufferOwned);
 }
 

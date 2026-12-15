@@ -1531,6 +1531,7 @@ void ModuleWrap::CreateCachedData(const FunctionCallbackInfo<Value>& args) {
                   .ToLocal(&result)) {
     return;
   }
+  recordreplay::RecordReplayKeepCodeCacheFor(env, result);
   args.GetReturnValue().Set(result);
 }
 

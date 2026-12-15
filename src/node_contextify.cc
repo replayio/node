@@ -1151,6 +1151,7 @@ Maybe<void> StoreCodeCacheResult(
               .IsNothing()) {
         return Nothing<void>();
       }
+      recordreplay::RecordReplayKeepCodeCacheFor(env, buf);
     }
   }
   return JustVoid();
@@ -1184,6 +1185,7 @@ void ContextifyScript::CreateCachedData(
 
   Local<Object> ret;
   if (maybeRet.ToLocal(&ret)) {
+    recordreplay::RecordReplayKeepCodeCacheFor(env, ret);
     args.GetReturnValue().Set(ret);
   }
 }
