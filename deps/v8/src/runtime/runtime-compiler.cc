@@ -147,13 +147,6 @@ namespace {
 
 void CompileOptimized(DirectHandle<JSFunction> function, ConcurrencyMode mode,
                       CodeKind target_kind, Isolate* isolate) {
-  // Only synchronous compilation is currently supported when recording or
-  // replaying. Each caller passes the mode its tiering request asks for, and
-  // the Maglev tiers ask for a concurrent one.
-  if (recordreplay::IsRecordingOrReplaying()) {
-    mode = ConcurrencyMode::kSynchronous;
-  }
-
   // Ensure that the tiering request is reset even if compilation fails.
   function->ResetTieringRequests(isolate);
 
@@ -179,6 +172,14 @@ void CompileOptimized(DirectHandle<JSFunction> function, ConcurrencyMode mode,
       function->SetInterruptBudget(isolate, BudgetModification::kRaise);
       return;
     }
+  }
+
+  // When recording or replaying, Maglev compiles on this thread whatever the
+  // request asks for (see MaglevConcurrentDispatcher's constructor), so it
+  // needs the stack space of a synchronous compile.
+  if (recordreplay::IsRecordingOrReplaying() &&
+      target_kind == CodeKind::MAGLEV) {
+    mode = ConcurrencyMode::kSynchronous;
   }
 
   // Concurrent optimization runs on another thread, thus no additional gap.
@@ -429,12 +430,9 @@ Tagged<Object> CompileOptimizedOSR(Isolate* isolate,
                                    DirectHandle<JSFunction> function,
                                    CodeKind min_opt_level,
                                    BytecodeOffset osr_offset) {
-  // Only synchronous compilation is currently supported when recording or
-  // replaying, see CompileOptimized() above.
   ConcurrencyMode mode =
       V8_LIKELY(isolate->concurrent_recompilation_enabled() &&
-                v8_flags.concurrent_osr &&
-                !recordreplay::IsRecordingOrReplaying())
+                v8_flags.concurrent_osr)
           ? ConcurrencyMode::kConcurrent
           : ConcurrencyMode::kSynchronous;
 

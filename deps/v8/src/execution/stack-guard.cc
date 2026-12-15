@@ -319,6 +319,13 @@ Tagged<Object> StackGuard::HandleInterrupts(InterruptLevel level) {
   // Interrupts must happen at deterministic points, ignore them when code is running
   // while events are disallowed, such as during command callbacks.
   if (recordreplay::AreEventsDisallowed()) {
+    // Installing optimized code records nothing. Left pending, it would send
+    // every stack check here until events are allowed again.
+    if ((InterruptLevelMask(level) & INSTALL_CODE) &&
+        CheckInterrupt(INSTALL_CODE)) {
+      ClearInterrupt(INSTALL_CODE);
+      isolate_->optimizing_compile_dispatcher()->InstallOptimizedFunctions();
+    }
 #if V8_ENABLE_WEBASSEMBLY
     // The wasm code GC waits for every isolate to report its live code, and
     // reporting records nothing, as the GC already runs at points which don't

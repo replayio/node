@@ -329,6 +329,11 @@ class MaglevConcurrentDispatcher::JobTask final : public v8::JobTask {
 MaglevConcurrentDispatcher::MaglevConcurrentDispatcher(Isolate* isolate)
     : isolate_(isolate) {
   bool enable = v8_flags.concurrent_recompilation && maglev::IsMaglevEnabled();
+  // When recording or replaying, Maglev compiles on the thread that asks for
+  // it, with events disallowed (see Compiler::CompileOptimized). The job below
+  // would be posted with events allowed, and such a job takes no work at
+  // points which don't replay.
+  if (recordreplay::IsRecordingOrReplaying()) enable = false;
   if (enable) {
     if (FlagsMightEnableMaglevTracing()) {
       PrintF("Concurrent maglev has been disabled for tracing.\n");
