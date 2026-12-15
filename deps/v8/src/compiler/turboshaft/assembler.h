@@ -3424,6 +3424,20 @@ class AssemblerOpInterface : public Next {
     ReduceIfReachableJSStackCheck(context, frame_state, kind);
   }
 
+  void RecordReplayCheckActivity(V<Context> context,
+                                 V<turboshaft::FrameState> frame_state) {
+    // The driver can ask for an activity report or a fork while JS is
+    // spinning, so every check must read the word again.
+    V<Word32> requests = Load(
+        ExternalConstant(ExternalReference::record_replay_activity_requests()),
+        LoadOp::Kind::RawAligned().NotLoadEliminable().Atomic(),
+        MemoryRepresentation::Uint32());
+    IF (UNLIKELY(requests)) {
+      CallRuntime<runtime::RecordReplayNotifyActivity>(frame_state, context, {},
+                                                       LazyDeoptOnThrow::kNo);
+    }
+  }
+
   void JSLoopStackCheck(V<Context> context,
                         V<turboshaft::FrameState> frame_state) {
     JSStackCheck(context, frame_state, JSStackCheckOp::Kind::kLoop);

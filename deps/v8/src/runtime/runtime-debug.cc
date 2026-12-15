@@ -1393,6 +1393,13 @@ RUNTIME_FUNCTION(Runtime_RecordReplayTargetProgressReached) {
   return ReadOnlyRoots(isolate).undefined_value();
 }
 
+extern "C" void V8RecordReplayNotifyActivity();
+
+RUNTIME_FUNCTION(Runtime_RecordReplayNotifyActivity) {
+  V8RecordReplayNotifyActivity();
+  return ReadOnlyRoots(isolate).undefined_value();
+}
+
 // The baseline JIT's variant of Runtime_RecordReplayAssertExecutionProgress
 // takes the accumulator and returns it. The calling frame's baseline code can
 // be discarded while the call is on the stack (e.g. when a breakpoint is set),
@@ -1408,6 +1415,11 @@ RUNTIME_FUNCTION(Runtime_RecordReplayBaselineExecutionProgress) {
 RUNTIME_FUNCTION(Runtime_RecordReplayBaselineTargetProgressReached) {
   CHECK(*gProgressCounter == gTargetProgress);
   RecordReplayOnTargetProgressReached();
+  return args[0];
+}
+
+RUNTIME_FUNCTION(Runtime_RecordReplayBaselineNotifyActivity) {
+  V8RecordReplayNotifyActivity();
   return args[0];
 }
 

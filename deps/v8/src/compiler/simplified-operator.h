@@ -1254,6 +1254,7 @@ class V8_EXPORT_PRIVATE SimplifiedOperatorBuilder final
 
   const Operator* DateNow();
   const Operator* IncrementAndCheckProgressCounter();
+  const Operator* RecordReplayCheckActivity();
 
   // Math.min/max for JSArray with PACKED_DOUBLE_ELEMENTS.
   const Operator* DoubleArrayMin();

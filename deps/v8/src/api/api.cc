@@ -12167,6 +12167,11 @@ void RecordReplayOnExceptionUnwind(Isolate* isolate) {
 static uint64_t gUnusedProgressCounter;
 uint64_t* gProgressCounter = &gUnusedProgressCounter;
 
+// The driver's word of pending activity requests, which optimized code for
+// RecordReplayNotifyActivity bytecodes checks. Those are only emitted when
+// replaying.
+void* gRecordReplayActivityRequests;
+
 bool gRecordReplayInstrumentationEnabled;
 
 void RecordReplayChangeInstrument(bool enabled) {
@@ -12743,6 +12748,12 @@ void recordreplay::NotifyActivity() {
   }
 }
 
+// Called by RecordReplayNotifyActivity bytecodes, which are only emitted when
+// replaying.
+extern "C" void V8RecordReplayNotifyActivity() {
+  gRecordReplayNotifyActivity();
+}
+
 uint64_t recordreplay::NewBookmark() {
   if (IsRecordingOrReplaying()) {
     return gRecordReplayNewBookmark();
@@ -13147,6 +13158,13 @@ void recordreplay::SetRecordingOrReplaying(void* handle) {
   uint64_t* (*getProgressCounter)();
   RecordReplayLoadSymbol(handle, "RecordReplayProgressCounter", getProgressCounter);
   internal::gProgressCounter = getProgressCounter();
+
+  if (IsReplaying()) {
+    void* (*activity_requests)();
+    RecordReplayLoadSymbol(handle, "RecordReplayActivityRequests",
+                           activity_requests);
+    internal::gRecordReplayActivityRequests = activity_requests();
+  }
 
   void (*setChangeInstrumentCallback)(void (*callback)(bool wantInstrumentation));
   RecordReplayLoadSymbol(handle, "RecordReplaySetChangeInstrumentCallback", setChangeInstrumentCallback);

@@ -3862,6 +3862,17 @@ void BytecodeGraphBuilder::VisitRecordReplayIncExecutionProgressCounter() {
   CHECK(needs_eager_checkpoint());
 }
 
+void BytecodeGraphBuilder::VisitRecordReplayNotifyActivity() {
+  PrepareEagerCheckpoint();
+  const int offset = bytecode_iterator().current_offset();
+  Node* frame_state = environment()->Checkpoint(
+      BytecodeOffset(offset), OutputFrameStateCombine::Ignore(),
+      bytecode_analysis().GetOutLivenessFor(offset));
+  Node* node = NewNode(simplified()->RecordReplayCheckActivity(), frame_state,
+                       environment()->Context());
+  environment()->RecordAfterState(node, Environment::kAttachFrameState);
+}
+
 void BytecodeGraphBuilder::VisitRecordReplayInstrumentation() {
   // If instrumentation is disabled then calls can be skipped entirely.
   // The optimized code will be discarded if instrumentation is enabled/disabled,

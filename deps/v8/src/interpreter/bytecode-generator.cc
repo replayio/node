@@ -1797,7 +1797,7 @@ void BytecodeGenerator::GenerateBodyPrologue() {
   if (v8_flags.trace) builder()->CallRuntime(Runtime::kTraceEnter);
 
   if (recordreplay::IsRecordingOrReplaying()) {
-    builder()->RecordReplayIncExecutionProgressCounter();
+    builder()->RecordReplayOnProgress();
 
     int num_parameters = closure_scope()->num_parameters();
     for (int i = 0; i < num_parameters; i++) {
@@ -3018,7 +3018,7 @@ void BytecodeGenerator::BuildTryCatch(
   // blocks so we can detect when exceptions are initially thrown vs. being
   // rethrown. See Runtime_UnwindAndFindExceptionHandler. This has to run
   // before the catch block itself, which can throw without reaching its end.
-  builder()->RecordReplayIncExecutionProgressCounter();
+  builder()->RecordReplayOnProgress();
 
   builder()->RecordReplayAssertValue("BeginCatch");
 
@@ -3097,7 +3097,7 @@ void BytecodeGenerator::BuildTryFinally(
   try_control_builder.BeginFinally();
 
   // See BuildTryCatch for why we increment the progress counter here.
-  builder()->RecordReplayIncExecutionProgressCounter();
+  builder()->RecordReplayOnProgress();
   builder()->RecordReplayAssertValue("BeginFinally");
 
   // Evaluate the finally-block.
@@ -6086,7 +6086,7 @@ void BytecodeGenerator::BuildSuspendPoint(int position) {
   // [[input_or_debug_pos]] slot of the generator object.
   builder()->ResumeGenerator(generator_object(), registers);
 
-  builder()->RecordReplayIncExecutionProgressCounter();
+  builder()->RecordReplayOnProgress();
   builder()->RecordReplayInstrumentationGenerator("entry", generator_object());
 }
 

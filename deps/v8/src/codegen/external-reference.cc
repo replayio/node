@@ -865,6 +865,12 @@ extern uint64_t* gProgressCounter;
 extern uint64_t gTargetProgress;
 extern int gRecordReplayCheckProgress;
 extern bool gRecordReplayIsRecordingOrReplaying;
+extern void* gRecordReplayActivityRequests;
+
+ExternalReference ExternalReference::record_replay_activity_requests() {
+  return ExternalReference(gRecordReplayActivityRequests);
+}
+
 ExternalReference ExternalReference::record_replay_progress_counter() {
   return ExternalReference(gProgressCounter);
 }

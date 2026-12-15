@@ -4782,6 +4782,7 @@ class RepresentationSelector {
                             MachineRepresentation::kTagged);
       }
       case IrOpcode::kIncrementAndCheckProgressCounter:
+      case IrOpcode::kRecordReplayCheckActivity:
         // The frame state and the context.
         ProcessInput<T>(node, 0, UseInfo::AnyTagged());
         ProcessInput<T>(node, 1, UseInfo::AnyTagged());

@@ -459,6 +459,7 @@ class ExceptionHandlerInfo;
   V(StoreTrustedPointerFieldWithWriteBarrier) \
   V(HandleNoHeapWritesInterrupt)              \
   V(RecordReplayIncrementAndCheckProgressCounter) \
+  V(RecordReplayCheckActivity)                \
   V(ReduceInterruptBudgetForLoop)             \
   V(ReduceInterruptBudgetForReturn)           \
   V(ThrowReferenceErrorIfHole)                \
@@ -10434,6 +10435,23 @@ class RecordReplayIncrementAndCheckProgressCounter
       OpProperties::LazyDeopt() | OpProperties::NotIdempotent();
 
   int MaxCallStackArgs() const { return 1; }
+  void SetValueLocationConstraints();
+  void GenerateCode(MaglevAssembler*, const ProcessingState&);
+};
+
+// The activity report of scripts without progress counters, which are only
+// emitted when replaying: call into the VM only when the driver has a pending
+// request, where this thread can wait for a fork.
+class RecordReplayCheckActivity
+    : public FixedInputNodeT<0, RecordReplayCheckActivity> {
+ public:
+  explicit RecordReplayCheckActivity(uint64_t bitfield) : Base(bitfield) {}
+
+  static constexpr OpProperties kProperties =
+      OpProperties::DeferredCall() | OpProperties::LazyDeopt() |
+      OpProperties::NotIdempotent();
+
+  int MaxCallStackArgs() const { return 0; }
   void SetValueLocationConstraints();
   void GenerateCode(MaglevAssembler*, const ProcessingState&);
 };
