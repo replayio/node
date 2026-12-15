@@ -3502,7 +3502,8 @@ Handle<Script> GetScript(Isolate* isolate, int script_id) {
 // The text of a range of lines comes from disassembling the sections outside
 // the code together with only the functions those lines show
 // (gRecordReplayWasmFunctionsBegin/End), so a range costs the size of those
-// functions and of the module outside its code, never the whole module.
+// functions and of the module outside its code, never the whole module. Text
+// past the range is kept for the next one (RecordReplayWasmLines::TextCache).
 
 // Lines are indented by at most this many spaces: real modules nest blocks
 // thousands deep (esbuild's WAT text is nearly all spaces).
@@ -3512,6 +3513,12 @@ constexpr int kRecordReplayWasmMaxIndentation = 64;
 // the functions this many bytes of code at a time, which bounds the text the
 // disassembler holds while building it.
 constexpr size_t kRecordReplayWasmLineTableBatchBytes = 4 * MB;
+
+// A range of lines is disassembled together with the functions after it up to
+// this many bytes of code, and the text of up to this many bytes of the lines
+// from the range on is kept for the ranges asked for next.
+constexpr size_t kRecordReplayWasmReadAheadBytes = 256 * KB;
+constexpr size_t kRecordReplayWasmTextCacheBytes = 16 * MB;
 
 // Disassembles a wasm script with the bodies of only its functions
 // [functions_begin, functions_end), indenting its lines by at most
@@ -3708,29 +3715,69 @@ class RecordReplayWasmLines {
   // Calls {on_line} with the text and module byte offset of each of {count}
   // lines from the 0-based line {start}, up to the last line.
   void GetLines(DirectHandle<Script> script, size_t start, size_t count,
-                const std::function<void(std::string text, uint32_t offset)>&
-                    on_line) const {
+                const std::function<void(const std::string& text,
+                                         uint32_t offset)>& on_line) const {
     size_t end = std::min(LineCount(), start + std::min(count, LineCount()));
     if (start >= end) return;
+    TextCache& cache = GetTextCache();
+    if (cache.script_id != script->id() || start < cache.first_line ||
+        end > cache.first_line + cache.lines.size()) {
+      FillTextCache(script, start, end, &cache);
+    }
+    for (size_t line = start; line < end; line++) {
+      on_line(cache.lines[line - cache.first_line],
+              line_offsets_[line]);
+    }
+  }
 
-    // The functions whose lines overlap [start, end).
+ private:
+  // The text of the lines of a script that the most recent range of lines
+  // asked for started at, and of the lines after it that disassembling the
+  // range printed, up to kRecordReplayWasmTextCacheBytes. Consecutive ranges
+  // inside one large function are then served without disassembling it again.
+  struct TextCache {
+    int script_id = -1;
+    size_t first_line = 0;
+    std::vector<std::string> lines;
+  };
+  static TextCache& GetTextCache() {
+    static TextCache* cache = new TextCache;
+    return *cache;
+  }
+
+  void FillTextCache(DirectHandle<Script> script, size_t start, size_t end,
+                     TextCache* cache) const {
+    const wasm::WasmModule* module = script->wasm_native_module()->module();
+
+    // The functions whose lines overlap [start, end), and the ones after them
+    // up to kRecordReplayWasmReadAheadBytes of code.
     auto functions_begin = function_lines_.begin();
     auto functions_end = std::prev(function_lines_.end());
+    size_t function_count = functions_end - functions_begin;
     size_t first = std::upper_bound(functions_begin + 1, function_lines_.end(),
                                     start) -
                    (functions_begin + 1);
     size_t last = std::lower_bound(functions_begin, functions_end, end) -
                   functions_begin;
     last = std::max(first, last);
+    for (size_t bytes = 0;
+         last < function_count && bytes < kRecordReplayWasmReadAheadBytes;
+         last++) {
+      bytes += module->functions[first_function_ + last].code.length();
+    }
     size_t function_lines = function_lines_[last] - function_lines_[first];
     size_t code_end = function_lines_.back();
 
-    std::vector<std::pair<std::string, uint32_t>> lines(end - start);
+    cache->script_id = -1;
+    cache->first_line = start;
+    cache->lines.clear();
+    size_t bytes = 0;
     size_t total = RecordReplayDisassembleWasm(
         script, kRecordReplayWasmMaxIndentation,
         first_function_ + static_cast<uint32_t>(first),
         first_function_ + static_cast<uint32_t>(last),
         [&](size_t index, const char* src, size_t length, uint32_t offset) {
+          // The lines come in the order of the whole text.
           size_t line;
           if (index < preamble_lines_) {
             line = index;
@@ -3739,18 +3786,20 @@ class RecordReplayWasmLines {
           } else {
             line = code_end + index - preamble_lines_ - function_lines;
           }
-          if (line < start || line >= end) return;
+          if (line != start + cache->lines.size() ||
+              (line >= end && bytes >= kRecordReplayWasmTextCacheBytes)) {
+            return;
+          }
           CHECK_EQ(offset, line_offsets_[line]);
-          AppendWasmLineText(&lines[line - start].first, src, length);
-          lines[line - start].second = offset;
+          cache->lines.emplace_back();
+          AppendWasmLineText(&cache->lines.back(), src, length);
+          bytes += cache->lines.back().size();
         });
     CHECK_EQ(total, LineCount() - (code_end - preamble_lines_) + function_lines);
-    for (auto& [text, offset] : lines) {
-      on_line(std::move(text), offset);
-    }
+    CHECK_GE(cache->lines.size(), end - start);
+    cache->script_id = script->id();
   }
 
- private:
   // The module byte offset of each line.
   std::vector<uint32_t> line_offsets_;
   // The 0-based line of each defined function's header, and then the line
@@ -3874,7 +3923,7 @@ static Handle<Object> RecordReplayGetWasmSourceLines(Isolate* isolate,
     size_t count = static_cast<size_t>(
         std::min(line_count, static_cast<double>(lines.LineCount())));
     lines.GetLines(script, start, count,
-                   [&](std::string text, uint32_t offset) {
+                   [&](const std::string& text, uint32_t offset) {
                      texts.push_back(
                          isolate->factory()
                              ->NewStringFromUtf8(base::Vector<const char>(
