@@ -529,8 +529,8 @@ std::unique_ptr<v8::ScriptCompiler::CachedData> RecordReplayCodeCache(
     bool may_be_passed_back = true);
 
 // Takes the buffer JS is handed with the bytes RecordReplayCodeCache returned,
-// before any JS runs. The cache the replay serialized in their place is kept
-// while JS holds the buffer.
+// before JS can reach it. The cache the replay serialized in their place is
+// kept while JS holds the buffer.
 void RecordReplayKeepCodeCacheFor(Environment* env,
                                   v8::Local<v8::Object> buffer);
 
@@ -540,11 +540,13 @@ void RecordReplayKeepCodeCacheFor(Environment* env,
 // and activity reports rather than the recording's. Other caches still give the
 // recording's bytecode: those made on another thread or by an earlier process,
 // and copies of buffers JS no longer holds once the replay's own caches for
-// those exceed a budget (node_recordreplay.cc). Functions compiled from them
-// hit no breakpoints, and those a worker or another uninstrumented script made
-// report no activity. Making replays compile them from source instead would
-// have to keep every event deserializing records, such as the flag hash, and
-// run the progress counters the cache's bytecode had in the recording.
+// those exceed a budget (node_recordreplay.cc). Only the exact bytes are
+// recognized, so a cache passed back with other bytes after it, which V8 can
+// still accept, gives the recording's bytecode too. Functions compiled from
+// them hit no breakpoints, and those a worker or another uninstrumented script
+// made report no activity. Making replays compile them from source instead
+// would have to keep every event deserializing records, such as the flag hash,
+// and run the progress counters the cache's bytecode had in the recording.
 v8::ScriptCompiler::CachedData* RecordReplayConsumedCodeCache(
     v8::ScriptCompiler::CachedData* cached_data);
 
