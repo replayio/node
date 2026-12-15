@@ -159,6 +159,12 @@ std::unique_ptr<v8::ScriptCompiler::CachedData> RecordReplayCodeCache(
   uint8_t* data = new uint8_t[length];
   v8::recordreplay::RecordReplayBytes("RecordReplayCodeCache.data", data,
                                       length);
+  // Another thread can make the replay diverge meanwhile, and the read then
+  // leaves the buffer as it was.
+  if (v8::recordreplay::HasDivergedFromRecording()) {
+    delete[] data;
+    return cached_data;
+  }
   if (cached_data) {
     ReplayedCodeCaches& caches = gReplayedCodeCaches;
     std::string recorded(reinterpret_cast<const char*>(data), length);

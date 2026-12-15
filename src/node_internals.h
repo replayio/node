@@ -530,7 +530,9 @@ std::unique_ptr<v8::ScriptCompiler::CachedData> RecordReplayCodeCache(
 // these bytes in place of a cache it serialized on this thread, returns that
 // cache instead, so the replay runs its own bytecode with its instrumentation
 // and activity reports rather than the recording's. Other caches, such as
-// those made by an earlier process, give the recording's bytecode.
+// those an earlier process wrote to disk, still give the recording's bytecode,
+// without those: making replays compile them from source instead would have
+// to keep every event deserializing records, such as the flag hash.
 v8::ScriptCompiler::CachedData* RecordReplayConsumedCodeCache(
     v8::ScriptCompiler::CachedData* cached_data);
 
