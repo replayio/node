@@ -332,9 +332,9 @@ MaglevConcurrentDispatcher::MaglevConcurrentDispatcher(Isolate* isolate)
     : isolate_(isolate) {
   bool enable = v8_flags.concurrent_recompilation && maglev::IsMaglevEnabled();
   // When replaying, Maglev compiles on the thread that asks for it, with
-  // events disallowed (see Compiler::CompileOptimized). A replay can discard
-  // optimized code at a pause, and the recording already runs functions in
-  // other tiers at other times than its replay does.
+  // events disallowed (see Compiler::CompileOptimized). Pauses discard and
+  // reinstrument optimized code, and each would have to wait for compiles in
+  // flight.
   if (recordreplay::IsReplaying()) enable = false;
   if (enable) {
     if (FlagsMightEnableMaglevTracing()) {
