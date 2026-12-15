@@ -1519,6 +1519,11 @@ BytecodeArrayBuilder& BytecodeArrayBuilder::RecordReplayOnProgress() {
   } else if (recordreplay::IsReplaying()) {
     // Scripts without progress counters still let the replay notice that the
     // thread is busy and give it a place to stop for a fork.
+    //
+    // Bytecode that doesn't come from here has no such reports: functions
+    // deserialized from a code cache or a startup snapshot made while
+    // recording. Code caches made while replaying carry the extra bytecodes,
+    // as those of instrumented scripts carry replay-only instrumentation.
     OutputRecordReplayNotifyActivity();
   }
   return *this;

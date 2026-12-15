@@ -10441,7 +10441,10 @@ class RecordReplayIncrementAndCheckProgressCounter
 
 // The activity report of scripts without progress counters, which are only
 // emitted when replaying: call into the VM only when the driver has a pending
-// request, where this thread can wait for a fork.
+// request, where this thread can wait for a fork. The call only counts the
+// report and parks the thread: it runs no JS and doesn't touch the heap, so
+// the node has no side effects, but what runs on other threads meanwhile can
+// discard this code.
 class RecordReplayCheckActivity
     : public FixedInputNodeT<0, RecordReplayCheckActivity> {
  public:
