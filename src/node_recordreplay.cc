@@ -652,10 +652,18 @@ static void RecordReplayAnnotationHook(
 // (lib/internal/recordreplay/network.js). It runs on the main thread only, as
 // in Chromium: worker threads aren't debuggable in Replay, so their requests
 // aren't reported.
-static void RecordReplayNetworkEnabled(const FunctionCallbackInfo<Value>& args) {
+static void RecordReplayNetworkKeys(const FunctionCallbackInfo<Value>& args) {
+  if (!v8::recordreplay::IsRecordingOrReplaying("notify-network") ||
+      !v8::IsMainThread()) {
+    return;
+  }
+  Isolate* isolate = args.GetIsolate();
+  auto keys = v8::ObjectTemplate::New(isolate);
+  for (const char* name : {"http", "undici", "fetch"}) {
+    keys->Set(isolate, name, v8::Private::New(isolate));
+  }
   args.GetReturnValue().Set(
-      v8::recordreplay::IsRecordingOrReplaying("notify-network") &&
-      v8::IsMainThread());
+      keys->NewInstance(isolate->GetCurrentContext()).ToLocalChecked());
 }
 
 // Registers a request at the current execution point, which becomes the point
@@ -811,8 +819,8 @@ void InitializeRecordReplayMethods(Environment* env, Local<Object> target) {
             v8::FunctionCallbackRecordReplayForceCheckpoint);
   SetMethod(context, target, "recordReplayAnnotationHook",
             RecordReplayAnnotationHook);
-  SetMethod(context, target, "recordReplayNetworkEnabled",
-            RecordReplayNetworkEnabled);
+  SetMethod(context, target, "recordReplayNetworkKeys",
+            RecordReplayNetworkKeys);
   SetMethod(context, target, "recordReplayNetworkRequest",
             RecordReplayNetworkRequest);
   SetMethod(context, target, "recordReplayNetworkRequestEvent",
@@ -844,7 +852,7 @@ void RegisterRecordReplayExternalReferences(
   registry->Register(v8::FunctionCallbackRecordReplayElapsedTimeMs);
   registry->Register(v8::FunctionCallbackRecordReplayForceCheckpoint);
   registry->Register(RecordReplayAnnotationHook);
-  registry->Register(RecordReplayNetworkEnabled);
+  registry->Register(RecordReplayNetworkKeys);
   registry->Register(RecordReplayNetworkRequest);
   registry->Register(RecordReplayNetworkRequestEvent);
   registry->Register(RecordReplayNetworkStreamStart);
