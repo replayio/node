@@ -310,21 +310,12 @@ CompileCacheEntry* CompileCacheHandler::GetOrInsert(Local<String> code,
   return result;
 }
 
-// The cache is written out with the recording's bytes: the replay's would have
-// another length than the write the recording made.
 ScriptCompiler::CachedData* SerializeCodeCache(Local<Function> func) {
-  return recordreplay::RecordReplayCodeCache(
-             std::unique_ptr<ScriptCompiler::CachedData>(
-                 ScriptCompiler::CreateCodeCacheForFunction(func)))
-      .release();
+  return ScriptCompiler::CreateCodeCacheForFunction(func);
 }
 
 ScriptCompiler::CachedData* SerializeCodeCache(Local<Module> mod) {
-  return recordreplay::RecordReplayCodeCache(
-             std::unique_ptr<ScriptCompiler::CachedData>(
-                 ScriptCompiler::CreateCodeCache(
-                     mod->GetUnboundModuleScript())))
-      .release();
+  return ScriptCompiler::CreateCodeCache(mod->GetUnboundModuleScript());
 }
 
 template <typename T>
@@ -446,9 +437,20 @@ void CompileCacheHandler::Persist() {
 
     DCHECK_EQ(entry->cache->buffer_policy,
               ScriptCompiler::CachedData::BufferOwned);
+    // A replay writes out the bytes the recording did, as its own have another
+    // length. The entry keeps the replay's own, which a later compile of the
+    // same code consumes.
+    std::unique_ptr<ScriptCompiler::CachedData> written =
+        recordreplay::RecordReplayCodeCache(
+            std::make_unique<ScriptCompiler::CachedData>(entry->cache->data,
+                                                         entry->cache->length),
+            false);
+    if (written == nullptr) {
+      continue;
+    }
     char* cache_ptr =
-        reinterpret_cast<char*>(const_cast<uint8_t*>(entry->cache->data));
-    uint32_t cache_size = static_cast<uint32_t>(entry->cache->length);
+        reinterpret_cast<char*>(const_cast<uint8_t*>(written->data));
+    uint32_t cache_size = static_cast<uint32_t>(written->length);
     uint32_t cache_hash = GetHash(cache_ptr, cache_size);
 
     // Generating headers.
@@ -500,7 +502,7 @@ void CompileCacheHandler::Persist() {
     // Write to the temporary file.
     uv_buf_t headers_buf = uv_buf_init(reinterpret_cast<char*>(headers.data()),
                                        headers.size() * sizeof(uint32_t));
-    uv_buf_t data_buf = uv_buf_init(cache_ptr, entry->cache->length);
+    uv_buf_t data_buf = uv_buf_init(cache_ptr, cache_size);
     uv_buf_t bufs[] = {headers_buf, data_buf};
 
     uv_fs_t write_req;

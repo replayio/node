@@ -139,7 +139,8 @@ thread_local ReplayedCodeCaches gReplayedCodeCaches;
 }  // namespace
 
 std::unique_ptr<v8::ScriptCompiler::CachedData> RecordReplayCodeCache(
-    std::unique_ptr<v8::ScriptCompiler::CachedData> cached_data) {
+    std::unique_ptr<v8::ScriptCompiler::CachedData> cached_data,
+    bool may_be_passed_back) {
   if (!AreEventsRecorded()) {
     return cached_data;
   }
@@ -165,7 +166,7 @@ std::unique_ptr<v8::ScriptCompiler::CachedData> RecordReplayCodeCache(
     delete[] data;
     return cached_data;
   }
-  if (cached_data) {
+  if (cached_data && may_be_passed_back) {
     ReplayedCodeCaches& caches = gReplayedCodeCaches;
     std::string recorded(reinterpret_cast<const char*>(data), length);
     std::string replayed(reinterpret_cast<const char*>(cached_data->data),

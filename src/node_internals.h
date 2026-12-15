@@ -522,9 +522,11 @@ bool ThrowIfEventsUnavailable(const v8::FunctionCallbackInfo<v8::Value>& args,
 // when replaying: instrumented scripts carry replay-only instrumentation, the
 // others report activity, and replaying forces variables into contexts. Takes
 // a code cache to be handed to JS or written out and returns the one the
-// recording produced at this point.
+// recording produced at this point. One that may be passed back to be compiled
+// is remembered for RecordReplayConsumedCodeCache.
 std::unique_ptr<v8::ScriptCompiler::CachedData> RecordReplayCodeCache(
-    std::unique_ptr<v8::ScriptCompiler::CachedData> cached_data);
+    std::unique_ptr<v8::ScriptCompiler::CachedData> cached_data,
+    bool may_be_passed_back = true);
 
 // Takes a code cache JS passes in to be compiled. Where a replay handed JS
 // these bytes in place of a cache it serialized on this thread, returns that
