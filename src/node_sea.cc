@@ -750,7 +750,10 @@ std::optional<std::string> GenerateCodeCache(std::string_view main_path,
       return std::nullopt;
     }
     Local<UnboundModuleScript> unbound = module->GetUnboundModuleScript();
-    cache.reset(ScriptCompiler::CreateCodeCache(unbound));
+    cache = recordreplay::RecordReplayCodeCache(
+        std::unique_ptr<ScriptCompiler::CachedData>(
+            ScriptCompiler::CreateCodeCache(unbound)),
+        false);
   } else {
     LocalVector<String> parameters(
         isolate,
@@ -773,7 +776,10 @@ std::optional<std::string> GenerateCodeCache(std::string_view main_path,
              .ToLocal(&fn)) {
       return std::nullopt;
     }
-    cache.reset(ScriptCompiler::CreateCodeCacheForFunction(fn));
+    cache = recordreplay::RecordReplayCodeCache(
+        std::unique_ptr<ScriptCompiler::CachedData>(
+            ScriptCompiler::CreateCodeCacheForFunction(fn)),
+        false);
   }
 
   if (!cache) {
