@@ -30,6 +30,9 @@ namespace replayio {
 //   program can run code which has nothing to do with the source. Such code is
 //   all there is to run, so the replay takes it from the cache too, and it has
 //   no breakpoints.
+// - The embedder's built-in scripts aren't instrumented on either side, so
+//   their caches don't come here (see RecordReplayDeserializesCodeCache in
+//   compiler.cc).
 
 // Whether code caches are recorded/replayed at the current point.
 bool AreCodeCachesRecorded();

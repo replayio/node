@@ -152,7 +152,7 @@ class V8_EXPORT_PRIVATE FlagList {
 
   // The hash of the flags as they would be without recording or replaying,
   // which the code caches of the embedder's built-in scripts are checked
-  // against (see replayio::AutoConsumeBuiltinCodeCache).
+  // against when recording or replaying.
   static uint32_t RecordReplayBuiltinCodeCacheHash();
 
  private:

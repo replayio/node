@@ -252,7 +252,10 @@ MaybeDirectHandle<SharedFunctionInfo> RecordReplayDeserializeCodeCache(
   if (recordreplay::IsReplaying()) {
     if (use == CodeCacheUse::kRejected) cached_data->Reject();
     deserialize = use == CodeCacheUse::kDeserialized;
-    if (deserialize) cached_data->RecordReplaySetAccepted();
+    if (deserialize) {
+      cached_data->set_record_replay_flag_check(
+          AlignedCachedData::RecordReplayFlagCheck::kNone);
+    }
   }
   if (!deserialize) return {};
 

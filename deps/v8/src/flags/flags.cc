@@ -505,7 +505,8 @@ uint32_t ComputeFlagListHash(bool record_replay_builtin_code_cache = false) {
   if (base::FPU::GetFlushDenormals()) {
     modified_args_as_string << "flush-denormals";
   }
-  if (recordreplay::IsRecordingOrReplaying()) {
+  if (recordreplay::IsRecordingOrReplaying() &&
+      !record_replay_builtin_code_cache) {
     // Builds with the same V8 version can differ in the bytecode they compile
     // when recording, so they don't take each other's code caches.
     modified_args_as_string << replayio::BuildId();

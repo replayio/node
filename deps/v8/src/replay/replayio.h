@@ -11,10 +11,6 @@ bool AreEventsAvailable();
 // The embedder's build, or empty (see SetBuildId).
 const char* BuildId();
 
-// Whether this thread is in an AutoConsumeBuiltinCodeCache scope while
-// recording or replaying.
-bool IsConsumingBuiltinCodeCache();
-
 }  // namespace replayio
 }  // namespace v8
 

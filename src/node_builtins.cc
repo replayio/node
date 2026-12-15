@@ -9,7 +9,6 @@
 #include "node_internals.h"
 #include "node_threadsafe_cow-inl.h"
 #include "quic/guard.h"
-#include "replayio.h"
 #include "simdutf.h"
 #include "util-inl.h"
 #include "v8-value.h"
@@ -362,7 +361,6 @@ MaybeLocal<Data> BuiltinLoader::LookupAndCompile(
   // This needs to be retrieved after compilation, as the ownership of
   // cached data will be transferred to script source.
   bool is_cache_accepted = false;
-  v8::replayio::AutoConsumeBuiltinCodeCache record_replay_consume_cache;
   bool is_buffer_owned = cached_data_ptr
                              ? (cached_data_ptr->buffer_policy ==
                                 ScriptCompiler::CachedData::BufferOwned)
