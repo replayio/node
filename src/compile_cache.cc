@@ -310,12 +310,21 @@ CompileCacheEntry* CompileCacheHandler::GetOrInsert(Local<String> code,
   return result;
 }
 
+// The cache is written out with the recording's bytes: the replay's would have
+// another length than the write the recording made.
 ScriptCompiler::CachedData* SerializeCodeCache(Local<Function> func) {
-  return ScriptCompiler::CreateCodeCacheForFunction(func);
+  return recordreplay::RecordReplayCodeCache(
+             std::unique_ptr<ScriptCompiler::CachedData>(
+                 ScriptCompiler::CreateCodeCacheForFunction(func)))
+      .release();
 }
 
 ScriptCompiler::CachedData* SerializeCodeCache(Local<Module> mod) {
-  return ScriptCompiler::CreateCodeCache(mod->GetUnboundModuleScript());
+  return recordreplay::RecordReplayCodeCache(
+             std::unique_ptr<ScriptCompiler::CachedData>(
+                 ScriptCompiler::CreateCodeCache(
+                     mod->GetUnboundModuleScript())))
+      .release();
 }
 
 template <typename T>
