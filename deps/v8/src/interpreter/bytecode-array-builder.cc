@@ -1516,14 +1516,17 @@ BytecodeArrayBuilder& BytecodeArrayBuilder::IncBlockCounter(
 BytecodeArrayBuilder& BytecodeArrayBuilder::RecordReplayOnProgress() {
   if (emit_record_replay_opcodes_) {
     OutputRecordReplayIncExecutionProgressCounter();
-  } else if (recordreplay::IsReplaying()) {
+  } else if (recordreplay::IsReplaying() &&
+             !omit_record_replay_activity_reports_) {
     // Scripts without progress counters still let the replay notice that the
     // thread is busy and give it a place to stop for a fork.
     //
     // Bytecode that doesn't come from here has no such reports: functions
     // deserialized from a code cache or a startup snapshot made while
-    // recording. Code caches made while replaying carry the extra bytecodes,
-    // as those of instrumented scripts carry replay-only instrumentation.
+    // recording, whose source positions are then also collected without them
+    // (Compiler::CollectSourcePositions). Code caches made while replaying
+    // carry the extra bytecodes, as those of instrumented scripts carry
+    // replay-only instrumentation.
     OutputRecordReplayNotifyActivity();
   }
   return *this;

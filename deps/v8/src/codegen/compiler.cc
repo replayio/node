@@ -49,6 +49,7 @@
 #include "src/heap/parked-scope-inl.h"
 #include "src/heap/visit-object.h"
 #include "src/init/bootstrapper.h"
+#include "src/interpreter/bytecode-array-iterator.h"
 #include "src/interpreter/interpreter.h"
 #include "src/logging/counters-scopes.h"
 #include "src/logging/log-inl.h"
@@ -2990,6 +2991,21 @@ MaybeDirectHandle<SharedFunctionInfo> BackgroundDeserializeTask::Finish(
 // ----------------------------------------------------------------------------
 // Implementation of Compiler
 
+namespace {
+
+bool RecordReplayHasActivityReports(Handle<BytecodeArray> bytecode) {
+  for (interpreter::BytecodeArrayIterator it(bytecode); !it.done();
+       it.Advance()) {
+    if (it.current_bytecode() ==
+        interpreter::Bytecode::kRecordReplayNotifyActivity) {
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
 // static
 bool Compiler::CollectSourcePositions(
     Isolate* isolate, DirectHandle<SharedFunctionInfo> shared_info) {
@@ -3041,6 +3057,12 @@ bool Compiler::CollectSourcePositions(
       UnoptimizedCompileFlags::ForFunctionCompile(isolate, *shared_info);
   flags.set_collect_source_positions(true);
   flags.set_is_reparse(true);
+  // Replay: the positions are for the existing bytecode, so it is generated
+  // again with activity reports only if it has them. Bytecode deserialized
+  // from a code cache or startup snapshot made while recording has none.
+  if (recordreplay::IsReplaying() && !RecordReplayHasActivityReports(bytecode)) {
+    flags.set_record_replay_no_activity_reports(true);
+  }
   // Prevent parallel tasks from being spawned by this job.
   flags.set_post_parallel_compile_tasks_for_eager_toplevel(false);
   flags.set_post_parallel_compile_tasks_for_lazy(false);

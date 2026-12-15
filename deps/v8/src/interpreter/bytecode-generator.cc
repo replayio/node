@@ -1475,6 +1475,9 @@ BytecodeGenerator::BytecodeGenerator(
       current_for_in_scope_(nullptr),
       catch_prediction_(HandlerTable::UNCAUGHT) {
   DCHECK_EQ(closure_scope(), closure_scope()->GetClosureScope());
+  if (info->flags().record_replay_no_activity_reports()) {
+    builder()->RecordReplayOmitActivityReports();
+  }
   if (info->has_source_range_map()) {
     block_coverage_builder_ = zone()->New<BlockCoverageBuilder>(
         zone(), builder(), info->source_range_map());
