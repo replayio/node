@@ -161,14 +161,10 @@ struct ReplayedCodeCaches {
   static constexpr size_t kMaxUnreferencedBytes = 64 * 1024 * 1024;
   std::unordered_map<std::string_view, std::unique_ptr<ReplayedCodeCache>>
       by_recorded_bytes;
-  // Caches serialized until RecordReplayKeepCodeCacheFor gets the buffer JS is
-  // handed with their recorded bytes, newest last. They stay out of the budget
-  // meanwhile, so that nothing evicts them first. JS a site runs in between,
-  // such as a setter, can serialize more, and those are done with once the
-  // site gets its buffer. A site that fails leaves its cache here, so only a
-  // few of the newest are kept.
-  static constexpr size_t kMaxPending = 16;
-  std::vector<std::unique_ptr<ReplayedCodeCache>> pending;
+  // The cache last serialized, until RecordReplayKeepCodeCacheFor gets the
+  // buffer JS is handed with its recorded bytes. It stays out of the budget
+  // meanwhile, so that nothing evicts it first.
+  std::unique_ptr<ReplayedCodeCache> pending;
   std::list<ReplayedCodeCache*> unreferenced;
   size_t unreferenced_bytes = 0;
 };
@@ -218,15 +214,11 @@ void RememberReplayedCodeCache(const uint8_t* recorded,
   if (caches == nullptr) {
     return;
   }
-  if (caches->pending.size() == ReplayedCodeCaches::kMaxPending) {
-    caches->pending.erase(caches->pending.begin());
-  }
-  auto cache = std::make_unique<ReplayedCodeCache>();
-  cache->recorded.assign(reinterpret_cast<const char*>(recorded),
-                         recorded_length);
-  cache->replayed.assign(reinterpret_cast<const char*>(replayed),
-                         replayed_length);
-  caches->pending.push_back(std::move(cache));
+  caches->pending = std::make_unique<ReplayedCodeCache>();
+  caches->pending->recorded.assign(reinterpret_cast<const char*>(recorded),
+                                   recorded_length);
+  caches->pending->replayed.assign(reinterpret_cast<const char*>(replayed),
+                                   replayed_length);
 }
 
 }  // namespace
@@ -273,18 +265,11 @@ void RecordReplayKeepCodeCacheFor(Environment* env,
     return;
   }
   std::string_view bytes(Buffer::Data(buffer), Buffer::Length(buffer));
-  std::unique_ptr<ReplayedCodeCache> pending;
-  auto& pending_caches = gReplayedCodeCaches->pending;
-  for (size_t i = pending_caches.size(); i-- > 0;) {
-    if (pending_caches[i]->recorded == bytes) {
-      pending = std::move(pending_caches[i]);
-      pending_caches.resize(i);
-      break;
-    }
-  }
+  std::unique_ptr<ReplayedCodeCache> pending =
+      std::move(gReplayedCodeCaches->pending);
   auto it = gReplayedCodeCaches->by_recorded_bytes.find(bytes);
   if (it == gReplayedCodeCaches->by_recorded_bytes.end()) {
-    if (!pending) {
+    if (!pending || pending->recorded != bytes) {
       return;
     }
     it = gReplayedCodeCaches->by_recorded_bytes

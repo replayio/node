@@ -1077,9 +1077,7 @@ void ContextifyScript::New(const FunctionCallbackInfo<Value>& args) {
 
   std::unique_ptr<ScriptCompiler::CachedData> new_cached_data;
   if (produce_cached_data) {
-    new_cached_data = recordreplay::RecordReplayCodeCache(
-        std::unique_ptr<ScriptCompiler::CachedData>(
-            ScriptCompiler::CreateCodeCache(v8_script)));
+    new_cached_data.reset(ScriptCompiler::CreateCodeCache(v8_script));
   }
 
   auto self = args.This();
@@ -1136,6 +1134,11 @@ Maybe<void> StoreCodeCacheResult(
     }
   }
   if (produce_cached_data) {
+    // Only here, after setting cachedDataRejected, which can run a setter that
+    // produces other code caches, so that no JS runs before the buffer below
+    // is registered.
+    new_cached_data =
+        recordreplay::RecordReplayCodeCache(std::move(new_cached_data));
     bool cached_data_produced = new_cached_data != nullptr;
     if (cached_data_produced) {
       Local<Object> buf;
@@ -1466,6 +1469,20 @@ void ContextifyFunction::CompileFunction(
       data + cached_data_buf->ByteOffset(), cached_data_buf->ByteLength()));
   }
 
+  Local<PrimitiveArray> host_defined_options =
+      loader::ModuleWrap::GetHostDefinedOptions(isolate, id_symbol);
+
+  ScriptOrigin origin(filename,
+                      line_offset,     // line offset
+                      column_offset,   // column offset
+                      true,            // is cross origin
+                      -1,              // script id
+                      Local<Value>(),  // source map URL
+                      false,           // is opaque (?)
+                      false,           // is WASM
+                      false,           // is ES Module
+                      host_defined_options);
+
   Context::Scope scope(parsing_context);
 
   // Read context extensions from buffer
@@ -1490,19 +1507,6 @@ void ContextifyFunction::CompileFunction(
     }
   }
 
-  Local<PrimitiveArray> host_defined_options =
-      loader::ModuleWrap::GetHostDefinedOptions(isolate, id_symbol);
-
-  ScriptOrigin origin(filename,
-                      line_offset,     // line offset
-                      column_offset,   // column offset
-                      true,            // is cross origin
-                      -1,              // script id
-                      Local<Value>(),  // source map URL
-                      false,           // is opaque (?)
-                      false,           // is WASM
-                      false,           // is ES Module
-                      host_defined_options);
   // Reading the arrays above can run getters that change the cache's bytes, so
   // a replay looks them up only now.
   ScriptCompiler::Source source(
@@ -1618,9 +1622,7 @@ MaybeLocal<Object> ContextifyFunction::CompileFunctionAndCacheResult(
 
   std::unique_ptr<ScriptCompiler::CachedData> new_cached_data;
   if (produce_cached_data) {
-    new_cached_data = recordreplay::RecordReplayCodeCache(
-        std::unique_ptr<ScriptCompiler::CachedData>(
-            ScriptCompiler::CreateCodeCacheForFunction(fn)));
+    new_cached_data.reset(ScriptCompiler::CreateCodeCacheForFunction(fn));
   }
   if (StoreCodeCacheResult(env,
                            result,

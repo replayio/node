@@ -437,14 +437,15 @@ void CompileCacheHandler::Persist() {
 
     DCHECK_EQ(entry->cache->buffer_policy,
               ScriptCompiler::CachedData::BufferOwned);
-    // A replay writes out the bytes the recording did, as its own have another
-    // length. The entry keeps the replay's own, which a later compile of the
-    // same code consumes.
+    // A replay writes out the code caches the recording did, as its own have
+    // another length. The entry keeps the replay's own, which a later compile
+    // of the same code consumes.
     std::unique_ptr<ScriptCompiler::CachedData> written =
-        recordreplay::RecordReplayCodeCache(
-            std::make_unique<ScriptCompiler::CachedData>(entry->cache->data,
-                                                         entry->cache->length),
-            false);
+        std::make_unique<ScriptCompiler::CachedData>(entry->cache->data,
+                                                     entry->cache->length);
+    if (entry->type != CachedCodeType::kStrippedTypeScript) {
+      written = recordreplay::RecordReplayCodeCache(std::move(written), false);
+    }
     if (written == nullptr) {
       continue;
     }
