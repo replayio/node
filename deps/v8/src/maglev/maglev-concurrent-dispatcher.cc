@@ -336,7 +336,9 @@ MaglevConcurrentDispatcher::MaglevConcurrentDispatcher(Isolate* isolate)
   // flight. A recording therefore runs functions in lower tiers for longer
   // than its replay, with other frame sizes, so deep recursion can reach the
   // stack limit at another depth. Overflowing the stack invalidates the
-  // recording (see Isolate::StackOverflow).
+  // recording (see Isolate::StackOverflow). Some operations also produce other
+  // NaN bits in Maglev than in lower tiers, such as Float64Min and Float64Max
+  // on x64.
   if (recordreplay::IsReplaying()) enable = false;
   if (enable) {
     if (FlagsMightEnableMaglevTracing()) {
@@ -377,7 +379,8 @@ void MaglevConcurrentDispatcher::EnqueueJob(
 }
 
 void MaglevConcurrentDispatcher::FinalizeFinishedJobs() {
-  // Which stack check finalizes a finished job doesn't replay.
+  // Which jobs have finished, and which stack check finalizes them, doesn't
+  // replay.
   replayio::AutoDisallowEvents disallow(
       "MaglevConcurrentDispatcher::FinalizeFinishedJobs");
   HandleScope handle_scope(isolate_);

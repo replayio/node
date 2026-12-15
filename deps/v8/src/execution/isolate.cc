@@ -4934,8 +4934,8 @@ void Isolate::Deinit() {
 
 #ifdef V8_ENABLE_MAGLEV
   {
-    // Cancelling the job and destroying the compile jobs left in its queues
-    // happen at points which don't replay, as in a flush.
+    // What the queues still hold, and whether a worker is running, depends on
+    // thread timing, as in a flush.
     replayio::AutoDisallowEvents disallow("Isolate::Deinit Maglev");
     delete maglev_concurrent_dispatcher_;
   }
