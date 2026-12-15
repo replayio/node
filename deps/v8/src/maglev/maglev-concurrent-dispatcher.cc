@@ -333,9 +333,9 @@ MaglevConcurrentDispatcher::MaglevConcurrentDispatcher(Isolate* isolate)
   // When replaying, Maglev compiles on the thread that asks for it, with
   // events disallowed (see Compiler::CompileOptimized). Pauses discard and
   // reinstrument optimized code, and each would have to wait for compiles in
-  // flight. A recording therefore runs functions in lower tiers for longer
-  // than its replay, with other frame sizes, so deep recursion can reach the
-  // stack limit at another depth. Overflowing the stack invalidates the
+  // flight. A recording can therefore keep running a function in a lower tier
+  // while its replay runs Maglev code, with other frame sizes, so deep
+  // recursion can reach the stack limit at another depth. Overflowing the stack invalidates the
   // recording (see Isolate::StackOverflow). Some operations also produce other
   // NaN bits in Maglev than in lower tiers, such as Float64Min and Float64Max
   // on x64.
