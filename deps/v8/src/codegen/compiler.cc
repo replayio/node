@@ -1358,11 +1358,13 @@ MaybeHandle<Code> CompileMaglev(Isolate* isolate, Handle<JSFunction> function,
 
     Compiler::FinalizeMaglevCompilationJob(job.get(), isolate);
 
-    // When recording or replaying, concurrent requests get here too. A pending
-    // concurrent Maglev request leaves only the small budget for Maglev OSR,
-    // and without the raise below the function would be compiled by TurboFan
-    // once that is used up.
-    if (recordreplay::IsRecordingOrReplaying()) {
+    // When recording or replaying with the dispatcher disabled, as it always is
+    // when replaying, concurrent requests get here too. A pending concurrent
+    // Maglev request leaves only the small budget for Maglev OSR, and without
+    // the raise below the function would be compiled by TurboFan once that is
+    // used up.
+    if (recordreplay::IsRecordingOrReplaying() &&
+        !isolate->maglev_concurrent_dispatcher()->is_enabled()) {
       function->SetInterruptBudget(isolate, BudgetModification::kRaise,
                                    CodeKind::MAGLEV);
     }

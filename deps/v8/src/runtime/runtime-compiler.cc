@@ -20,6 +20,10 @@
 #include "src/objects/shared-function-info.h"
 #include "src/runtime/runtime-utils.h"
 
+#ifdef V8_ENABLE_MAGLEV
+#include "src/maglev/maglev-concurrent-dispatcher.h"
+#endif  // V8_ENABLE_MAGLEV
+
 #ifdef V8_ENABLE_SPARKPLUG_PLUS
 #include "src/common/code-memory-access.h"
 #endif  // V8_ENABLE_SPARKPLUG_PLUS
@@ -174,13 +178,17 @@ void CompileOptimized(DirectHandle<JSFunction> function, ConcurrencyMode mode,
     }
   }
 
-  // When recording or replaying, Maglev compiles on this thread whatever the
-  // request asks for (see MaglevConcurrentDispatcher's constructor), so it
-  // needs the stack space of a synchronous compile.
+#ifdef V8_ENABLE_MAGLEV
+  // When recording or replaying with the dispatcher disabled, as it always is
+  // when replaying (see MaglevConcurrentDispatcher's constructor), Maglev
+  // compiles on this thread whatever the request asks for, so it needs the
+  // stack space of a synchronous compile.
   if (recordreplay::IsRecordingOrReplaying() &&
-      target_kind == CodeKind::MAGLEV) {
+      target_kind == CodeKind::MAGLEV &&
+      !isolate->maglev_concurrent_dispatcher()->is_enabled()) {
     mode = ConcurrencyMode::kSynchronous;
   }
+#endif  // V8_ENABLE_MAGLEV
 
   // Concurrent optimization runs on another thread, thus no additional gap.
   const int gap =
