@@ -8,6 +8,9 @@ namespace replayio {
 // and ids handed out consistently.
 bool AreEventsAvailable();
 
+// The embedder's build, or empty (see SetBuildId).
+const char* BuildId();
+
 }  // namespace replayio
 }  // namespace v8
 

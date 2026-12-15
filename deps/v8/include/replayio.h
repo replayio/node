@@ -183,6 +183,10 @@ V8_EXPORT std::vector<SourceMappedScript> GetSourceMappedScripts(
 using ScriptNameToURL = std::string (*)(const std::string& name);
 V8_EXPORT void SetScriptNameToURL(ScriptNameToURL callback);
 
+// Identifies the build which is recording or replaying, before V8 starts. The
+// string is kept.
+V8_EXPORT void SetBuildId(const char* build_id);
+
 }  // namespace replayio
 }  // namespace v8
 

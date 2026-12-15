@@ -25,6 +25,7 @@
 #include "src/codegen/cpu-features.h"
 #include "src/flags/flags-impl.h"
 #include "src/logging/tracing-flags.h"
+#include "src/replay/replayio.h"
 #include "src/tracing/tracing-category-observer.h"
 #include "src/utils/allocation.h"
 #include "src/utils/memcopy.h"
@@ -479,13 +480,36 @@ static std::atomic<uint32_t> flag_hash{0};
 static std::atomic<bool> flags_frozen{false};
 
 static bool flag_hash_recorded = false;
+static std::atomic<uint32_t> record_replay_builtin_code_cache_hash{0};
 
-uint32_t ComputeFlagListHash() {
+// Whether recording or replaying changes this flag and the flag is part of the
+// hash: those set by RecordReplayApplyFlagOverrides in api.cc, some of them
+// only when replaying, and by the embedder (ApplyRecordReplayCpuFeatures in
+// node_recordreplay.cc). None of them changes the bytecode a function compiles
+// to. A flag missing here only means that the caches are rejected.
+static bool RecordReplayChangesFlag(const Flag& flag) {
+  return flag.PointsTo(&v8_flags.memory_pool_timeout) ||
+         flag.PointsTo(&v8_flags.compilation_cache) ||
+         flag.PointsTo(&v8_flags.reuse_scope_infos) ||
+         flag.PointsTo(&v8_flags.minor_gc_task) ||
+         flag.PointsTo(&v8_flags.incremental_marking) ||
+         flag.PointsTo(&v8_flags.incremental_marking_task) ||
+         flag.PointsTo(&v8_flags.enable_avx_vnni) ||
+         flag.PointsTo(&v8_flags.enable_avx_vnni_int8);
+}
+
+uint32_t ComputeFlagListHash(bool record_replay_builtin_code_cache = false) {
   std::ostringstream modified_args_as_string;
   if (COMPRESS_POINTERS_BOOL) modified_args_as_string << "ptr-compr";
   if (DEBUG_BOOL) modified_args_as_string << "debug";
   if (base::FPU::GetFlushDenormals()) {
     modified_args_as_string << "flush-denormals";
+  }
+  if (recordreplay::IsRecordingOrReplaying() &&
+      !record_replay_builtin_code_cache) {
+    // Builds with the same V8 version can differ in the bytecode they compile
+    // when recording, so they don't take each other's code caches.
+    modified_args_as_string << replayio::BuildId();
   }
 
 #ifdef DEBUG
@@ -497,6 +521,9 @@ uint32_t ComputeFlagListHash() {
 
   for (const Flag& flag : flags) {
     if (flag.IsDefault()) continue;
+    if (record_replay_builtin_code_cache && RecordReplayChangesFlag(flag)) {
+      continue;
+    }
 #ifdef DEBUG
     if (flag.ImpliedBy(&v8_flags.predictable) &&
         // Ignore --random-seed, which is implied by predictable but also just
@@ -1346,6 +1373,15 @@ uint32_t FlagList::Hash() {
   // The hash is recorded when it is read, not when it is computed: the driver
   // applies its heap limit on one side only, which recomputes it on that side
   // only, while reads come from the program and happen the same on both.
+  //
+  // Other threads can't tell when the main thread recorded it, so they record
+  // every read.
+  if (recordreplay::IsRecordingOrReplaying() && !IsMainThread() &&
+      replayio::AreEventsAvailable()) {
+    return static_cast<uint32_t>(recordreplay::RecordReplayValue(
+        "FlagList::Hash.OtherThread",
+        flag_hash.load(std::memory_order_relaxed)));
+  }
   if (!flag_hash_recorded && recordreplay::IsRecordingOrReplaying() &&
       IsMainThread() && !recordreplay::AreEventsDisallowed("FlagList::Hash") &&
       !recordreplay::AreEventsPassedThrough("FlagList::Hash")) {
@@ -1357,11 +1393,24 @@ uint32_t FlagList::Hash() {
 }
 
 // static
+uint32_t FlagList::RecordReplayBuiltinCodeCacheHash() {
+  uint32_t hash =
+      record_replay_builtin_code_cache_hash.load(std::memory_order_relaxed);
+  if (hash == 0) {
+    hash = ComputeFlagListHash(/* record_replay_builtin_code_cache */ true);
+    record_replay_builtin_code_cache_hash.store(hash,
+                                                std::memory_order_relaxed);
+  }
+  return hash;
+}
+
+// static
 void FlagList::ResetFlagHash() {
   // If flags are frozen, we should not need to reset the hash since we cannot
   // change flag values anyway.
   CHECK(!IsFrozen());
   flag_hash = 0;
+  record_replay_builtin_code_cache_hash = 0;
 }
 
 }  // namespace v8::internal

@@ -31,6 +31,24 @@ class V8_EXPORT_PRIVATE AlignedCachedData {
 
   void Reject() { rejected_ = true; }
 
+  // Which flags the cache is checked against when recording or replaying.
+  enum class RecordReplayFlagCheck {
+    kCurrent,
+    // The flags as they would be without recording or replaying, for a cache
+    // of the embedder's built-in scripts (see
+    // FlagList::RecordReplayBuiltinCodeCacheHash).
+    kBuiltin,
+    // None, when replaying a cache the recording accepted: the flags differ
+    // between the two.
+    kNone,
+  };
+  RecordReplayFlagCheck record_replay_flag_check() const {
+    return record_replay_flag_check_;
+  }
+  void set_record_replay_flag_check(RecordReplayFlagCheck check) {
+    record_replay_flag_check_ = check;
+  }
+
   bool HasDataOwnership() const { return owns_data_; }
 
   void AcquireDataOwnership() {
@@ -46,6 +64,8 @@ class V8_EXPORT_PRIVATE AlignedCachedData {
  private:
   bool owns_data_ : 1;
   bool rejected_ : 1;
+  RecordReplayFlagCheck record_replay_flag_check_ =
+      RecordReplayFlagCheck::kCurrent;
   const uint8_t* data_;
   int length_;
 };
@@ -161,6 +181,8 @@ class SerializedCodeData : public SerializedData {
   SerializedCodeData(const uint8_t* data, int size)
       : SerializedData(const_cast<uint8_t*>(data), size) {}
 
+  bool RecordReplayFlagsMatch(uint32_t flags_hash) const;
+
   base::Vector<const uint8_t> ChecksummedContent() const {
     return base::Vector<const uint8_t>(data_ + kHeaderSize,
                                        size_ - kHeaderSize);
@@ -173,6 +195,9 @@ class SerializedCodeData : public SerializedData {
       uint32_t expected_source_hash) const;
   SerializedCodeSanityCheckResult SanityCheckWithoutSource(
       uint32_t expected_ro_snapshot_checksum) const;
+
+  AlignedCachedData::RecordReplayFlagCheck record_replay_flag_check_ =
+      AlignedCachedData::RecordReplayFlagCheck::kCurrent;
 };
 
 }  // namespace internal

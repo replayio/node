@@ -69,6 +69,7 @@
 #include "src/parsing/parsing.h"
 #include "src/parsing/pending-compilation-error-handler.h"
 #include "src/parsing/scanner-character-streams.h"
+#include "src/replay/code-cache.h"
 #include "src/replay/replay-isolate-data.h"
 #include "src/snapshot/code-serializer.h"
 #include "src/tracing/traced-value.h"
@@ -133,25 +134,51 @@ static void RecordReplayAddCompilationCacheScript(Isolate* isolate,
   scripts[script->id()] = index;
 }
 
+// Whether a script with these details is left without instrumentation by its
+// name, whichever thread compiles it: V8's and the embedder's built-in scripts.
+static bool RecordReplayIgnoresScriptByName(
+    const ScriptDetails& script_details) {
+  Handle<Object> script_name;
+  if (script_details.name_obj.ToHandle(&script_name)) {
+    std::unique_ptr<char[]> name_cstr = Cast<String>(*script_name)->ToCString();
+    return RecordReplayIgnoreScriptByURL(name_cstr.get());
+  }
+  return false;
+}
+
+// Whether a compile creating a script with these details leaves it without
+// instrumentation.
+static bool RecordReplayIgnoresScript(const ScriptDetails& script_details) {
+  return !IsMainThread() ||
+         recordreplay::AreEventsDisallowed("CompileFlags") ||
+         recordreplay::IsInReplayCode("CompileFlags") ||
+         RecordReplayIgnoresScriptByName(script_details);
+}
+
+// Whether to consume a code cache with
+// replayio::RecordReplayDeserializeCodeCache. The embedder's built-in scripts
+// compile to the same bytecode with and without recording, so their caches are
+// used as without recording. Only the flags which recording and replaying
+// change are left out of the check.
+static bool RecordReplayDeserializesCodeCache(
+    const ScriptDetails& script_details, AlignedCachedData* cached_data) {
+  if (!recordreplay::IsRecordingOrReplaying()) return false;
+  if (RecordReplayIgnoresScriptByName(script_details)) {
+    cached_data->set_record_replay_flag_check(
+        AlignedCachedData::RecordReplayFlagCheck::kBuiltin);
+    return false;
+  }
+  return replayio::AreCodeCachesRecorded();
+}
+
 static void SetRecordReplayFlags(UnoptimizedCompileFlags& flags,
                                  const ScriptDetails& script_details) {
   if (!recordreplay::IsRecordingOrReplaying()) {
     return;
   }
 
-  if (!IsMainThread() ||
-      recordreplay::AreEventsDisallowed("CompileFlags") ||
-      recordreplay::IsInReplayCode("CompileFlags")) {
+  if (RecordReplayIgnoresScript(script_details)) {
     flags.set_record_replay_ignore(true);
-    return;
-  }
-
-  Handle<Object> script_name;
-  if (script_details.name_obj.ToHandle(&script_name)) {
-    std::unique_ptr<char[]> name_cstr = Cast<String>(*script_name)->ToCString();
-    if (RecordReplayIgnoreScriptByURL(name_cstr.get())) {
-      flags.set_record_replay_ignore(true);
-    }
   }
 }
 
@@ -4228,6 +4255,15 @@ MaybeDirectHandle<SharedFunctionInfo> GetSharedFunctionInfoForScriptImpl(
         // indefinitely, causing increased memory usage, but these cases are
         // sufficiently unlikely, and ensuring a correct merge in the third case
         // would be non-trivial.
+      } else if (RecordReplayDeserializesCodeCache(script_details,
+                                                   cached_data)) {
+        Handle<Script> script;
+        bool instrumented = maybe_script.ToHandle(&script)
+                                ? script->record_replay_instrumented()
+                                : !RecordReplayIgnoresScript(script_details);
+        maybe_result = replayio::RecordReplayDeserializeCodeCache(
+            isolate, cached_data, source, script_details, maybe_script,
+            instrumented, /* with_scope_count */ 0);
       } else {
         maybe_result = CodeSerializer::Deserialize(
             isolate, cached_data, source, script_details, maybe_script);
@@ -4436,8 +4472,19 @@ MaybeDirectHandle<JSFunction> Compiler::GetWrappedFunction(
     RCS_SCOPE(isolate, RuntimeCallCounterId::kCompileDeserialize);
     TRACE_EVENT0(TRACE_DISABLED_BY_DEFAULT("v8.compile"),
                  "V8.CompileDeserialize");
-    maybe_result = CodeSerializer::Deserialize(isolate, cached_data, source,
-                                               script_details);
+    if (RecordReplayDeserializesCodeCache(script_details, cached_data)) {
+      int with_scope_count = 0;
+      for (Tagged<Context> scope = *context; IsWithContext(scope);
+           scope = scope->previous()) {
+        with_scope_count++;
+      }
+      maybe_result = replayio::RecordReplayDeserializeCodeCache(
+          isolate, cached_data, source, script_details, {},
+          !RecordReplayIgnoresScript(script_details), with_scope_count);
+    } else {
+      maybe_result = CodeSerializer::Deserialize(isolate, cached_data, source,
+                                                 script_details);
+    }
     bool consuming_code_cache_succeeded = false;
     if (maybe_result.ToHandle(&result)) {
       is_compiled_scope = result->is_compiled_scope(isolate);

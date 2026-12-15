@@ -24,6 +24,7 @@
 #include "src/objects/shared-function-info.h"
 #include "src/objects/slots.h"
 #include "src/objects/visitors.h"
+#include "src/replay/code-cache.h"
 #include "src/snapshot/object-deserializer.h"
 #include "src/snapshot/snapshot-utils.h"
 #include "src/snapshot/snapshot.h"
@@ -50,6 +51,10 @@ CodeSerializer::CodeSerializer(Isolate* isolate, uint32_t source_hash)
 // static
 ScriptCompiler::CachedData* CodeSerializer::Serialize(
     Isolate* isolate, Handle<SharedFunctionInfo> info) {
+  if (replayio::AreCodeCachesRecorded()) {
+    // Calls this again when recording, with events disallowed.
+    return replayio::RecordReplaySerializeCodeCache(isolate, info);
+  }
   TRACE_EVENT_CALL_STATS_SCOPED(isolate, "v8", "V8.SerializeCode");
   NestedTimedHistogramScope histogram_timer(
       isolate->counters()->compile_serialize());
@@ -797,7 +802,7 @@ SerializedCodeSanityCheckResult SerializedCodeData::SanityCheckWithoutSource(
     return SerializedCodeSanityCheckResult::kVersionMismatch;
   }
   uint32_t flags_hash = GetHeaderValue(kFlagHashOffset);
-  if (flags_hash != FlagList::Hash()) {
+  if (!RecordReplayFlagsMatch(flags_hash)) {
     return SerializedCodeSanityCheckResult::kFlagsMismatch;
   }
   uint32_t ro_snapshot_checksum =
@@ -854,7 +859,20 @@ base::Vector<const uint8_t> SerializedCodeData::Payload() const {
 }
 
 SerializedCodeData::SerializedCodeData(AlignedCachedData* data)
-    : SerializedData(const_cast<uint8_t*>(data->data()), data->length()) {}
+    : SerializedData(const_cast<uint8_t*>(data->data()), data->length()),
+      record_replay_flag_check_(data->record_replay_flag_check()) {}
+
+bool SerializedCodeData::RecordReplayFlagsMatch(uint32_t flags_hash) const {
+  switch (record_replay_flag_check_) {
+    case AlignedCachedData::RecordReplayFlagCheck::kCurrent:
+      return flags_hash == FlagList::Hash();
+    case AlignedCachedData::RecordReplayFlagCheck::kBuiltin:
+      return flags_hash == FlagList::RecordReplayBuiltinCodeCacheHash();
+    case AlignedCachedData::RecordReplayFlagCheck::kNone:
+      return true;
+  }
+  UNREACHABLE();
+}
 
 SerializedCodeData SerializedCodeData::FromCachedData(
     Isolate* isolate, AlignedCachedData* cached_data,
