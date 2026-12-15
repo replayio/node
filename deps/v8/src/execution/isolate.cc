@@ -18,6 +18,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include "include/replayio.h"
 #include "include/v8-callbacks.h"
 #include "include/v8-template.h"
 #include "src/api/api-arguments-inl.h"
@@ -4932,7 +4933,12 @@ void Isolate::Deinit() {
 #endif  // V8_ENABLE_SPARKPLUG
 
 #ifdef V8_ENABLE_MAGLEV
-  delete maglev_concurrent_dispatcher_;
+  {
+    // When recording, this cancels the job and destroys the compile jobs left
+    // in its queues, as a flush does.
+    replayio::AutoDisallowEvents disallow("Isolate::Deinit Maglev");
+    delete maglev_concurrent_dispatcher_;
+  }
   maglev_concurrent_dispatcher_ = nullptr;
 #endif  // V8_ENABLE_MAGLEV
 
