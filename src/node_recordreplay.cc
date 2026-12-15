@@ -23,9 +23,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 static const char* AnnotationHookJSName = "recordreplay.annotationHook";
@@ -122,9 +124,23 @@ bool AreEventsUnavailable() {
   return v8::recordreplay::IsRecordingOrReplaying() && !AreEventsAvailable();
 }
 
+namespace {
+
+// The code caches this thread serialized while replaying, by the recorded
+// bytes JS got in their place, oldest first. Only the most recent are kept, as
+// a program would typically consume a cache it made soon if at all.
+struct ReplayedCodeCaches {
+  static constexpr size_t kMaxEntries = 64;
+  std::unordered_map<std::string, std::string> by_recorded_bytes;
+  std::deque<std::string> order;
+};
+thread_local ReplayedCodeCaches gReplayedCodeCaches;
+
+}  // namespace
+
 std::unique_ptr<v8::ScriptCompiler::CachedData> RecordReplayCodeCache(
     std::unique_ptr<v8::ScriptCompiler::CachedData> cached_data) {
-  if (!AreEventsAvailable()) {
+  if (!AreEventsRecorded()) {
     return cached_data;
   }
   if (!v8::recordreplay::RecordReplayValue("RecordReplayCodeCache.produced",
@@ -143,8 +159,42 @@ std::unique_ptr<v8::ScriptCompiler::CachedData> RecordReplayCodeCache(
   uint8_t* data = new uint8_t[length];
   v8::recordreplay::RecordReplayBytes("RecordReplayCodeCache.data", data,
                                       length);
+  if (cached_data) {
+    ReplayedCodeCaches& caches = gReplayedCodeCaches;
+    std::string recorded(reinterpret_cast<const char*>(data), length);
+    std::string replayed(reinterpret_cast<const char*>(cached_data->data),
+                         cached_data->length);
+    if (caches.by_recorded_bytes.insert_or_assign(recorded, replayed).second) {
+      caches.order.push_back(std::move(recorded));
+      if (caches.order.size() > ReplayedCodeCaches::kMaxEntries) {
+        caches.by_recorded_bytes.erase(caches.order.front());
+        caches.order.pop_front();
+      }
+    }
+  }
   return std::make_unique<v8::ScriptCompiler::CachedData>(
       data, length, v8::ScriptCompiler::CachedData::BufferOwned);
+}
+
+v8::ScriptCompiler::CachedData* RecordReplayConsumedCodeCache(
+    v8::ScriptCompiler::CachedData* cached_data) {
+  if (!cached_data || !v8::recordreplay::IsReplaying()) {
+    return cached_data;
+  }
+  const auto& caches = gReplayedCodeCaches.by_recorded_bytes;
+  auto it = caches.find(
+      std::string(reinterpret_cast<const char*>(cached_data->data),
+                  cached_data->length));
+  if (it == caches.end()) {
+    return cached_data;
+  }
+  delete cached_data;
+  uint8_t* data = new uint8_t[it->second.size()];
+  memcpy(data, it->second.data(), it->second.size());
+  return new v8::ScriptCompiler::CachedData(
+      data,
+      static_cast<int>(it->second.size()),
+      v8::ScriptCompiler::CachedData::BufferOwned);
 }
 
 bool ThrowIfEventsUnavailable(v8::Isolate* isolate,

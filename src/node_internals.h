@@ -526,6 +526,14 @@ bool ThrowIfEventsUnavailable(const v8::FunctionCallbackInfo<v8::Value>& args,
 std::unique_ptr<v8::ScriptCompiler::CachedData> RecordReplayCodeCache(
     std::unique_ptr<v8::ScriptCompiler::CachedData> cached_data);
 
+// Takes a code cache JS passes in to be compiled. Where a replay handed JS
+// these bytes in place of a cache it serialized on this thread, returns that
+// cache instead, so the replay runs its own bytecode with its instrumentation
+// and activity reports rather than the recording's. Other caches, such as
+// those made by an earlier process, give the recording's bytecode.
+v8::ScriptCompiler::CachedData* RecordReplayConsumedCodeCache(
+    v8::ScriptCompiler::CachedData* cached_data);
+
 // Whether we're recording or replaying and the recording can't be used here,
 // the condition ThrowIfEventsUnavailable() throws on. Matches
 // AreEventsUnavailable() in the Chromium fork.
