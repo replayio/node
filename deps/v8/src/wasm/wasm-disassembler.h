@@ -27,6 +27,13 @@ class NamesProvider;
 // would otherwise make the text too long for a string.
 extern int gRecordReplayWasmMaxIndentation;
 
+// Replay: the function indices [begin, end) whose bodies are printed while
+// Replay disassembles a module, which by default are all of them. Replay
+// serves a module's text a range of lines at a time, and disassembles the
+// other sections with only the functions that range shows.
+extern uint32_t gRecordReplayWasmFunctionsBegin;
+extern uint32_t gRecordReplayWasmFunctionsEnd;
+
 void Disassemble(const WasmModule* module, ModuleWireBytes wire_bytes,
                  NamesProvider* names,
                  v8::debug::DisassemblyCollector* collector,
