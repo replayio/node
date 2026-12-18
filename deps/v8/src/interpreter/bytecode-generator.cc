@@ -3914,6 +3914,7 @@ void BytecodeGenerator::VisitClassLiteral(ClassLiteral* expr, Register name) {
     BuildNewLocalBlockContext(expr->scope());
     ContextScope scope(this, expr->scope());
     if (source_info) builder()->PushSourcePosition(*source_info);
+    builder()->RecordReplayMaybePushWouldBeSourcePosition();
     BuildClassLiteral(expr, name);
   } else {
     BuildClassLiteral(expr, name);

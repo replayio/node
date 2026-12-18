@@ -5,6 +5,8 @@
 #ifndef V8_INTERPRETER_BYTECODE_ARRAY_WRITER_H_
 #define V8_INTERPRETER_BYTECODE_ARRAY_WRITER_H_
 
+#include <vector>
+
 #include "src/codegen/source-position-table.h"
 #include "src/common/globals.h"
 #include "src/interpreter/bytecodes.h"
@@ -28,6 +30,15 @@ class HandlerTableBuilder;
 namespace bytecode_array_writer_unittest {
 class BytecodeArrayWriterUnittest;
 }  // namespace bytecode_array_writer_unittest
+
+// Replay: where an instrumentation site would be in bytecode which is
+// generated without them, see BytecodeArrayBuilder::RecordReplayLogWouldBeSites.
+struct RecordReplayWouldBeSite {
+  // The offset of the bytecode the site would be written ahead of.
+  int offset;
+  const char* kind;
+  int source_position;
+};
 
 // Class for emitting bytecode as the final stage of the bytecode
 // generation pipeline.
@@ -70,9 +81,12 @@ class V8_EXPORT_PRIVATE BytecodeArrayWriter final {
   const ZoneVector<uint8_t>& RecordReplayBytecodes() const {
     return bytecodes_;
   }
-  // The offset of the bytecode written last.
-  int RecordReplayLastBytecodeOffset() const {
-    return static_cast<int>(last_bytecode_offset_);
+  // Replay: the sites the builder logs (see
+  // BytecodeArrayBuilder::RecordReplayLogWouldBeSites), which move with the
+  // bytecode they are ahead of when it takes the place of an elided one.
+  void RecordReplaySetWouldBeSites(
+      std::vector<RecordReplayWouldBeSite>* sites) {
+    record_replay_would_be_sites_ = sites;
   }
 
 #ifdef DEBUG
@@ -139,6 +153,9 @@ class V8_EXPORT_PRIVATE BytecodeArrayWriter final {
   bool elide_noneffectful_bytecodes_;
 
   bool exit_seen_in_block_;
+
+  std::vector<RecordReplayWouldBeSite>* record_replay_would_be_sites_ =
+      nullptr;
 
   friend class bytecode_array_writer_unittest::BytecodeArrayWriterUnittest;
 };

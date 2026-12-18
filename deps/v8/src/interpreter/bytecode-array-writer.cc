@@ -270,11 +270,7 @@ void BytecodeArrayWriter::UpdateExitSeenInBlock(Bytecode bytecode) {
 
 void BytecodeArrayWriter::MaybeElideLastBytecode(Bytecode next_bytecode,
                                                  bool has_source_info) {
-  if (!elide_noneffectful_bytecodes_) {
-    // Replay: RecordReplayLastBytecodeOffset reads the offset either way.
-    last_bytecode_offset_ = bytecodes()->size();
-    return;
-  }
+  if (!elide_noneffectful_bytecodes_) return;
 
   // If the last bytecode loaded the accumulator without any external effect,
   // and the next bytecode clobbers this load without reading the accumulator,
@@ -285,6 +281,17 @@ void BytecodeArrayWriter::MaybeElideLastBytecode(Bytecode next_bytecode,
       (!last_bytecode_had_source_info_ || !has_source_info)) {
     DCHECK_GT(bytecodes()->size(), last_bytecode_offset_);
     bytecodes()->resize(last_bytecode_offset_);
+    if (V8_UNLIKELY(record_replay_would_be_sites_)) {
+      // Replay: a site which would follow the elided bytecode is ahead of the
+      // one written in its place.
+      int offset = static_cast<int>(last_bytecode_offset_);
+      for (auto site = record_replay_would_be_sites_->rbegin();
+           site != record_replay_would_be_sites_->rend() &&
+           site->offset > offset;
+           ++site) {
+        site->offset = offset;
+      }
+    }
     // If the last bytecode had source info we will transfer the source info
     // to this bytecode.
     has_source_info |= last_bytecode_had_source_info_;

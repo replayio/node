@@ -3981,29 +3981,43 @@ static bool RecordReplayIsInstrumentedFunction(
 
 // Where a frame is in a function's bytecode, in a form a recording and its
 // replays agree on: the index of the frame's bytecode among the function's
-// bytecodes, with their count above it.
+// bytecodes, their count, and the bytecode itself.
 //
 // A replay's bytecode for the function differs from the recording's, by its
 // instrumentation and by the variables it keeps in contexts, so no offset or
 // index into one says anything about the other. A replay generates the
-// recording's bytecode again instead (see
-// RecordReplayAbortStatementEnd) and finds the bytecode in that. The
-// recording can't say more than this: it only has source positions for the
-// functions something asked for them, and collecting them allocates.
-static uint64_t RecordReplayAbortLocation(Tagged<BytecodeArray> bytecode_array,
-                                          int bytecode_offset) {
+// recording's bytecode again instead (see RecordReplayMapAbortLocation) and
+// finds the bytecode in that. The recording can't say more than this: it only
+// has source positions for the functions something asked for them, and
+// collecting them allocates.
+static const int kRecordReplayAbortLocationBits = 28;
+
+static bool RecordReplayAbortLocation(Tagged<BytecodeArray> bytecode_array,
+                                      int bytecode_offset,
+                                      uint64_t* location) {
   const uint8_t* bytecodes =
       reinterpret_cast<const uint8_t*>(bytecode_array->GetFirstBytecodeAddress());
-  uint32_t index = 0;
-  uint32_t count = 0;
+  uint64_t index = 0;
+  uint64_t count = 0;
+  interpreter::Bytecode bytecode = interpreter::Bytecode::kIllegal;
   for (int offset = 0; offset < bytecode_array->length(); count++) {
+    interpreter::Bytecode current;
+    int next = interpreter::BytecodeArrayBuilder::RecordReplayNextBytecodeOffset(
+        bytecodes, offset, &current);
     if (offset < bytecode_offset) {
       index++;
+    } else if (index == count) {
+      bytecode = current;
     }
-    offset = interpreter::BytecodeArrayBuilder::RecordReplayNextBytecodeOffset(
-        bytecodes, offset);
+    offset = next;
   }
-  return (static_cast<uint64_t>(count) << 32) | index;
+  if (count >> kRecordReplayAbortLocationBits) {
+    return false;
+  }
+  *location = (static_cast<uint64_t>(interpreter::Bytecodes::ToByte(bytecode))
+               << (2 * kRecordReplayAbortLocationBits)) |
+              (count << kRecordReplayAbortLocationBits) | index;
+  return true;
 }
 
 // For a frame of a function which isn't running bytecode.
@@ -4142,7 +4156,10 @@ void RecordReplayGetAbortFrame(Isolate* isolate, int* depth,
         if (RecordReplayIsEnteringFunction(bytecode_array, bytecode_offset)) {
           continue;
         }
-        *location = RecordReplayAbortLocation(bytecode_array, bytecode_offset);
+        if (!RecordReplayAbortLocation(bytecode_array, bytecode_offset,
+                                       location)) {
+          return;
+        }
       }
       count++;
     }
@@ -4163,8 +4180,9 @@ bool RecordReplayLowersBytecodeForReplay() {
 }
 
 // Generates a function's bytecode again without keeping it, the way a
-// recording does or the way this replay did, and gives its bytes and where its
-// statement positions went (BytecodeArrayBuilder::RecordReplayTrackStatements).
+// recording does or the way this replay did, and gives its bytes. For a
+// recording's bytecode it can also give where a replay's instrumentation sites
+// would be in it (BytecodeArrayBuilder::RecordReplayLogWouldBeSites).
 //
 // This is what Compiler::CollectSourcePositions does to give bytecode the
 // source positions it was generated without, which relies on the bytecode
@@ -4176,10 +4194,12 @@ bool RecordReplayLowersBytecodeForReplay() {
 // indexes later functions get take the same four bytes whatever they are (see
 // BytecodeSiteOffset). The strings and the parse are what any lazy compile adds
 // to a replaying heap, which doesn't have to match its recording's.
-static bool RecordReplayGenerateStatements(
+static bool RecordReplayGenerateBytecode(
     Isolate* isolate, DirectHandle<SharedFunctionInfo> shared,
     bool as_recording, std::vector<uint8_t>* bytecodes,
-    std::vector<std::pair<int, int>>* statements) {
+    std::vector<interpreter::RecordReplayWouldBeSite>* would_be_sites =
+        nullptr) {
+  DCHECK(as_recording || !would_be_sites);
   if (Cast<Script>(shared->script())->IsMaybeUnfinalized(isolate) ||
       GetCurrentStackPosition() < isolate->stack_guard()->real_climit()) {
     return false;
@@ -4202,8 +4222,9 @@ static bool RecordReplayGenerateStatements(
   bool generated =
       parsing::ParseAny(&parse_info, shared, isolate,
                         parsing::ReportStatisticsMode::kNo) &&
-      interpreter::Interpreter::RecordReplayGenerateStatements(
-          &parse_info, parse_info.literal(), isolate, bytecodes, statements);
+      interpreter::Interpreter::RecordReplayGenerateBytecode(
+          &parse_info, parse_info.literal(), isolate, bytecodes,
+          would_be_sites);
   gRecordReplayGeneratingRecordingBytecode = false;
   if (isolate->has_exception()) {
     isolate->clear_internal_exception();
@@ -4211,78 +4232,247 @@ static bool RecordReplayGenerateStatements(
   return generated;
 }
 
-// The last bytecode offset in a replaying frame's bytecode which belongs to
-// the statement the recording aborted in, given the abort location and the
-// frame's function. The replay ends at the first breakpoint site after it.
+// The sites a replay which is past its recording's abort point can end at: a
+// breakpoint is a step of the debugger, and an exit ends the frame.
+static bool RecordReplayIsStopSite(const char* kind) {
+  return !strcmp(kind, "breakpoint") || !strcmp(kind, "exit");
+}
+
+// Whether the bytecode a recording aborted at can be the one its bytecode has
+// there when a replay generates it again. Where an enclosing function's
+// variables are in its contexts differs between the two, which changes the
+// form of a context slot's bytecode, and through the width of its operands
+// whether a jump over it has its offset in the constant pool.
+static bool RecordReplayIsSameOperation(interpreter::Bytecode recorded,
+                                        interpreter::Bytecode generated) {
+  using interpreter::Bytecode;
+  using interpreter::Bytecodes;
+  auto family = [](Bytecode bytecode) {
+    switch (bytecode) {
+      case Bytecode::kLdaContextSlot:
+      case Bytecode::kLdaContextSlotNoCell:
+      case Bytecode::kLdaImmutableContextSlot:
+      case Bytecode::kLdaCurrentContextSlot:
+      case Bytecode::kLdaCurrentContextSlotNoCell:
+      case Bytecode::kLdaImmutableCurrentContextSlot:
+        return 1;
+      case Bytecode::kStaContextSlot:
+      case Bytecode::kStaContextSlotNoCell:
+      case Bytecode::kStaCurrentContextSlot:
+      case Bytecode::kStaCurrentContextSlotNoCell:
+        return 2;
+      default:
+        return 0;
+    }
+  };
+  if (recorded == generated) {
+    return true;
+  }
+  if (family(recorded)) {
+    return family(recorded) == family(generated);
+  }
+  if (Bytecodes::IsJumpConstant(recorded) !=
+      Bytecodes::IsJumpConstant(generated)) {
+    // The two forms of a jump differ by the suffix of the constant one's name.
+    std::string_view constant = Bytecodes::ToString(
+        Bytecodes::IsJumpConstant(recorded) ? recorded : generated);
+    std::string_view immediate = Bytecodes::ToString(
+        Bytecodes::IsJumpConstant(recorded) ? generated : recorded);
+    return constant.size() == immediate.size() + strlen("Constant") &&
+           constant.substr(0, immediate.size()) == immediate;
+  }
+  return false;
+}
+
+// Whether a replay's bytecode for a function, generated again, is the bytecode
+// a frame of the function runs. Each generation registers its sites anew, so
+// their indexes differ, and bytecode keeps feedback in itself as it runs.
+static bool RecordReplayIsFrameBytecode(const std::vector<uint8_t>& generated,
+                                        const std::vector<uint8_t>& frame) {
+  using interpreter::Bytecode;
+  using interpreter::Bytecodes;
+  if (generated.size() != frame.size()) {
+    return false;
+  }
+  int length = static_cast<int>(generated.size());
+  for (int offset = 0; offset < length;) {
+    Bytecode bytecode;
+    int next = interpreter::BytecodeArrayBuilder::RecordReplayNextBytecodeOffset(
+        generated.data(), offset, &bytecode);
+    interpreter::OperandScale scale = interpreter::OperandScale::kSingle;
+    int start = offset;
+    if (Bytecodes::IsPrefixScalingBytecode(
+            Bytecodes::FromByte(generated[offset]))) {
+      scale = Bytecodes::PrefixBytecodeToOperandScale(
+          Bytecodes::FromByte(generated[offset]));
+      start++;
+    }
+    if (memcmp(&generated[offset], &frame[offset], start + 1 - offset)) {
+      return false;
+    }
+    bool has_site_index = bytecode == Bytecode::kRecordReplayInstrumentation ||
+                          bytecode ==
+                              Bytecode::kRecordReplayInstrumentationGenerator ||
+                          bytecode == Bytecode::kRecordReplayAssertValue;
+    for (int i = 0; i < Bytecodes::NumberOfOperands(bytecode); i++) {
+      if ((i == 0 && has_site_index) ||
+          Bytecodes::GetOperandType(bytecode, i) ==
+              interpreter::OperandType::kEmbeddedFeedback) {
+        continue;
+      }
+      int operand = start + Bytecodes::GetOperandOffset(bytecode, i, scale);
+      int size = static_cast<int>(Bytecodes::GetOperandSize(bytecode, i, scale));
+      if (memcmp(&generated[operand], &frame[operand], size)) {
+        return false;
+      }
+    }
+    offset = next;
+  }
+  return true;
+}
+
+// What a recording's abort location comes to in the bytecode of the replaying
+// frame which is at it.
+struct RecordReplayAbortMapping {
+  // Unset when the location wasn't found in the frame's bytecode. Nothing in
+  // the frame ends the replay then.
+  bool known = false;
+  // The offsets of the breakpoint and exit sites in the frame's bytecode.
+  std::vector<int> stop_sites;
+  // How many of them are ahead of the bytecode the recording aborted at.
+  size_t sites_before_abort = 0;
+  // The recording aborted where a loop goes back to its start.
+  bool at_loop_end = false;
+};
+
+// Finds the bytecode a recording aborted at among the instrumentation sites of
+// a replaying frame's bytecode, given the abort location and the frame's
+// function and bytecode. The replay ends at the first breakpoint or exit site
+// the frame reaches after that bytecode.
 //
-// The recording's bytecode and this replay's are generated again to see where
-// each put the function's statement positions. The recording's comes out as
-// it was unless a variable of an enclosing function is somewhere else in the
-// replay's contexts than in the recording's, which changes an operand or the
-// form of a context slot's bytecode and never how many bytecodes there are.
-// The abort location's count tells whether something else differs after all,
-// and the replay's bytecode has to have the frame's length. Otherwise nothing
-// in the frame ends the replay but its return.
+// The recording's bytecode is generated again with a log of where each site of
+// a replay would be in it. The breakpoint and exit sites logged at or ahead of
+// the abort location's bytecode are the ones a replay has ahead of whatever it
+// runs in that bytecode's place, and all the later ones come after it. Both
+// forms have their sites in the same order, so counting them is enough to tell
+// the two groups apart in the frame's bytecode, whose offsets are different.
 //
-// The replay never ends before the operation which ran out of memory. Both
-// generators visit the same statements in the same order. The recording gives
-// a statement's position to the first bytecode written after it is set, and
-// the replay to an instrumentation bytecode written ahead of that one. So the
-// recording's bytecodes from one statement's position to the next one's lie
-// between the same two positions in the replay, and the offset before the next
-// one is at or after the failing operation's.
+// Nothing is known, and no site of the frame ends the replay, unless all of
+// this holds:
+// - The recording's bytecode generated again has as many bytecodes as the
+//   recording had, with the same one at the abort location.
+// - The logged sites are the sites of the frame's bytecode, in kind, position
+//   and order.
+// - This replay's bytecode generated again is the frame's bytecode.
+// It doesn't hold for a function compiled before block coverage was turned on,
+// which is generated with coverage counters now, or for the script-level
+// function of a wrapped script, which isn't generated from the wrapped source.
 //
-// It can end later: at the next statement's breakpoint site and not at one
-// inside the aborted statement, so the rest of that statement's bytecode runs
-// up to there. A call into instrumented code, a loop's next iteration or a
-// recorded event in it still end the replay.
-static int RecordReplayAbortStatementEnd(Isolate* isolate,
-                                         Handle<SharedFunctionInfo> shared,
-                                         int frame_bytecode_length,
-                                         uint64_t location) {
-  replayio::AutoDisallowEvents disallow("RecordReplayAbortStatementEnd");
-  int bytecode_index = static_cast<int>(location & 0xffffffff);
-  int bytecode_count = static_cast<int>(location >> 32);
+// Within a frame, bytecode only goes back to an earlier offset through a
+// JumpLoop, and the bytecode ahead of every JumpLoop increments the progress
+// counter. An increment past the progress the recording aborted at ends the
+// replay (see the driver's IncrementProgressCounter). So from where the watch
+// starts until the frame's next site, the frame only moves forward, and a site
+// it reaches is past the abort location exactly if it is one of the later ones.
+//
+// The exception is a recording which aborted in a JumpLoop or in the increment
+// ahead of it: the sites the frame reaches next are in the loop's next
+// iteration, with lower offsets. The progress the recording aborted at is the
+// one that increment made, or a later one from code an interrupt ran inside of
+// it. Either way the watch starts after the frame got to the increment, so the
+// first site the frame reaches is past the abort location whichever it is.
+//
+// The replay can end later than at the abort location: everything the
+// bytecode's operation does runs, and so does what follows it up to the next
+// site. A call into instrumented code, a loop's next iteration or a recorded
+// event in there still end it.
+static RecordReplayAbortMapping RecordReplayMapAbortLocation(
+    Isolate* isolate, Handle<SharedFunctionInfo> shared,
+    Handle<BytecodeArray> frame_bytecode, uint64_t location) {
+  using interpreter::Bytecode;
+  replayio::AutoDisallowEvents disallow("RecordReplayMapAbortLocation");
+  RecordReplayAbortMapping mapping;
+
+  uint64_t mask = (uint64_t{1} << kRecordReplayAbortLocationBits) - 1;
+  int abort_index = static_cast<int>(location & mask);
+  int bytecode_count =
+      static_cast<int>((location >> kRecordReplayAbortLocationBits) & mask);
+  Bytecode abort_bytecode = interpreter::Bytecodes::FromByte(
+      static_cast<uint8_t>(location >> (2 * kRecordReplayAbortLocationBits)));
+
+  std::vector<uint8_t> frame_bytes(
+      reinterpret_cast<const uint8_t*>(
+          frame_bytecode->GetFirstBytecodeAddress()),
+      reinterpret_cast<const uint8_t*>(
+          frame_bytecode->GetFirstBytecodeAddress()) +
+          frame_bytecode->length());
+  std::vector<interpreter::RecordReplayWouldBeSite> frame_sites;
+  for (interpreter::BytecodeArrayIterator it(frame_bytecode); !it.done();
+       it.Advance()) {
+    if (it.current_bytecode() != Bytecode::kRecordReplayInstrumentation &&
+        it.current_bytecode() !=
+            Bytecode::kRecordReplayInstrumentationGenerator) {
+      continue;
+    }
+    int index = it.GetConstantPoolIndexOperand(0);
+    frame_sites.push_back({it.current_offset(), InstrumentationSiteKind(index),
+                           InstrumentationSiteSourcePosition(index)});
+    if (RecordReplayIsStopSite(frame_sites.back().kind)) {
+      mapping.stop_sites.push_back(it.current_offset());
+    }
+  }
 
   std::vector<uint8_t> bytecodes;
-  std::vector<std::pair<int, int>> statements;
-  if (!RecordReplayGenerateStatements(isolate, shared, /* as_recording */ true,
-                                      &bytecodes, &statements)) {
-    return kMaxInt;
+  std::vector<interpreter::RecordReplayWouldBeSite> would_be_sites;
+  if (!RecordReplayGenerateBytecode(isolate, shared, /* as_recording */ true,
+                                    &bytecodes, &would_be_sites)) {
+    return mapping;
   }
   int length = static_cast<int>(bytecodes.size());
   int abort_offset = -1;
+  bool abort_bytecode_matches = false;
   int count = 0;
   for (int offset = 0; offset < length; count++) {
-    if (count == bytecode_index) {
+    Bytecode bytecode;
+    int next = interpreter::BytecodeArrayBuilder::RecordReplayNextBytecodeOffset(
+        bytecodes.data(), offset, &bytecode);
+    if (count == abort_index) {
       abort_offset = offset;
+      abort_bytecode_matches =
+          RecordReplayIsSameOperation(abort_bytecode, bytecode);
+      mapping.at_loop_end = bytecode == Bytecode::kJumpLoop;
+    } else if (count == abort_index + 1 && bytecode == Bytecode::kJumpLoop &&
+               abort_bytecode ==
+                   Bytecode::kRecordReplayIncExecutionProgressCounter) {
+      mapping.at_loop_end = true;
     }
-    offset = interpreter::BytecodeArrayBuilder::RecordReplayNextBytecodeOffset(
-        bytecodes.data(), offset);
+    offset = next;
   }
-  if (count != bytecode_count || abort_offset < 0) {
-    return kMaxInt;
+  if (count != bytecode_count || !abort_bytecode_matches) {
+    return mapping;
   }
-  int abort_statement = 0;
-  for (const auto& [offset, statement] : statements) {
-    if (offset <= abort_offset) {
-      abort_statement = std::max(abort_statement, statement);
+
+  if (would_be_sites.size() != frame_sites.size()) {
+    return mapping;
+  }
+  for (size_t i = 0; i < would_be_sites.size(); i++) {
+    const interpreter::RecordReplayWouldBeSite& site = would_be_sites[i];
+    if (strcmp(site.kind, frame_sites[i].kind) ||
+        site.source_position != frame_sites[i].source_position) {
+      return mapping;
+    }
+    if (site.offset <= abort_offset && RecordReplayIsStopSite(site.kind)) {
+      mapping.sites_before_abort++;
     }
   }
 
-  if (!RecordReplayGenerateStatements(isolate, shared,
-                                      /* as_recording */ false, &bytecodes,
-                                      &statements) ||
-      static_cast<int>(bytecodes.size()) != frame_bytecode_length) {
-    return kMaxInt;
+  if (!RecordReplayGenerateBytecode(isolate, shared, /* as_recording */ false,
+                                    &bytecodes) ||
+      !RecordReplayIsFrameBytecode(bytecodes, frame_bytes)) {
+    return mapping;
   }
-  int end = kMaxInt;
-  for (const auto& [offset, statement] : statements) {
-    if (statement > abort_statement) {
-      end = std::min(end, offset - 1);
-    }
-  }
-  return end;
+  mapping.known = true;
+  return mapping;
 }
 
 // Set while replaying once the main thread has reached the progress its
@@ -4291,8 +4481,8 @@ static int RecordReplayAbortStatementEnd(Isolate* isolate,
 bool gRecordReplayAbortWatch;
 static int gRecordReplayAbortFrameDepth;
 static uint64_t gRecordReplayAbortFrameLocation;
-// See RecordReplayAbortStatementEnd. Negative until the frame has had a site.
-static int gRecordReplayAbortStatementEnd;
+// See RecordReplayMapAbortLocation. Null until the frame has had a site.
+static RecordReplayAbortMapping* gRecordReplayAbortMapping;
 
 extern bool gRecordReplayInstrumentationEnabled;
 
@@ -4300,7 +4490,8 @@ void RecordReplayAbortWatchCallback(size_t frame_depth, uint64_t frame_location)
   CHECK(IsMainThread() && recordreplay::IsReplaying());
   gRecordReplayAbortFrameDepth = static_cast<int>(frame_depth);
   gRecordReplayAbortFrameLocation = frame_location;
-  gRecordReplayAbortStatementEnd = -1;
+  delete gRecordReplayAbortMapping;
+  gRecordReplayAbortMapping = nullptr;
   gRecordReplayAbortWatch = true;
 
   // Optimized code has no instrumentation sites unless it was compiled with
@@ -4311,35 +4502,52 @@ void RecordReplayAbortWatchCallback(size_t frame_depth, uint64_t frame_location)
   }
 }
 
-// Whether the frame at an instrumentation site is past the abort point: it
-// returns from the abort point's frame or one below it, or is past the
-// statement the recording aborted in. Between the abort point and such a site,
-// frames are only entered with a progress increment, which ends the replay
-// first, and no loop repeats, so offsets in the frame only grow. The frame at
-// the abort point's depth is the abort point's for the same reason.
+// Whether the frame at a breakpoint or exit site is past the abort point: it
+// is below the abort point's frame, which has returned then, or it is that
+// frame at a site the recording didn't get to (RecordReplayMapAbortLocation).
+// Between the abort point and such a site, frames are only entered with a
+// progress increment, which ends the replay first. The frame at the abort
+// point's depth is the abort point's for the same reason.
+//
+// An exit site of the abort point's frame is told from the ones the recording
+// got to like any breakpoint site. A Return can run out of memory itself, in
+// the tiering its interrupt budget check does, and its exit site is ahead of
+// it.
 //
 // A site reached with events disallowed counts as any other. The driver ends
 // the replay once they are allowed again (OnEventsAllowedWithAbortPoint).
-bool RecordReplayIsPastAbortPoint(Isolate* isolate, bool is_exit) {
+bool RecordReplayIsPastAbortPoint(Isolate* isolate) {
   if (!IsMainThread() || recordreplay::HasDivergedFromRecording()) {
     return false;
   }
   int depth = static_cast<int>(RecordReplayCountStackFramesCallback());
-  if (depth != gRecordReplayAbortFrameDepth || is_exit) {
-    return depth <= gRecordReplayAbortFrameDepth;
+  if (depth != gRecordReplayAbortFrameDepth) {
+    return depth < gRecordReplayAbortFrameDepth;
   }
 
   HandleScope scope(isolate);
   JavaScriptStackFrameIterator it(isolate);
   FrameSummaries summaries = it.frame()->Summarize();
   const auto& js = summaries.frames.back().AsJavaScript();
-  if (gRecordReplayAbortStatementEnd < 0) {
-    gRecordReplayAbortStatementEnd = RecordReplayAbortStatementEnd(
-        isolate, handle(js.function()->shared(), isolate),
-        js.abstract_code()->GetBytecodeArray()->length(),
-        gRecordReplayAbortFrameLocation);
+  if (!gRecordReplayAbortMapping) {
+    gRecordReplayAbortMapping =
+        new RecordReplayAbortMapping(RecordReplayMapAbortLocation(
+            isolate, handle(js.function()->shared(), isolate),
+            handle(js.abstract_code()->GetBytecodeArray(), isolate),
+            gRecordReplayAbortFrameLocation));
   }
-  return js.code_offset() > gRecordReplayAbortStatementEnd;
+  const RecordReplayAbortMapping& mapping = *gRecordReplayAbortMapping;
+  if (!mapping.known) {
+    return false;
+  }
+  if (mapping.at_loop_end) {
+    return true;
+  }
+  size_t sites_before = std::lower_bound(mapping.stop_sites.begin(),
+                                         mapping.stop_sites.end(),
+                                         js.code_offset()) -
+                        mapping.stop_sites.begin();
+  return sites_before >= mapping.sites_before_abort;
 }
 
 static Handle<Object> RecordReplayGetFunctionsInRange(Isolate* isolate,

@@ -351,21 +351,21 @@ Interpreter::NewSourcePositionCollectionJob(
   return job;
 }
 
-bool Interpreter::RecordReplayGenerateStatements(
+bool Interpreter::RecordReplayGenerateBytecode(
     ParseInfo* parse_info, FunctionLiteral* literal, Isolate* isolate,
     std::vector<uint8_t>* bytecodes,
-    std::vector<std::pair<int, int>>* statements) {
+    std::vector<RecordReplayWouldBeSite>* would_be_sites) {
   InterpreterCompilationJob job(parse_info, literal, Handle<Script>(),
                                 isolate->allocator(), nullptr,
                                 isolate->main_thread_local_isolate());
   BytecodeArrayBuilder* builder = job.RecordReplayBuilder();
-  builder->RecordReplayTrackStatements();
+  if (would_be_sites) builder->RecordReplayLogWouldBeSites();
   if (job.ExecuteJob() != CompilationJob::SUCCEEDED) {
     return false;
   }
   bytecodes->assign(builder->RecordReplayBytecodes().begin(),
                     builder->RecordReplayBytecodes().end());
-  *statements = builder->RecordReplayStatements();
+  if (would_be_sites) *would_be_sites = builder->RecordReplayWouldBeSites();
   return true;
 }
 
