@@ -4054,16 +4054,17 @@ class RecordReplayBytecodeHash {
 static bool RecordReplayAbortLocation(Tagged<BytecodeArray> bytecode_array,
                                       int bytecode_offset, bool may_be_behind,
                                       uint64_t* location) {
-  const uint8_t* bytecodes =
-      reinterpret_cast<const uint8_t*>(bytecode_array->GetFirstBytecodeAddress());
+  const uint8_t* bytecodes = reinterpret_cast<const uint8_t*>(
+      bytecode_array->GetFirstBytecodeAddress());
   uint64_t index = 0;
   uint64_t count = 0;
   interpreter::Bytecode bytecode = interpreter::Bytecode::kIllegal;
   RecordReplayBytecodeHash hash;
   for (int offset = 0; offset < bytecode_array->length(); count++) {
     interpreter::Bytecode current;
-    int next = interpreter::BytecodeArrayBuilder::RecordReplayNextBytecodeOffset(
-        bytecodes, offset, &current);
+    int next =
+        interpreter::BytecodeArrayBuilder::RecordReplayNextBytecodeOffset(
+            bytecodes, offset, &current);
     hash.Add(current);
     if (offset < bytecode_offset) {
       index++;
@@ -4096,8 +4097,8 @@ static const int kRecordReplayNoBytecodeOffset = kMinInt;
 // resumed function until its next increment or return.
 static bool RecordReplayIsEnteringFunction(Tagged<BytecodeArray> bytecode_array,
                                            int bytecode_offset) {
-  const uint8_t* bytecodes =
-      reinterpret_cast<const uint8_t*>(bytecode_array->GetFirstBytecodeAddress());
+  const uint8_t* bytecodes = reinterpret_cast<const uint8_t*>(
+      bytecode_array->GetFirstBytecodeAddress());
   for (int offset = 0; offset < bytecode_array->length();) {
     if (interpreter::Bytecodes::FromByte(bytecodes[offset]) ==
         interpreter::Bytecode::kRecordReplayIncExecutionProgressCounter) {
@@ -4156,13 +4157,15 @@ static bool RecordReplaySavedBytecodeOffsetMayBeBehind(
     return false;
   }
 
-  const uint8_t* bytecodes =
-      reinterpret_cast<const uint8_t*>(bytecode_array->GetFirstBytecodeAddress());
+  const uint8_t* bytecodes = reinterpret_cast<const uint8_t*>(
+      bytecode_array->GetFirstBytecodeAddress());
   for (int offset = 0; offset < bytecode_array->length();) {
     interpreter::Bytecode bytecode;
-    int next = interpreter::BytecodeArrayBuilder::RecordReplayNextBytecodeOffset(
-        bytecodes, offset, &bytecode);
-    interpreter::Bytecode first = interpreter::Bytecodes::FromByte(bytecodes[offset]);
+    int next =
+        interpreter::BytecodeArrayBuilder::RecordReplayNextBytecodeOffset(
+            bytecodes, offset, &bytecode);
+    interpreter::Bytecode first =
+        interpreter::Bytecodes::FromByte(bytecodes[offset]);
     interpreter::OperandScale scale =
         interpreter::Bytecodes::IsPrefixScalingBytecode(first)
             ? interpreter::Bytecodes::PrefixBytecodeToOperandScale(first)
@@ -4191,7 +4194,8 @@ static bool RecordReplayGetOptimizedFrameFunctions(
   Tagged<Code> code = frame->LookupCode();
   if (code->kind() == CodeKind::BUILTIN) {
     // As OptimizedJSFrame::Summarize has it.
-    functions->push_back({frame->function()->shared(), kRecordReplayNoBytecodeOffset});
+    functions->push_back(
+        {frame->function()->shared(), kRecordReplayNoBytecodeOffset});
     return true;
   }
   int deopt_index = SafepointEntry::kNoDeoptIndex;
@@ -4209,9 +4213,9 @@ static bool RecordReplayGetOptimizedFrameFunctions(
   for (int remaining = it.EnterBeginOpcode().total_frame_count; remaining > 0;
        remaining--) {
     TranslationOpcode opcode = it.SeekNextFrame();
-    if (opcode == TranslationOpcode::JAVASCRIPT_BUILTIN_CONTINUATION_FRAME ||
-        opcode ==
-            TranslationOpcode::JAVASCRIPT_BUILTIN_CONTINUATION_WITH_CATCH_FRAME ||
+    using enum TranslationOpcode;
+    if (opcode == JAVASCRIPT_BUILTIN_CONTINUATION_FRAME ||
+        opcode == JAVASCRIPT_BUILTIN_CONTINUATION_WITH_CATCH_FRAME ||
         !IsTranslationJsFrameOpcode(opcode)) {
       // Not a frame of a function with bytecode, which is all the frames
       // counted are.
@@ -4241,6 +4245,10 @@ static bool RecordReplayGetOptimizedFrameFunctions(
 // of memory as well: it is left out the same way. Its exit site is behind it
 // and nothing of it runs any more, so its caller's call is where the thread
 // is, and the replay ends at the caller's next site after it either way.
+// As after an interpreted Return, what the caller does with the result up to
+// that site still runs: in `state.x = f()` the store completes, unless it is
+// one a program can observe (a setter, a proxy), which advances the progress
+// and ends the replay first.
 //
 // The thread of an entering frame has the progress its caller had there, and
 // a replay which got that frame's depth would watch from the caller on, one
@@ -4283,7 +4291,8 @@ void RecordReplayGetAbortFrame(Isolate* isolate, int* depth,
            static_cast<UnoptimizedJSFrame*>(frame)->GetBytecodeOffset()});
     } else if (!frame->is_optimized_js()) {
       // A builtin's frame.
-      functions.push_back({frame->function()->shared(), kRecordReplayNoBytecodeOffset});
+      functions.push_back(
+          {frame->function()->shared(), kRecordReplayNoBytecodeOffset});
     } else if (!RecordReplayGetOptimizedFrameFunctions(isolate, frame,
                                                        &functions)) {
       return;
@@ -4296,7 +4305,8 @@ void RecordReplayGetAbortFrame(Isolate* isolate, int* depth,
         if (bytecode_offset == kRecordReplayNoBytecodeOffset) {
           return;
         }
-        Tagged<BytecodeArray> bytecode_array = shared->GetBytecodeArray(isolate);
+        Tagged<BytecodeArray> bytecode_array =
+            shared->GetBytecodeArray(isolate);
         running_offsets.clear();
         bool may_be_behind = RecordReplaySavedBytecodeOffsetMayBeBehind(
             isolate, frame, bytecode_array, &running_offsets);
@@ -4366,7 +4376,8 @@ bool RecordReplayInstrumentsBytecodeForReplay() {
 static bool RecordReplayGenerateBytecode(
     Isolate* isolate, DirectHandle<SharedFunctionInfo> shared,
     RecordReplayBytecodeForm form, bool block_coverage,
-    std::vector<uint8_t>* bytecodes, interpreter::RecordReplayBytecodeLog* log) {
+    std::vector<uint8_t>* bytecodes,
+    interpreter::RecordReplayBytecodeLog* log) {
   if (Cast<Script>(shared->script())->IsMaybeUnfinalized(isolate) ||
       GetCurrentStackPosition() < isolate->stack_guard()->real_climit()) {
     return false;
@@ -4427,8 +4438,9 @@ static bool RecordReplayIsFrameBytecode(const std::vector<uint8_t>& generated,
   int length = static_cast<int>(generated.size());
   for (int offset = 0; offset < length;) {
     Bytecode bytecode;
-    int next = interpreter::BytecodeArrayBuilder::RecordReplayNextBytecodeOffset(
-        generated.data(), offset, &bytecode);
+    int next =
+        interpreter::BytecodeArrayBuilder::RecordReplayNextBytecodeOffset(
+            generated.data(), offset, &bytecode);
     interpreter::OperandScale scale = interpreter::OperandScale::kSingle;
     int start = offset;
     if (Bytecodes::IsPrefixScalingBytecode(
@@ -4451,7 +4463,8 @@ static bool RecordReplayIsFrameBytecode(const std::vector<uint8_t>& generated,
         continue;
       }
       int operand = start + Bytecodes::GetOperandOffset(bytecode, i, scale);
-      int size = static_cast<int>(Bytecodes::GetOperandSize(bytecode, i, scale));
+      int size =
+          static_cast<int>(Bytecodes::GetOperandSize(bytecode, i, scale));
       if (memcmp(&generated[operand], &frame[operand], size)) {
         return false;
       }
@@ -4695,7 +4708,8 @@ static bool RecordReplayStartAbortWatch(Isolate* isolate, int frame_depth,
 // The replay never shows what its recording didn't get to. When the frame the
 // recording aborted in can't be watched, the replay ends where the watch would
 // start, ahead of the abort point: the recording got at least this far.
-void RecordReplayAbortWatchCallback(size_t frame_depth, uint64_t frame_location) {
+void RecordReplayAbortWatchCallback(size_t frame_depth,
+                                    uint64_t frame_location) {
   CHECK(IsMainThread() && recordreplay::IsReplaying());
   Isolate* isolate = Isolate::Current();
   delete gRecordReplayAbortMapping;
@@ -4704,8 +4718,9 @@ void RecordReplayAbortWatchCallback(size_t frame_depth, uint64_t frame_location)
 
   // Without frames only the driver ends the replay, at the main thread's next
   // progress increment or recorded event.
-  if (frame_depth && !RecordReplayStartAbortWatch(
-                         isolate, gRecordReplayAbortFrameDepth, frame_location)) {
+  if (frame_depth &&
+      !RecordReplayStartAbortWatch(isolate, gRecordReplayAbortFrameDepth,
+                                   frame_location)) {
     RecordReplayReachAbortPoint();
     return;
   }
