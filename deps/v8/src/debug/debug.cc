@@ -4642,6 +4642,9 @@ static bool RecordReplayMapAbortLocation(Isolate* isolate,
 // it before it was set is discarded by the deoptimization that follows.
 std::atomic<bool> gRecordReplayAbortWatch;
 static int gRecordReplayAbortFrameDepth;
+// The abort point's frame is on the stack, and where in it the recording
+// aborted isn't known.
+static bool gRecordReplayAbortFrameUnplaced;
 // See RecordReplayMapAbortLocation. Set while watching a frame.
 static RecordReplayAbortMapping* gRecordReplayAbortMapping;
 
@@ -4652,7 +4655,13 @@ extern void RecordReplayReachAbortPoint();
 // the stack when the watch starts: between there and the abort point, frames
 // are only entered with a progress increment, which is past the progress the
 // recording aborted at. Fails if that frame isn't known for certain to be on
-// the stack, or the location can't be placed in it.
+// the stack.
+//
+// A location which can't be placed in the frame leaves the frame unplaced. The
+// replay then ends at the first breakpoint or exit site of that frame or of
+// one below it. The recording got to every site ahead of that one: the frame
+// was entered, and the frames above it at the start of the watch returned
+// before the recording aborted in it.
 //
 // A location the recording's frame can have been past (see
 // RecordReplaySavedBytecodeOffsetMayBeBehind) is one a call of the frame
@@ -4695,18 +4704,18 @@ static bool RecordReplayStartAbortWatch(Isolate* isolate, int frame_depth,
   const auto& [shared, bytecode_array] = frames[depth - frame_depth];
   RecordReplayAbortMapping mapping;
   if (!RecordReplayMapAbortLocation(isolate, shared, bytecode_array,
-                                    frame_location, &mapping)) {
-    return false;
-  }
-  if (mapping.may_be_behind && (depth == frame_depth || mapping.at_loop_end)) {
-    return false;
+                                    frame_location, &mapping) ||
+      (mapping.may_be_behind &&
+       (depth == frame_depth || mapping.at_loop_end))) {
+    gRecordReplayAbortFrameUnplaced = true;
+    return true;
   }
   gRecordReplayAbortMapping = new RecordReplayAbortMapping(std::move(mapping));
   return true;
 }
 
 // The replay never shows what its recording didn't get to. When the frame the
-// recording aborted in can't be watched, the replay ends where the watch would
+// recording aborted in can't be found, the replay ends where the watch would
 // start, ahead of the abort point: the recording got at least this far.
 void RecordReplayAbortWatchCallback(size_t frame_depth,
                                     uint64_t frame_location) {
@@ -4714,6 +4723,7 @@ void RecordReplayAbortWatchCallback(size_t frame_depth,
   Isolate* isolate = Isolate::Current();
   delete gRecordReplayAbortMapping;
   gRecordReplayAbortMapping = nullptr;
+  gRecordReplayAbortFrameUnplaced = false;
   gRecordReplayAbortFrameDepth = static_cast<int>(frame_depth);
 
   // Without frames only the driver ends the replay, at the main thread's next
@@ -4736,7 +4746,8 @@ void RecordReplayAbortWatchCallback(size_t frame_depth,
 
 // Whether the frame at a breakpoint or exit site is past the abort point: it
 // is below the abort point's frame, which has returned then, or it is that
-// frame at a site the recording didn't get to (RecordReplayMapAbortLocation).
+// frame at a site the recording didn't get to (RecordReplayMapAbortLocation),
+// which is any of its sites when it is unplaced.
 // Between the abort point and such a site, frames are only entered with a
 // progress increment, which ends the replay first. The frame at the abort
 // point's depth is the abort point's for the same reason.
@@ -4753,6 +4764,9 @@ bool RecordReplayIsPastAbortPoint(Isolate* isolate) {
     return false;
   }
   int depth = static_cast<int>(RecordReplayCountStackFramesCallback());
+  if (gRecordReplayAbortFrameUnplaced) {
+    return depth <= gRecordReplayAbortFrameDepth;
+  }
   if (depth != gRecordReplayAbortFrameDepth || !gRecordReplayAbortMapping) {
     return depth < gRecordReplayAbortFrameDepth;
   }
