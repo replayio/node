@@ -1871,14 +1871,16 @@ Response V8DebuggerAgentImpl::getPendingException(
   v8::MaybeLocal<v8::Value> maybe_exception;
   V8RecordReplayGetCurrentException(&maybe_exception);
 
-  CHECK(!maybe_exception.IsEmpty());
+  // Nothing is being thrown at most pauses, e.g. at a step or where the
+  // recording's end unwinds a frame.
+  if (!maybe_exception.IsEmpty()) {
+    v8::Local<v8::Context> context = m_isolate->GetCurrentContext();
+    v8::Local<v8::Value> exception = maybe_exception.ToLocalChecked();
+    std::unique_ptr<RemoteObject> obj =
+      m_session->wrapObject(context, exception, String16(), false);
 
-  v8::Local<v8::Context> context = m_isolate->GetCurrentContext();
-  v8::Local<v8::Value> exception = maybe_exception.ToLocalChecked();
-  std::unique_ptr<RemoteObject> obj =
-    m_session->wrapObject(context, exception, String16(), false);
-
-  *out_exception = std::move(obj);
+    *out_exception = std::move(obj);
+  }
   return Response::Success();
 }
 
