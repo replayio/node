@@ -813,6 +813,13 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleInstruction(
   // Assemble architecture-specific code for the instruction.
   CodeGenResult result = AssembleArchInstruction(instr);
   if (result != kSuccess) return result;
+  if (current_source_position_.RecordReplayHasBytecodeOffset()) {
+    // The bytecode offset of an allocation's call ends with the call. A later
+    // call which has no position of its own would otherwise be looked up as
+    // this one.
+    AssembleSourcePosition(
+        current_source_position_.RecordReplayWithoutBytecodeOffset());
+  }
 
   if (info()->trace_turbo_json()) {
     instr_starts_[instruction_index].condition_pc_offset = masm()->pc_offset();
@@ -917,6 +924,11 @@ void CodeGenerator::AssembleSourcePosition(Instruction* instr) {
   SourcePosition source_position = SourcePosition::Unknown();
   if (instr->IsNop() && instr->AreMovesRedundant()) return;
   if (!instructions()->GetSourcePosition(instr, &source_position)) return;
+  // Of the instructions an allocation is lowered to, only its call keeps the
+  // bytecode offset a recording gives the allocation's position.
+  if (!instr->IsCall()) {
+    source_position = source_position.RecordReplayWithoutBytecodeOffset();
+  }
   AssembleSourcePosition(source_position);
 }
 
