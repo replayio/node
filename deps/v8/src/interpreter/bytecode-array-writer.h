@@ -31,13 +31,24 @@ namespace bytecode_array_writer_unittest {
 class BytecodeArrayWriterUnittest;
 }  // namespace bytecode_array_writer_unittest
 
-// Replay: where an instrumentation site would be in bytecode which is
-// generated without them, see BytecodeArrayBuilder::RecordReplayLogWouldBeSites.
-struct RecordReplayWouldBeSite {
-  // The offset of the bytecode the site would be written ahead of.
-  int offset;
-  const char* kind;
-  int source_position;
+// Replay: what a function's bytecode was written from. A replay's bytecode
+// has instrumentation sites where its recording's has none, and the writer
+// leaves out a bytecode whose only effect the next one undoes unless a site is
+// between the two. So offsets and indexes into the two don't compare, and the
+// bytecodes the writer was given do.
+struct RecordReplayBytecodeLog {
+  // Each bytecode the writer was given outside of dead code, apart from the
+  // instrumentation sites.
+  std::vector<Bytecode> operations;
+  struct Site {
+    // How many of the operations were given ahead of the site.
+    int operations_before;
+    int index;
+  };
+  std::vector<Site> sites;
+  // For each bytecode which was written and not left out afterwards, which of
+  // the operations it is, or -1 for a site.
+  std::vector<int> written;
 };
 
 // Class for emitting bytecode as the final stage of the bytecode
@@ -81,12 +92,8 @@ class V8_EXPORT_PRIVATE BytecodeArrayWriter final {
   const ZoneVector<uint8_t>& RecordReplayBytecodes() const {
     return bytecodes_;
   }
-  // Replay: the sites the builder logs (see
-  // BytecodeArrayBuilder::RecordReplayLogWouldBeSites), which move with the
-  // bytecode they are ahead of when it takes the place of an elided one.
-  void RecordReplaySetWouldBeSites(
-      std::vector<RecordReplayWouldBeSite>* sites) {
-    record_replay_would_be_sites_ = sites;
+  void RecordReplaySetBytecodeLog(RecordReplayBytecodeLog* log) {
+    record_replay_log_ = log;
   }
 
 #ifdef DEBUG
@@ -154,8 +161,8 @@ class V8_EXPORT_PRIVATE BytecodeArrayWriter final {
 
   bool exit_seen_in_block_;
 
-  std::vector<RecordReplayWouldBeSite>* record_replay_would_be_sites_ =
-      nullptr;
+  RecordReplayBytecodeLog* record_replay_log_ = nullptr;
+  void RecordReplayLogBytecode(const BytecodeNode* node);
 
   friend class bytecode_array_writer_unittest::BytecodeArrayWriterUnittest;
 };

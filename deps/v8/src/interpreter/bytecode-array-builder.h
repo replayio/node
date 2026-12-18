@@ -61,21 +61,11 @@ class V8_EXPORT_PRIVATE BytecodeArrayBuilder final {
       const uint8_t* bytecodes, int offset,
       Bytecode* bytecode_at_offset = nullptr);
 
-  // Replay: a recording's bytecode has none of the instrumentation sites its
-  // replays' bytecode has. Once this is called on a builder which generates a
-  // recording's bytecode, the builder logs where a replay's builder would
-  // write each of them, as the offset of the bytecode written next. It runs
-  // what decides that in a replay without writing anything, so the bytecode
-  // comes out as the recording's: the positions which already have a
-  // breakpoint, the site counter VisitCall reads, and the queue of pending
-  // breakpoints with the source position each of them would take.
-  void RecordReplayLogWouldBeSites();
-  const std::vector<RecordReplayWouldBeSite>& RecordReplayWouldBeSites()
-      const {
-    return record_replay_would_be_sites_;
-  }
   const ZoneVector<uint8_t>& RecordReplayBytecodes() const {
     return bytecode_array_writer_.RecordReplayBytecodes();
+  }
+  void RecordReplaySetBytecodeLog(RecordReplayBytecodeLog* log) {
+    bytecode_array_writer_.RecordReplaySetBytecodeLog(log);
   }
 
 #ifdef DEBUG
@@ -601,10 +591,6 @@ class V8_EXPORT_PRIVATE BytecodeArrayBuilder final {
   std::optional<BytecodeSourceInfo> MaybePopSourcePosition(int scope_start) {
     bool popped_breakpoints =
         RecordReplayMaybePopPendingBreakpoints(scope_start);
-    if (V8_UNLIKELY(record_replay_log_would_be_sites_)) {
-      popped_breakpoints =
-          RecordReplayPopWouldBeSourcePosition(popped_breakpoints, scope_start);
-    }
     if (!latest_source_info_.is_valid() ||
         latest_source_info_.source_position() < scope_start) {
       // An invalid source info still makes the caller push the popped
@@ -623,24 +609,11 @@ class V8_EXPORT_PRIVATE BytecodeArrayBuilder final {
     RecordReplayPushPoppedBreakpoints();
   }
 
-  // Replay: called where PushSourcePosition is, whether or not it is. A
-  // replay's builder can have popped a position, or breakpoints, where a
-  // recording's has nothing to push back.
-  void RecordReplayMaybePushWouldBeSourcePosition() {
-    if (V8_UNLIKELY(record_replay_log_would_be_sites_)) {
-      RecordReplayPushWouldBeSourcePosition();
-    }
-  }
-
   void SetStatementPosition(int position, bool is_breakable = true,
                             bool record_replay_breakpoint = true) {
     if (position == kNoSourcePosition) return;
     latest_source_info_.MakeStatementPosition(position, is_breakable);
     most_recent_source_position_ = position;
-    if (V8_UNLIKELY(record_replay_log_would_be_sites_)) {
-      record_replay_would_be_source_info_.MakeStatementPosition(position,
-                                                                is_breakable);
-    }
     if (record_replay_breakpoint) {
       RecordReplayDeferBreakpoint(position);
     }
@@ -657,10 +630,6 @@ class V8_EXPORT_PRIVATE BytecodeArrayBuilder final {
       // Ensure the current expression position is overwritten with the
       // latest value.
       latest_source_info_.MakeExpressionPosition(position);
-    }
-    if (V8_UNLIKELY(record_replay_log_would_be_sites_) &&
-        !record_replay_would_be_source_info_.is_statement()) {
-      record_replay_would_be_source_info_.MakeExpressionPosition(position);
     }
   }
 
@@ -795,30 +764,9 @@ class V8_EXPORT_PRIVATE BytecodeArrayBuilder final {
   struct RecordReplayPendingBreakpoint {
     int site_index;
     BytecodeSourceInfo source_info;
-    int site_position;
   };
   std::vector<RecordReplayPendingBreakpoint>
       record_replay_pending_breakpoints_;
-
-  // See RecordReplayLogWouldBeSites.
-  bool record_replay_log_would_be_sites_ = false;
-  std::vector<RecordReplayWouldBeSite> record_replay_would_be_sites_;
-  // What latest_source_info_ is in a replay's builder, where a queued
-  // breakpoint takes it and an instrumentation bytecode is written with it.
-  BytecodeSourceInfo record_replay_would_be_source_info_;
-  // What a replay's MaybePopSourcePosition would have popped, until the push.
-  BytecodeSourceInfo record_replay_would_be_popped_source_info_;
-  bool record_replay_would_be_popped_breakpoints_ = false;
-  // Registers a site without a replay's bookkeeping for it. Returns its index
-  // in the function, or -1 for a breakpoint whose position already has one.
-  int RecordReplayCountInstrumentationSite(const char* kind,
-                                           int source_position);
-  void RecordReplayNoteWouldBeSite(const char* kind, int source_position);
-  void RecordReplayDeferWouldBeBreakpoint(int site_position);
-  void RecordReplayTakeWouldBeSourcePosition(Bytecode bytecode);
-  bool RecordReplayPopWouldBeSourcePosition(bool popped_breakpoints,
-                                            int scope_start);
-  void RecordReplayPushWouldBeSourcePosition();
   std::vector<RecordReplayPendingBreakpoint>
       record_replay_popped_breakpoints_;
   // Swapped with the pending queue while it's written, keeping both buffers'
