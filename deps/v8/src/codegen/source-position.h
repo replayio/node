@@ -123,6 +123,11 @@ class SourcePosition final {
   // position uses. Running out of heap in the allocation's call then says
   // where the function is, which the code has no deoptimization data for
   // there (see RecordReplayGetAllocationFunctions).
+  //
+  // The compilers only have a position to add the offset to when optimized
+  // code gets detailed source positions, which node turns on for every isolate
+  // (Isolate::NeedsDetailedOptimizedCodeLineInfo). Without them no allocation
+  // has a bytecode offset, and nothing is known about where it ran out of heap.
   static constexpr int kRecordReplayNoBytecodeOffset = -1;
   int RecordReplayBytecodeOffset() const {
     return RecordReplayBytecodeOffsetField::decode(value_) - 1;
@@ -182,7 +187,13 @@ class SourcePosition final {
   // SourcePositionTable.
   using InliningIdField = base::BitField64<int, 31, 16>;
 
-  using RecordReplayBytecodeOffsetField = base::BitField64<int, 47, 16>;
+  // A source position table has the difference between two positions in a
+  // zig-zag encoding, which takes differences below 2^62 either way (see
+  // EncodeInt). Positions which end at bit 61 are all below 2^62, and so is
+  // the difference between any two of them, so this field can't use bit 62.
+  // An allocation at a higher bytecode offset gets none.
+  using RecordReplayBytecodeOffsetField = base::BitField64<int, 47, 15>;
+  static_assert(RecordReplayBytecodeOffsetField::kLastUsedBit == 61);
 
   // Leaving the highest bit untouched to allow for signed conversion.
   uint64_t value_;

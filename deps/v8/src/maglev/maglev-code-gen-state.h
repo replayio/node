@@ -5,6 +5,8 @@
 #ifndef V8_MAGLEV_MAGLEV_CODE_GEN_STATE_H_
 #define V8_MAGLEV_MAGLEV_CODE_GEN_STATE_H_
 
+#include <map>
+
 #include "src/codegen/assembler.h"
 #include "src/codegen/label.h"
 #include "src/codegen/machine-type.h"
@@ -29,9 +31,6 @@ class DeferredCodeInfo {
  public:
   virtual void Generate(MaglevAssembler* masm) = 0;
   Label deferred_code_label;
-  // Set while recording for the slow path of an allocation block, whose call
-  // gets this position in the code's source position table.
-  SourcePosition record_replay_allocation_position = SourcePosition::Unknown();
 };
 
 class MaglevCodeGenState {
@@ -56,6 +55,13 @@ class MaglevCodeGenState {
   }
   std::vector<DeferredCodeInfo*> TakeDeferredCode() {
     return std::exchange(deferred_code_, std::vector<DeferredCodeInfo*>());
+  }
+  // While recording, the deferred code of an allocation block, which has the
+  // call of its slow path, gets the block's position in the code's source
+  // position table (see AllocationBlock::GenerateCode). Empty otherwise.
+  std::map<const DeferredCodeInfo*, SourcePosition>&
+  record_replay_allocation_positions() {
+    return record_replay_allocation_positions_;
   }
   void PushEagerDeopt(EagerDeoptInfo* info) { eager_deopts_.push_back(info); }
   void PushLazyDeopt(LazyDeoptInfo* info) { lazy_deopts_.push_back(info); }
@@ -133,6 +139,8 @@ class MaglevCodeGenState {
   SourcePositionTableBuilder* const source_position_table_builder_;
 
   std::vector<DeferredCodeInfo*> deferred_code_;
+  std::map<const DeferredCodeInfo*, SourcePosition>
+      record_replay_allocation_positions_;
   std::vector<EagerDeoptInfo*> eager_deopts_;
   std::vector<LazyDeoptInfo*> lazy_deopts_;
   std::vector<NodeBase*> handlers_;
