@@ -3875,7 +3875,8 @@ void BytecodeGraphBuilder::VisitRecordReplayInstrumentation() {
   // If instrumentation is disabled then calls can be skipped entirely.
   // The optimized code will be discarded if instrumentation is enabled/disabled,
   // see RecordReplayChangeInstrument.
-  if (!gRecordReplayInstrumentationEnabled && !gRecordReplayAbortWatch.load(std::memory_order_relaxed)) {
+  if (!gRecordReplayInstrumentationEnabled &&
+      !gRecordReplayAbortWatch.load(std::memory_order_relaxed)) {
     return;
   }
 

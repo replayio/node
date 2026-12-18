@@ -16920,7 +16920,8 @@ ReduceResult MaglevGraphBuilder::VisitRecordReplayIncExecutionProgressCounter() 
 // so they are left out then, as TurboFan does. The generator's call always
 // runs, see Runtime_RecordReplayInstrumentationGenerator.
 ReduceResult MaglevGraphBuilder::VisitRecordReplayInstrumentation() {
-  if (!gRecordReplayInstrumentationEnabled && !gRecordReplayAbortWatch.load(std::memory_order_relaxed)) {
+  if (!gRecordReplayInstrumentationEnabled &&
+      !gRecordReplayAbortWatch.load(std::memory_order_relaxed)) {
     return ReduceResult::Done();
   }
   ValueNode* index = GetSmiConstant(iterator_.GetConstantPoolIndexOperand(0));
