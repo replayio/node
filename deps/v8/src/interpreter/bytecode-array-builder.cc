@@ -31,7 +31,7 @@ extern int RegisterInstrumentationSite(const char* kind, int source_position,
                                        int function_index);
 extern bool gRecordReplayAssertValues;
 extern bool RecordReplayShouldEmitOpcodes(bool record_replay_ignore);
-extern bool RecordReplayLowersBytecodeForReplay();
+extern bool RecordReplayInstrumentsBytecodeForReplay();
 
 namespace interpreter {
 
@@ -166,64 +166,6 @@ int BytecodeArrayBuilder::RecordReplayNextBytecodeOffset(
   return offset + Bytecodes::Size(bytecode, scale);
 }
 
-void BytecodeArrayBuilder::RecordReplayLogWouldBeSites() {
-  DCHECK(!RecordReplayLowersBytecodeForReplay());
-  // A function without progress increments has no sites in a replay either.
-  if (!emit_record_replay_opcodes_) return;
-  record_replay_log_would_be_sites_ = true;
-  bytecode_array_writer_.RecordReplaySetWouldBeSites(
-      &record_replay_would_be_sites_);
-}
-
-// Dead code isn't written, and a replay's instrumentation bytecode wouldn't
-// be either.
-void BytecodeArrayBuilder::RecordReplayNoteWouldBeSite(const char* kind,
-                                                       int source_position) {
-  if (bytecode_array_writer_.RemainderOfBlockIsDead()) return;
-  record_replay_would_be_sites_.push_back(
-      {static_cast<int>(bytecode_array_writer_.RecordReplayBytecodes().size()),
-       kind, source_position});
-}
-
-// As CurrentSourcePosition takes the pending position in a replay's builder.
-void BytecodeArrayBuilder::RecordReplayTakeWouldBeSourcePosition(
-    Bytecode bytecode) {
-  if (record_replay_would_be_source_info_.is_valid() &&
-      (record_replay_would_be_source_info_.is_statement() ||
-       !v8_flags.ignition_filter_expression_positions ||
-       !Bytecodes::IsWithoutExternalSideEffects(bytecode))) {
-    record_replay_would_be_source_info_.set_invalid();
-  }
-}
-
-// As MaybePopSourcePosition goes on in a replay's builder once it has popped
-// the pending breakpoints. A recording's builder has no breakpoints to pop.
-bool BytecodeArrayBuilder::RecordReplayPopWouldBeSourcePosition(
-    bool popped_breakpoints, int scope_start) {
-  record_replay_would_be_popped_breakpoints_ = popped_breakpoints;
-  record_replay_would_be_popped_source_info_.set_invalid();
-  if (record_replay_would_be_source_info_.is_valid() &&
-      record_replay_would_be_source_info_.source_position() >= scope_start) {
-    record_replay_would_be_popped_source_info_ =
-        record_replay_would_be_source_info_;
-    record_replay_would_be_source_info_.set_invalid();
-  }
-  return false;
-}
-
-void BytecodeArrayBuilder::RecordReplayPushWouldBeSourcePosition() {
-  if (record_replay_would_be_popped_source_info_.is_valid()) {
-    record_replay_would_be_source_info_ =
-        record_replay_would_be_popped_source_info_;
-    record_replay_would_be_popped_source_info_.set_invalid();
-  } else if (record_replay_would_be_popped_breakpoints_) {
-    // A replay's builder pushes an invalid position with the breakpoints.
-    record_replay_would_be_source_info_.set_invalid();
-  }
-  record_replay_would_be_popped_breakpoints_ = false;
-  RecordReplayPushPoppedBreakpoints();
-}
-
 BytecodeSourceInfo BytecodeArrayBuilder::CurrentSourcePosition(
     Bytecode bytecode) {
   RecordReplayFlushPendingBreakpoints();
@@ -239,9 +181,6 @@ BytecodeSourceInfo BytecodeArrayBuilder::CurrentSourcePosition(
       source_position = latest_source_info_;
       latest_source_info_.set_invalid();
     }
-  }
-  if (V8_UNLIKELY(record_replay_log_would_be_sites_)) {
-    RecordReplayTakeWouldBeSourcePosition(bytecode);
   }
   return source_position;
 }
@@ -1515,9 +1454,6 @@ BytecodeArrayBuilder& BytecodeArrayBuilder::JumpLoop(
     // is associated with these positions, instead we force the jump loop's
     // expression position which eliminates the empty statement's position.
     latest_source_info_.ForceExpressionPosition(position);
-    if (V8_UNLIKELY(record_replay_log_would_be_sites_)) {
-      record_replay_would_be_source_info_.ForceExpressionPosition(position);
-    }
   }
   OutputJumpLoop(loop_header, loop_depth, feedback_slot);
   return *this;
@@ -1607,7 +1543,7 @@ BytecodeArrayBuilder& BytecodeArrayBuilder::RecordReplayAssertValue(
   return *this;
 }
 
-int BytecodeArrayBuilder::RecordReplayCountInstrumentationSite(
+int BytecodeArrayBuilder::RecordReplayRegisterInstrumentationSite(
     const char* kind, int source_position) {
   if (!strcmp(kind, "breakpoint") && source_position != kNoSourcePosition &&
       record_replay_instrumentation_site_locations_.find(source_position) !=
@@ -1620,20 +1556,14 @@ int BytecodeArrayBuilder::RecordReplayCountInstrumentationSite(
   // some of the instrumentations bypass the above location-based deduplication mechanism (mainly the ones added with kNoSourcePosition)
   // so to ensure unique function indices to be used for all registered instrumentation sites
   // we use a dedicated counter for this
-  return ++record_replay_instrumentation_site_counter_;
-}
-
-int BytecodeArrayBuilder::RecordReplayRegisterInstrumentationSite(
-    const char* kind, int source_position) {
-  int function_index =
-      RecordReplayCountInstrumentationSite(kind, source_position);
-  if (function_index < 0) return -1;
+  int function_index = ++record_replay_instrumentation_site_counter_;
   return RegisterInstrumentationSite(kind, source_position, function_index);
 }
 
 bool BytecodeArrayBuilder::EmitRecordReplayInstrumentationOpcodes() const {
   // Instrumentation opcodes aren't needed when recording.
-  return emit_record_replay_opcodes_ && RecordReplayLowersBytecodeForReplay();
+  return emit_record_replay_opcodes_ &&
+         RecordReplayInstrumentsBytecodeForReplay();
 }
 
 BytecodeArrayBuilder& BytecodeArrayBuilder::RecordReplayInstrumentation(
@@ -1643,35 +1573,12 @@ BytecodeArrayBuilder& BytecodeArrayBuilder::RecordReplayInstrumentation(
     if (index >= 0) {
       OutputRecordReplayInstrumentation(index);
     }
-  } else if (V8_UNLIKELY(record_replay_log_would_be_sites_)) {
-    if (RecordReplayCountInstrumentationSite(kind, source_position) >= 0) {
-      // The instrumentation bytecode follows the pending breakpoints and
-      // takes the pending position.
-      RecordReplayFlushPendingBreakpoints();
-      record_replay_would_be_source_info_.set_invalid();
-      RecordReplayNoteWouldBeSite(kind, source_position);
-    }
   }
   return *this;
 }
 
-void BytecodeArrayBuilder::RecordReplayDeferWouldBeBreakpoint(
-    int site_position) {
-  if (RecordReplayCountInstrumentationSite("breakpoint", site_position) < 0) {
-    return;
-  }
-  record_replay_pending_breakpoints_.push_back(
-      {0, record_replay_would_be_source_info_, site_position});
-  record_replay_would_be_source_info_.set_invalid();
-}
-
 void BytecodeArrayBuilder::RecordReplayDeferBreakpoint(int site_position) {
-  if (!EmitRecordReplayInstrumentationOpcodes()) {
-    if (V8_UNLIKELY(record_replay_log_would_be_sites_)) {
-      RecordReplayDeferWouldBeBreakpoint(site_position);
-    }
-    return;
-  }
+  if (!EmitRecordReplayInstrumentationOpcodes()) return;
   int index =
       RecordReplayRegisterInstrumentationSite("breakpoint", site_position);
   if (index < 0) return;
@@ -1679,8 +1586,7 @@ void BytecodeArrayBuilder::RecordReplayDeferBreakpoint(int site_position) {
   static_assert(!Bytecodes::IsWithoutExternalSideEffects(
                     Bytecode::kRecordReplayInstrumentation),
                 "RecordReplayInstrumentation takes pending source positions");
-  record_replay_pending_breakpoints_.push_back(
-      {index, latest_source_info_, site_position});
+  record_replay_pending_breakpoints_.push_back({index, latest_source_info_});
   latest_source_info_.set_invalid();
 }
 
@@ -1691,10 +1597,6 @@ void BytecodeArrayBuilder::RecordReplayWritePendingBreakpoints() {
   record_replay_writing_breakpoints_.swap(record_replay_pending_breakpoints_);
   for (const RecordReplayPendingBreakpoint& breakpoint :
        record_replay_writing_breakpoints_) {
-    if (V8_UNLIKELY(record_replay_log_would_be_sites_)) {
-      RecordReplayNoteWouldBeSite("breakpoint", breakpoint.site_position);
-      continue;
-    }
     BytecodeNode node(BytecodeNode::RecordReplayInstrumentation(
         breakpoint.source_info, static_cast<uint32_t>(breakpoint.site_index)));
     Write(&node);
@@ -1709,13 +1611,9 @@ bool BytecodeArrayBuilder::RecordReplayMaybePopPendingBreakpoints(
   // Nothing has taken upstream's pending position since the last breakpoint
   // was queued, so its statement position is the last breakpoint's, or one set
   // afterwards without a breakpoint.
-  const BytecodeSourceInfo& latest =
-      V8_UNLIKELY(record_replay_log_would_be_sites_)
-          ? record_replay_would_be_source_info_
-          : latest_source_info_;
   const BytecodeSourceInfo& pending_statement =
-      latest.is_statement()
-          ? latest
+      latest_source_info_.is_statement()
+          ? latest_source_info_
           : record_replay_pending_breakpoints_.back().source_info;
   if (!pending_statement.is_statement() ||
       pending_statement.source_position() < scope_start) {
@@ -1754,21 +1652,12 @@ BytecodeArrayBuilder::RecordReplayInstrumentationGenerator(
   // recording, and assigning them costs most of what recording adds to hot
   // generator and async function calls.
   if (emit_record_replay_opcodes_ &&
-      (RecordReplayLowersBytecodeForReplay() || gRecordReplayAssertValues ||
+      (RecordReplayInstrumentsBytecodeForReplay() ||
+       gRecordReplayAssertValues ||
        RecordReplayDependencyGraph::AssertsUpdates())) {
-    if (V8_UNLIKELY(record_replay_log_would_be_sites_)) {
-      // A recording with those asserts has the site itself.
-      RecordReplayFlushPendingBreakpoints();
-      RecordReplayNoteWouldBeSite(kind, kNoSourcePosition);
-    }
     int index =
         RecordReplayRegisterInstrumentationSite(kind, kNoSourcePosition);
     OutputRecordReplayInstrumentationGenerator(index, generator_object);
-  } else if (V8_UNLIKELY(record_replay_log_would_be_sites_)) {
-    RecordReplayCountInstrumentationSite(kind, kNoSourcePosition);
-    RecordReplayFlushPendingBreakpoints();
-    record_replay_would_be_source_info_.set_invalid();
-    RecordReplayNoteWouldBeSite(kind, kNoSourcePosition);
   }
   return *this;
 }
@@ -2099,9 +1988,6 @@ void BytecodeArrayBuilder::EmitFunctionStartSourcePosition(int position) {
   // overwrites it, it’s fine since it would mean we have a source position
   // anyway.
   latest_source_info_.ForceExpressionPosition(position);
-  if (V8_UNLIKELY(record_replay_log_would_be_sites_)) {
-    record_replay_would_be_source_info_.ForceExpressionPosition(position);
-  }
 }
 
 std::ostream& operator<<(std::ostream& os,
