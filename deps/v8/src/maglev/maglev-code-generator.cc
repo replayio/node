@@ -1824,7 +1824,20 @@ void MaglevCodeGenerator::EmitDeferredCode() {
     for (DeferredCodeInfo* deferred_code : code_gen_state_.TakeDeferredCode()) {
       __ RecordComment("-- Deferred block");
       __ bind(&deferred_code->deferred_code_label);
+      SourcePosition record_replay_position =
+          deferred_code->record_replay_allocation_position;
+      if (record_replay_position.IsKnown()) {
+        code_gen_state_.source_position_table_builder()->AddPosition(
+            __ pc_offset(), record_replay_position, false);
+      }
       deferred_code->Generate(masm());
+      if (record_replay_position.IsKnown()) {
+        // The position ends with this code. Deferred code has no positions of
+        // its own, and what follows would otherwise be looked up as this.
+        code_gen_state_.source_position_table_builder()->AddPosition(
+            __ pc_offset(),
+            record_replay_position.RecordReplayWithoutBytecodeOffset(), false);
+      }
       __ Trap();
     }
   }

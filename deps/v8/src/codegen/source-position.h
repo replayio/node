@@ -118,6 +118,35 @@ class SourcePosition final {
 
   static constexpr int MaxInliningId() { return InliningIdField::kMax; }
 
+  // While recording, the position of an allocation in optimized code also has
+  // the offset of the bytecode the allocation was made for, in bits no other
+  // position uses. Running out of heap in the allocation's call then says
+  // where the function is, which the code has no deoptimization data for
+  // there (see RecordReplayGetAllocationFunctions).
+  static constexpr int kRecordReplayNoBytecodeOffset = -1;
+  int RecordReplayBytecodeOffset() const {
+    return RecordReplayBytecodeOffsetField::decode(value_) - 1;
+  }
+  bool RecordReplayHasBytecodeOffset() const {
+    return RecordReplayBytecodeOffset() != kRecordReplayNoBytecodeOffset;
+  }
+  // The position is unchanged when it has no script offset to go with the
+  // bytecode offset, or when the bytecode offset doesn't fit.
+  SourcePosition RecordReplayWithBytecodeOffset(int bytecode_offset) const {
+    SourcePosition position = RecordReplayWithoutBytecodeOffset();
+    if (IsKnown() && IsJavaScript() && bytecode_offset >= 0 &&
+        bytecode_offset < RecordReplayBytecodeOffsetField::kMax) {
+      position.value_ = RecordReplayBytecodeOffsetField::update(
+          position.value_, bytecode_offset + 1);
+    }
+    return position;
+  }
+  SourcePosition RecordReplayWithoutBytecodeOffset() const {
+    SourcePosition position = *this;
+    position.value_ = RecordReplayBytecodeOffsetField::update(value_, 0);
+    return position;
+  }
+
   static const int kNotInlined = -1;
   static_assert(kNoSourcePosition == -1);
 
@@ -152,6 +181,8 @@ class SourcePosition final {
   // InliningId is in the high bits for better compression in
   // SourcePositionTable.
   using InliningIdField = base::BitField64<int, 31, 16>;
+
+  using RecordReplayBytecodeOffsetField = base::BitField64<int, 47, 16>;
 
   // Leaving the highest bit untouched to allow for signed conversion.
   uint64_t value_;

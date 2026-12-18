@@ -1467,6 +1467,14 @@ void BytecodeGraphBuilder::VisitSingleBytecode() {
   tick_counter_->TickAndMaybeEnterSafepoint();
   int current_offset = bytecode_iterator().current_offset();
   UpdateSourceAndBytecodePosition(current_offset);
+  if (recordreplay::IsRecording()) {
+    // The nodes made for this bytecode, and the ones they are lowered to, get
+    // its offset with their position. Only an allocation's keeps it in the
+    // code (see GraphBuilder::Run), for RecordReplayGetAllocationFunctions.
+    source_positions_->SetCurrentPosition(
+        source_positions_->GetCurrentPosition().RecordReplayWithBytecodeOffset(
+            current_offset));
+  }
   ExitThenEnterExceptionHandlers(current_offset);
   DCHECK_GE(exception_handlers_.empty() ? current_offset
                                         : exception_handlers_.top().end_offset_,

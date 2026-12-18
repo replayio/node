@@ -335,6 +335,17 @@ std::optional<BailoutReason> GraphBuilder::Run() {
           __ output_graph().operation_origins()[index].DecodeTurbofanNodeId();
       __ output_graph().source_positions()[index] =
           source_positions->GetSourcePosition(origin);
+      // A recording's positions have bytecode offsets, which only an
+      // allocation keeps. Allocate nodes are made where a bytecode's operation
+      // allocates and stay there in the effect chain, so the code is at that
+      // bytecode when the allocation's call runs out of heap. Other operations
+      // allocate as well once they are lowered, such as a number's conversion
+      // to a heap number, but those are pure and the scheduler places them
+      // away from the bytecode they were made for.
+      if (!__ output_graph().Get(index).template Is<AllocateOp>()) {
+        SourcePosition& position = __ output_graph().source_positions()[index];
+        position = position.RecordReplayWithoutBytecodeOffset();
+      }
     }
   }
 

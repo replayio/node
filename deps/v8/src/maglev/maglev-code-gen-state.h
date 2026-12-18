@@ -29,6 +29,9 @@ class DeferredCodeInfo {
  public:
   virtual void Generate(MaglevAssembler* masm) = 0;
   Label deferred_code_label;
+  // Set while recording for the slow path of an allocation block, whose call
+  // gets this position in the code's source position table.
+  SourcePosition record_replay_allocation_position = SourcePosition::Unknown();
 };
 
 class MaglevCodeGenState {
