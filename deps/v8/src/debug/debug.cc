@@ -4118,6 +4118,11 @@ static bool RecordReplayGetOptimizedFrameFunctions(
 // reached would be in it. Recovering such a frame's position needs the code's
 // source positions, which this doesn't read yet.
 //
+// An interpreted frame's location is only as good as the bytecode offset the
+// frame has saved. Running out of memory in an object literal which follows a
+// call has been seen to report the call, and the replay then ends before the
+// literal's step.
+//
 // The heap is out of memory here, so nothing in this allocates on it.
 void RecordReplayGetAbortFrame(Isolate* isolate, int* depth,
                                uint64_t* location) {
