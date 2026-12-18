@@ -36,7 +36,7 @@ class ZoneVector;
 namespace interpreter {
 
 class InterpreterAssembler;
-struct RecordReplayWouldBeSite;
+struct RecordReplayBytecodeLog;
 
 struct BytecodeHandlerData {
   BytecodeHandlerData(Bytecode bytecode, OperandScale operand_scale)
@@ -76,13 +76,12 @@ class Interpreter {
                                  LocalIsolate* local_isolate);
 
   // Replay: generates |literal|'s bytecode without keeping it, and gives its
-  // bytes. With |would_be_sites| it also gives where a replay's
-  // instrumentation sites would be in it (see
-  // BytecodeArrayBuilder::RecordReplayLogWouldBeSites).
-  static bool RecordReplayGenerateBytecode(
-      ParseInfo* parse_info, FunctionLiteral* literal, Isolate* isolate,
-      std::vector<uint8_t>* bytecodes,
-      std::vector<RecordReplayWouldBeSite>* would_be_sites);
+  // bytes and what they were written from.
+  static bool RecordReplayGenerateBytecode(ParseInfo* parse_info,
+                                           FunctionLiteral* literal,
+                                           Isolate* isolate,
+                                           std::vector<uint8_t>* bytecodes,
+                                           RecordReplayBytecodeLog* log);
 
   // If the bytecode handler for |bytecode| and |operand_scale| has not yet
   // been loaded, deserialize it. Then return the handler.
