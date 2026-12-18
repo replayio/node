@@ -1587,7 +1587,7 @@ static inline void OnInstrumentation(Isolate* isolate,
 }
 
 extern bool gRecordReplayInstrumentationEnabled;
-extern bool gRecordReplayAbortWatch;
+extern std::atomic<bool> gRecordReplayAbortWatch;
 extern bool RecordReplayIsPastAbortPoint(Isolate* isolate);
 extern void RecordReplayReachAbortPoint();
 
@@ -1603,7 +1603,7 @@ static void CheckAbortWatch(Isolate* isolate, int32_t index) {
 }
 
 static void OnInstrumentationSite(Isolate* isolate, RuntimeArguments& args) {
-  if (V8_UNLIKELY(gRecordReplayAbortWatch)) {
+  if (V8_UNLIKELY(gRecordReplayAbortWatch.load(std::memory_order_relaxed))) {
     CheckAbortWatch(isolate, args.smi_value_at(1));
   }
 
