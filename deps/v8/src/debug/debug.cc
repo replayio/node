@@ -4081,6 +4081,16 @@ static const int kRecordReplayNoBytecodeOffset = kMinInt;
 // with: in the stack check on entry, or making the function's context,
 // arguments object or rest array.
 //
+// A function counts as entered from that increment on, which is where its
+// entry site is and where upstream V8 has its own hook for entering a function
+// (Runtime::kTraceEnter, see BytecodeGenerator::GenerateBodyPrologue). Its
+// frame is on the stack earlier than that, as it is upstream: a stack trace
+// taken while the rest array is made already lists the function. A recording
+// which runs out of memory there ends in the caller, at the call, and its
+// replay has no point of the function, although the frame was on top of the
+// stack. Showing the function as entered would take a point the recording
+// never got to, with the scope the failed allocation was meant to set up.
+//
 // A generator or async function resuming also starts at the stack check on
 // entry but doesn't increment the progress counter again, so running out of
 // memory there leaves out a frame which already ran. The replay then runs the

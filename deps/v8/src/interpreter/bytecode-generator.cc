@@ -1797,6 +1797,10 @@ void BytecodeGenerator::GenerateBodyPrologue() {
   if (v8_flags.trace) builder()->CallRuntime(Runtime::kTraceEnter);
 
   if (recordreplay::IsRecordingOrReplaying()) {
+    // A function is entered here for a recording, at the tracing call above:
+    // after its context, arguments object and rest array are made, which a
+    // pause at the entry site needs. The frame is on the stack before that
+    // (see RecordReplayIsEnteringFunction).
     builder()->RecordReplayIncExecutionProgressCounter();
 
     int num_parameters = closure_scope()->num_parameters();
