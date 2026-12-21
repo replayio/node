@@ -34,6 +34,17 @@ class NativeModule;
 extern bool gRecordReplayWasmDebugging;
 inline bool RecordReplayWasmDebugging() { return gRecordReplayWasmDebugging; }
 
+// Whether optimized code compiled for a wasm function ends a call's position
+// after the call. Upstream gives positions to the calls and instructions which
+// can throw or trap, the call of an allocation which doesn't fit included, and
+// a lookup at a call which got none finds the position of whatever came before
+// it in the code. A recording which debugs wasm reads a frame's position when
+// its main thread runs out of heap in a call, to say which function the frame
+// is in and where (see RecordReplayGetWasmFrameFunctions), and has to find
+// none at such a call. This adds entries to the code's source position table
+// and changes none of its instructions.
+bool RecordReplayEndsWasmCallPositions();
+
 // Wasm that node's internals compile, like the SWC module that strips types
 // from TypeScript or undici's HTTP parser behind fetch, is hidden like their
 // JS, which has no record/replay instrumentation at all: its code doesn't
@@ -103,6 +114,13 @@ void RecordReplayWasmMaybeInstrumentEntry(Isolate* isolate);
 // progress, where code compiled otherwise calls the stack guard.
 bool RecordReplayWasmInstrumentCatch(Isolate* isolate);
 void RecordReplayWasmInstrumentExit(Isolate* isolate);
+
+// Whether debugging code compiled while replaying calls the functions below
+// at its sites: the replay's instrumentation is enabled, or the main thread
+// watches for the point its recording aborted at, which a breakpoint or exit
+// site can be past (see RecordReplayIsPastAbortPoint). Every instance on the
+// main thread has the address of this.
+extern bool gRecordReplayWasmCallsInstrumentation;
 
 // Called at every breakable instruction of debugging code compiled while
 // replaying, while the instrumentation is enabled, with the instruction's byte
