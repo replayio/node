@@ -249,11 +249,26 @@ static __attribute__((noinline)) void BusyWait() {
   while (x) {}
 }
 
+static void (*gRecordReplayFinishRecordingBeforeAbort)(const char* reason,
+                                                       int frame_depth,
+                                                       uint64_t frame_location);
+
 // When V8 cannot allocate memory FatalProcessOutOfMemory is called. The default
 // OOM error handler is called and execution is stopped.
 void i::V8::FatalProcessOutOfMemory(i::Isolate* i_isolate, const char* location,
                                     const OOMDetails& details) {
   gCrashReason = location;
+  // Running out of memory ends the program as it would without recording, and
+  // the recording ends at its last checkpoint rather than being lost to a
+  // crash. The driver takes where the main thread is as a frame depth and a
+  // location, and a negative depth says that isn't known.
+  //
+  // Finishing the recording can run out of memory itself, which gets here
+  // again. The driver is then left alone, and the abort goes ahead.
+  static std::atomic<bool> finishing_recording{false};
+  if (recordreplay::IsRecording() && !finishing_recording.exchange(true)) {
+    gRecordReplayFinishRecordingBeforeAbort(location, -1, 0);
+  }
   if (getenv("RECORD_REPLAY_WAIT_AT_FATAL_ERROR")) {
     BusyWait();
   }
@@ -13085,6 +13100,7 @@ void recordreplay::SetRecordingOrReplaying(void* handle) {
   RecordReplayLoadSymbol(handle, "RecordReplayAreAssertsDisabled", gRecordReplayAreAssertsDisabled);
   RecordReplayLoadSymbol(handle, "RecordReplayProgressReached", gRecordReplayProgressReached);
   RecordReplayLoadSymbol(handle, "RecordReplayTriggerProgressInterrupt", gRecordReplayTriggerProgressInterrupt);
+  RecordReplayLoadSymbol(handle, "RecordReplayFinishRecordingBeforeAbort", gRecordReplayFinishRecordingBeforeAbort);
   RecordReplayLoadSymbol(handle, "RecordReplayBeginPassThroughEvents", gRecordReplayBeginPassThroughEvents);
   RecordReplayLoadSymbol(handle, "RecordReplayEndPassThroughEvents", gRecordReplayEndPassThroughEvents);
   RecordReplayLoadSymbol(handle, "RecordReplayBeginDisallowEvents", gRecordReplayBeginDisallowEvents);
