@@ -55,8 +55,10 @@
 #if V8_ENABLE_WEBASSEMBLY
 #include "src/replay/wasm-progress.h"
 #include "src/wasm/wasm-debug.h"
+#include "src/wasm/wasm-disassembler.h"
 #include "src/wasm/wasm-objects-inl.h"
 #include "src/wasm/wasm-opcodes-inl.h"
+#include "src/utils/sha-256.h"
 #endif  // V8_ENABLE_WEBASSEMBLY
 
 namespace v8 {
@@ -3533,72 +3535,211 @@ Handle<Script> GetScript(Isolate* isolate, int script_id) {
 }
 
 #if V8_ENABLE_WEBASSEMBLY
-// Joins the disassembler's lines, one instruction per line, and keeps the
-// module byte offset each line shows. DevTools keeps the lines of
+// Replay: a wasm script's source is the module's WAT disassembly, the text
+// DevTools shows for it. The disassembler reads the module's wire bytes, so the
+// text is the same whichever tiers the module's code is in.
+//
+// The text of a large module is far too long to send at once (esbuild's is
+// over a GB), so Debugger.getSourceContents only says how many lines it
+// has, and Debugger.getWasmSourceLines sends a range of them, like CDP's
+// Debugger.nextWasmDisassemblyChunk. A script keeps the module byte offset each
+// line shows and the line each defined function starts on, and never its text.
+// The text of a range of lines comes from disassembling the sections outside
+// the code together with only the functions those lines show
+// (gRecordReplayWasmFunctionsBegin/End), so a range costs the size of those
+// functions and of the module outside its code, never the whole module. Text
+// past the range is kept for the next one (RecordReplayWasmLines::TextCache).
+
+// The line table is built with the functions this many bytes of code at a
+// time, which bounds the text the disassembler holds while building it.
+constexpr size_t kRecordReplayWasmLineTableBatchBytes = 4 * MB;
+
+// A range of lines is disassembled together with the functions after it up to
+// this many bytes of code, and the text of up to this many bytes of the lines
+// from the range on is kept for the ranges asked for next.
+constexpr size_t kRecordReplayWasmReadAheadBytes = 256 * KB;
+constexpr size_t kRecordReplayWasmTextCacheBytes = 16 * MB;
+
+// Disassembles a wasm script with the bodies of only its functions
+// [functions_begin, functions_end). Calls {on_line} with each line and its
+// index in this disassembly, and returns the number of lines.
+//
+// The text keeps upstream's full indentation on purpose, so it matches what
+// DevTools shows, even though deeply nested modules get very long. Such
+// modules are handled by loading only the lines devtools has in view.
+using RecordReplayWasmLineCallback = std::function<void(
+    size_t index, const char* src, size_t length, uint32_t offset)>;
+static size_t RecordReplayDisassembleWasm(
+    DirectHandle<Script> script, uint32_t functions_begin,
+    uint32_t functions_end, const RecordReplayWasmLineCallback& on_line) {
+  class Collector : public debug::DisassemblyCollector {
+   public:
+    explicit Collector(const RecordReplayWasmLineCallback& on_line)
+        : on_line_(on_line) {}
+    void ReserveLineCount(size_t count) override {}
+    void AddLine(const char* src, size_t length,
+                 uint32_t bytecode_offset) override {
+      on_line_(count_++, src, length, bytecode_offset);
+    }
+    size_t count() const { return count_; }
+
+   private:
+    const RecordReplayWasmLineCallback& on_line_;
+    size_t count_ = 0;
+  } collector(on_line);
+
+  wasm::gRecordReplayWasmFunctionsBegin = functions_begin;
+  wasm::gRecordReplayWasmFunctionsEnd = functions_end;
+  debug::WasmScript::Cast(*ToApiHandle<debug::Script>(script))
+      ->Disassemble(&collector, nullptr);
+  wasm::gRecordReplayWasmFunctionsBegin = 0;
+  wasm::gRecordReplayWasmFunctionsEnd = std::numeric_limits<uint32_t>::max();
+  return collector.count();
+}
+
+// Appends a line of the disassembly to {out}. DevTools keeps the lines of
 // Debugger.disassembleWasmModule as an array, but Replay's source is one text,
 // so a line must not break. The disassembler prints names from the name section
 // raw, and they may hold line terminators. Those are escaped the way the
 // disassembler escapes the bytes of strings it prints, e.g. "\0a".
-class RecordReplayWasmTextCollector : public debug::DisassemblyCollector {
- public:
-  void ReserveLineCount(size_t count) override {}
-  void AddLine(const char* src, size_t length,
-               uint32_t bytecode_offset) override {
-    if (!line_offsets_.empty()) {
-      text_ += '\n';
+static void AppendWasmLineText(std::string* out, const char* src,
+                               size_t length) {
+  for (size_t i = 0; i < length; i++) {
+    // U+2028 and U+2029 are E2 80 A8 and E2 80 A9 in UTF-8.
+    size_t escaped = 0;
+    if (src[i] == '\n' || src[i] == '\r') {
+      escaped = 1;
+    } else if (i + 2 < length && src[i] == '\xE2' && src[i + 1] == '\x80' &&
+               (src[i + 2] == '\xA8' || src[i + 2] == '\xA9')) {
+      escaped = 3;
     }
-    for (size_t i = 0; i < length; i++) {
-      // U+2028 and U+2029 are E2 80 A8 and E2 80 A9 in UTF-8.
-      size_t escaped = 0;
-      if (src[i] == '\n' || src[i] == '\r') {
-        escaped = 1;
-      } else if (i + 2 < length && src[i] == '\xE2' && src[i + 1] == '\x80' &&
-                 (src[i + 2] == '\xA8' || src[i + 2] == '\xA9')) {
-        escaped = 3;
-      }
-      if (!escaped) {
-        text_ += src[i];
-        continue;
-      }
-      for (size_t j = 0; j < escaped; j++) {
-        uint8_t byte = static_cast<uint8_t>(src[i + j]);
-        text_ += '\\';
-        text_ += "0123456789abcdef"[byte >> 4];
-        text_ += "0123456789abcdef"[byte & 0xF];
-      }
-      i += escaped - 1;
+    if (!escaped) {
+      *out += src[i];
+      continue;
     }
-    line_offsets_.push_back(bytecode_offset);
+    for (size_t j = 0; j < escaped; j++) {
+      uint8_t byte = static_cast<uint8_t>(src[i + j]);
+      *out += '\\';
+      *out += "0123456789abcdef"[byte >> 4];
+      *out += "0123456789abcdef"[byte & 0xF];
+    }
+    i += escaped - 1;
   }
-  const std::string& text() const { return text_; }
-  std::vector<uint32_t>& line_offsets() { return line_offsets_; }
+}
 
- private:
-  std::string text_;
-  std::vector<uint32_t> line_offsets_;
-};
-
-// Replay: a location in a wasm script is a line of its WAT text, at column 0.
-// An instruction is on its own line, and a function's entry is on its
-// "(func ..." header line, whose byte offset is the function body's start
-// (the offset in its function id), where no instruction is. A function's exit
-// is its final "end", which the text shows as the function's closing ")".
+// Replay locates wasm by line of the WAT text. An instruction is on its own
+// line, and a function's entry is on its "(func ..." header line, whose byte
+// offset is the function body's start (the offset in its function id), where
+// no instruction is. A function's exit is its final "end", which the text shows
+// as the function's closing ")".
+//
+// The column of every wasm location Replay reports is the module byte offset
+// of its line's instruction or header, which is CDP's own coordinate for wasm
+// (a location's columnNumber), so that wasm locations can be labeled by offset
+// the way DevTools labels wasm frames ("0x1a2b"). A location Replay is given is
+// resolved by its line alone, whatever its column. LocationOf is where module
+// offsets become locations.
 class RecordReplayWasmLines {
  public:
-  explicit RecordReplayWasmLines(std::vector<uint32_t> line_offsets)
-      : line_offsets_(std::move(line_offsets)) {
-    // A function's local declarations share the header's offset, and lines
-    // outside function bodies can't be confused with them.
-    for (size_t i = 0; i < line_offsets_.size(); i++) {
-      offset_lines_.emplace(line_offsets_[i], static_cast<int>(i) + 1);
+  struct Location {
+    int line;
+    uint32_t column;
+  };
+
+  explicit RecordReplayWasmLines(DirectHandle<Script> script) {
+    const wasm::WasmModule* module = script->wasm_native_module()->module();
+    first_function_ = module->num_imported_functions;
+    uint32_t end = static_cast<uint32_t>(module->functions.size());
+
+    // The lines outside the code: the sections before it, then the ones after.
+    std::vector<uint32_t> outside;
+    RecordReplayDisassembleWasm(
+        script, end, end,
+        [&](size_t, const char*, size_t, uint32_t offset) {
+          outside.push_back(offset);
+        });
+    preamble_lines_ = outside.size();
+
+    std::vector<uint32_t> code_offsets;
+    std::vector<uint32_t> batch;
+    for (uint32_t begin = first_function_; begin < end;) {
+      uint32_t batch_end = begin;
+      size_t bytes = 0;
+      do {
+        bytes += module->functions[batch_end++].code.length();
+      } while (batch_end < end && bytes < kRecordReplayWasmLineTableBatchBytes);
+
+      batch.clear();
+      RecordReplayDisassembleWasm(
+          script, begin, batch_end,
+          [&](size_t, const char*, size_t, uint32_t offset) {
+            batch.push_back(offset);
+          });
+      if (begin == first_function_) {
+        // The first function's header is the first line at its body's
+        // offset, which no line outside the code shows.
+        preamble_lines_ = std::find(batch.begin(), batch.end(),
+                                    module->functions[begin].code.offset()) -
+                          batch.begin();
+        CHECK_LE(preamble_lines_, outside.size());
+      }
+      CHECK_GE(batch.size(), outside.size());
+      size_t code_lines = batch.size() - outside.size();
+      CHECK(std::equal(outside.begin(), outside.begin() + preamble_lines_,
+                       batch.begin()));
+      CHECK(std::equal(outside.begin() + preamble_lines_, outside.end(),
+                       batch.begin() + preamble_lines_ + code_lines));
+
+      // Each function's lines start with its header, the first of them at its
+      // body's offset.
+      size_t line = preamble_lines_;
+      for (uint32_t i = begin; i < batch_end; i++) {
+        uint32_t offset = module->functions[i].code.offset();
+        while (batch[line] != offset) {
+          line++;
+          CHECK_LT(line, preamble_lines_ + code_lines);
+        }
+        function_lines_.push_back(static_cast<uint32_t>(
+            code_offsets.size() + line));
+        line++;
+      }
+      code_offsets.insert(code_offsets.end(),
+                           batch.begin() + preamble_lines_,
+                           batch.begin() + preamble_lines_ + code_lines);
+      begin = batch_end;
     }
+
+    line_offsets_.reserve(outside.size() + code_offsets.size());
+    line_offsets_.insert(line_offsets_.end(), outside.begin(),
+                         outside.begin() + preamble_lines_);
+    line_offsets_.insert(line_offsets_.end(), code_offsets.begin(),
+                         code_offsets.end());
+    line_offsets_.insert(line_offsets_.end(),
+                         outside.begin() + preamble_lines_, outside.end());
+    function_lines_.push_back(
+        static_cast<uint32_t>(preamble_lines_ + code_offsets.size()));
   }
 
-  // The 1-based line showing the instruction or function header at a module
-  // byte offset, or 0.
+  size_t LineCount() const { return line_offsets_.size(); }
+
+  // The 1-based line showing a module byte offset: the line of the instruction
+  // or function header at or before it, as DevTools finds it
+  // (WasmDisassembly.bytecodeOffsetToLineNumber), and of all the lines at the
+  // offset the first, which is a function's header rather than the local
+  // declarations after it. Lines outside the code show offsets before and
+  // after it, so this is exact for offsets in the code.
   int LineOf(uint32_t offset) const {
-    auto iter = offset_lines_.find(offset);
-    return iter == offset_lines_.end() ? 0 : iter->second;
+    auto upper =
+        std::upper_bound(line_offsets_.begin(), line_offsets_.end(), offset);
+    if (upper == line_offsets_.begin()) return 1;
+    auto first =
+        std::lower_bound(line_offsets_.begin(), upper, *std::prev(upper));
+    return static_cast<int>(first - line_offsets_.begin()) + 1;
+  }
+
+  Location LocationOf(uint32_t offset) const {
+    int line = LineOf(offset);
+    return {line, line_offsets_[line - 1]};
   }
 
   // The module byte offset of the instruction or function header shown at a
@@ -3612,9 +3753,100 @@ class RecordReplayWasmLines {
     return offset;
   }
 
+  // Calls {on_line} with the text and module byte offset of each of {count}
+  // lines from the 0-based line {start}, up to the last line.
+  void GetLines(DirectHandle<Script> script, size_t start, size_t count,
+                const std::function<void(const std::string& text,
+                                         uint32_t offset)>& on_line) const {
+    size_t end = std::min(LineCount(), start + std::min(count, LineCount()));
+    if (start >= end) return;
+    TextCache& cache = GetTextCache();
+    if (cache.script_id != script->id() || start < cache.first_line ||
+        end > cache.first_line + cache.lines.size()) {
+      FillTextCache(script, start, end, &cache);
+    }
+    for (size_t line = start; line < end; line++) {
+      on_line(cache.lines[line - cache.first_line],
+              line_offsets_[line]);
+    }
+  }
+
  private:
+  // The text of the lines of a script that the most recent range of lines
+  // asked for started at, and of the lines after it that disassembling the
+  // range printed, up to kRecordReplayWasmTextCacheBytes. Consecutive ranges
+  // inside one large function are then served without disassembling it again.
+  struct TextCache {
+    int script_id = -1;
+    size_t first_line = 0;
+    std::vector<std::string> lines;
+  };
+  static TextCache& GetTextCache() {
+    static TextCache* cache = new TextCache;
+    return *cache;
+  }
+
+  void FillTextCache(DirectHandle<Script> script, size_t start, size_t end,
+                     TextCache* cache) const {
+    const wasm::WasmModule* module = script->wasm_native_module()->module();
+
+    // The functions whose lines overlap [start, end), and the ones after them
+    // up to kRecordReplayWasmReadAheadBytes of code.
+    auto functions_begin = function_lines_.begin();
+    auto functions_end = std::prev(function_lines_.end());
+    size_t function_count = functions_end - functions_begin;
+    size_t first = std::upper_bound(functions_begin + 1, function_lines_.end(),
+                                    start) -
+                   (functions_begin + 1);
+    size_t last = std::lower_bound(functions_begin, functions_end, end) -
+                  functions_begin;
+    last = std::max(first, last);
+    for (size_t bytes = 0;
+         last < function_count && bytes < kRecordReplayWasmReadAheadBytes;
+         last++) {
+      bytes += module->functions[first_function_ + last].code.length();
+    }
+    size_t function_lines = function_lines_[last] - function_lines_[first];
+    size_t code_end = function_lines_.back();
+
+    cache->script_id = -1;
+    cache->first_line = start;
+    cache->lines.clear();
+    size_t bytes = 0;
+    size_t total = RecordReplayDisassembleWasm(
+        script, first_function_ + static_cast<uint32_t>(first),
+        first_function_ + static_cast<uint32_t>(last),
+        [&](size_t index, const char* src, size_t length, uint32_t offset) {
+          // The lines come in the order of the whole text.
+          size_t line;
+          if (index < preamble_lines_) {
+            line = index;
+          } else if (index < preamble_lines_ + function_lines) {
+            line = function_lines_[first] + index - preamble_lines_;
+          } else {
+            line = code_end + index - preamble_lines_ - function_lines;
+          }
+          if (line != start + cache->lines.size() ||
+              (line >= end && bytes >= kRecordReplayWasmTextCacheBytes)) {
+            return;
+          }
+          CHECK_EQ(offset, line_offsets_[line]);
+          cache->lines.emplace_back();
+          AppendWasmLineText(&cache->lines.back(), src, length);
+          bytes += cache->lines.back().size();
+        });
+    CHECK_EQ(total, LineCount() - (code_end - preamble_lines_) + function_lines);
+    CHECK_GE(cache->lines.size(), end - start);
+    cache->script_id = script->id();
+  }
+
+  // The module byte offset of each line.
   std::vector<uint32_t> line_offsets_;
-  std::unordered_map<uint32_t, int> offset_lines_;
+  // The 0-based line of each defined function's header, and then the line
+  // after the last function's.
+  std::vector<uint32_t> function_lines_;
+  size_t preamble_lines_ = 0;
+  uint32_t first_function_ = 0;
 };
 
 // Disassembling is linear in the module's size, so each script's lines are
@@ -3630,11 +3862,7 @@ static const RecordReplayWasmLines& GetWasmLines(DirectHandle<Script> script) {
   std::unique_ptr<RecordReplayWasmLines>& lines =
       (*gRecordReplayWasmLines)[script->id()];
   if (!lines) {
-    RecordReplayWasmTextCollector collector;
-    debug::WasmScript::Cast(*ToApiHandle<debug::Script>(script))
-        ->Disassemble(&collector, nullptr);
-    lines = std::make_unique<RecordReplayWasmLines>(
-        std::move(collector.line_offsets()));
+    lines = std::make_unique<RecordReplayWasmLines>(script);
   }
   return *lines;
 }
@@ -3651,7 +3879,8 @@ static std::string WasmFunctionId(DirectHandle<Script> script,
 static void ForEachWasmBreakpoint(
     DirectHandle<Script> script,
     const std::function<void(const std::string& function_id, int offset,
-                             int line)>& callback) {
+                             RecordReplayWasmLines::Location location)>&
+        callback) {
   wasm::NativeModule* native_module = script->wasm_native_module();
   std::vector<debug::BreakLocation> locations;
   WasmScript::GetPossibleBreakpoints(native_module, debug::Location(0, 0),
@@ -3663,7 +3892,7 @@ static void ForEachWasmBreakpoint(
     const wasm::WasmFunction& function =
         module->functions[wasm::GetContainingWasmFunction(module, offset)];
     callback(WasmFunctionId(script, function),
-             offset - function.code.offset(), lines.LineOf(offset));
+             offset - function.code.offset(), lines.LocationOf(offset));
   }
 }
 
@@ -3688,24 +3917,74 @@ static bool WasmLineToFunctionOffset(DirectHandle<Script> script, int line,
   return true;
 }
 
-// The line of an offset in a wasm function, or 0 if it shows no instruction.
-static int WasmFunctionOffsetToLine(DirectHandle<Script> script,
-                                    int function_offset, int offset) {
-  return GetWasmLines(script).LineOf(function_offset + offset);
-}
-
-// A wasm script's source is the module's WAT disassembly, the text DevTools
-// shows for it. The disassembler reads the module's wire bytes, so the text is
-// the same whichever tiers the module's code is in.
+// A wasm script's contents don't include its text, which
+// Debugger.getWasmSourceLines sends a range of lines at a time. The hash is the
+// SHA-256 of the module's wire bytes, in hex, which identifies the text as long
+// as the runtime disassembling it is the same.
 static Handle<Object> RecordReplayGetWasmSourceContents(
     Isolate* isolate, DirectHandle<Script> script) {
-  RecordReplayWasmTextCollector collector;
-  debug::WasmScript::Cast(*ToApiHandle<debug::Script>(script))
-      ->Disassemble(&collector, nullptr);
+  base::Vector<const uint8_t> wire_bytes =
+      script->wasm_native_module()->wire_bytes();
+  uint8_t digest[kSizeOfSha256Digest];
+  SHA256_hash(wire_bytes.begin(), wire_bytes.size(), digest);
+  std::string hash;
+  for (uint8_t byte : digest) {
+    hash += "0123456789abcdef"[byte >> 4];
+    hash += "0123456789abcdef"[byte & 0xF];
+  }
 
   Handle<JSObject> obj = NewPlainObject(isolate);
-  SetProperty(isolate, obj, "contents", collector.text().c_str());
   SetProperty(isolate, obj, "contentType", "text/wasm");
+  SetProperty(isolate, obj, "contentHash", hash.c_str());
+  SetProperty(isolate, obj, "lineCount",
+              static_cast<double>(GetWasmLines(script).LineCount()));
+  return obj;
+}
+
+// Debugger.getWasmSourceLines: the text of {lineCount} lines of a wasm script
+// from the 1-based {startLine}, up to its last line, with the module byte
+// offset each line shows (its locations' column).
+static Handle<Object> RecordReplayGetWasmSourceLines(Isolate* isolate,
+                                                     Handle<Object> params) {
+  int script_id = GetSourceIdProperty(isolate, params);
+  Handle<Script> script = GetScript(isolate, script_id);
+  double start_line =
+      Object::NumberValue(*GetProperty(isolate, params, "startLine"));
+  double line_count =
+      Object::NumberValue(*GetProperty(isolate, params, "lineCount"));
+
+  std::vector<Handle<Object>> texts;
+  std::vector<Handle<Object>> offsets;
+  if (script->type() == Script::Type::kWasm && start_line >= 1 &&
+      line_count >= 1) {
+    const RecordReplayWasmLines& lines = GetWasmLines(script);
+    size_t start = static_cast<size_t>(
+        std::min(start_line - 1, static_cast<double>(lines.LineCount())));
+    size_t count = static_cast<size_t>(
+        std::min(line_count, static_cast<double>(lines.LineCount())));
+    lines.GetLines(script, start, count,
+                   [&](const std::string& text, uint32_t offset) {
+                     texts.push_back(
+                         isolate->factory()
+                             ->NewStringFromUtf8(base::Vector<const char>(
+                                 text.data(), text.size()))
+                             .ToHandleChecked());
+                     offsets.push_back(
+                         isolate->factory()->NewNumberFromUint(offset));
+                   });
+  }
+
+  auto to_array = [&](const std::vector<Handle<Object>>& elements) {
+    Handle<FixedArray> array =
+        isolate->factory()->NewFixedArray(static_cast<int>(elements.size()));
+    for (size_t i = 0; i < elements.size(); i++) {
+      array->set(static_cast<int>(i), *elements[i]);
+    }
+    return isolate->factory()->NewJSArrayWithElements(array);
+  };
+  Handle<JSObject> obj = NewPlainObject(isolate);
+  SetProperty(isolate, obj, "lines", to_array(texts));
+  SetProperty(isolate, obj, "lineOffsets", to_array(offsets));
   return obj;
 }
 #endif  // V8_ENABLE_WEBASSEMBLY
@@ -3996,13 +4275,18 @@ static void ForEachInstrumentationOpInRange(
 
 #if V8_ENABLE_WEBASSEMBLY
   if (script->type() == Script::Type::kWasm) {
+    // A wasm location's column is its line's module byte offset, which the
+    // range compares like any other column.
     ForEachWasmBreakpoint(script, [&](const std::string& function_id,
-                                      int offset, int line) {
-      if (line < beginLine || (line == beginLine && beginColumn > 0) ||
-          line > endLine) {
+                                      int offset,
+                                      RecordReplayWasmLines::Location location) {
+      int line = location.line;
+      int column = static_cast<int>(location.column);
+      if (line < beginLine || (line == beginLine && column < beginColumn) ||
+          line > endLine || (line == endLine && column > endColumn)) {
         return;
       }
-      callback(script, offset, function_id, line, 0);
+      callback(script, offset, function_id, line, column);
     });
     return;
   }
@@ -4135,8 +4419,10 @@ void PossibleBreakpointsCallback(const char* source_id) {
 #if V8_ENABLE_WEBASSEMBLY
   if (script->type() == Script::Type::kWasm) {
     ForEachWasmBreakpoint(script, [](const std::string& function_id,
-                                     int offset, int line) {
-      RecordReplayAddPossibleBreakpoint(line, 0, function_id.c_str(), offset);
+                                     int offset,
+                                     RecordReplayWasmLines::Location location) {
+      RecordReplayAddPossibleBreakpoint(location.line, location.column,
+                                        function_id.c_str(), offset);
     });
     return;
   }
@@ -4176,8 +4462,8 @@ Handle<Object> RecordReplayConvertLocationToFunctionOffset(Isolate* isolate,
       std::string function_id;
       int offset;
       Handle<JSObject> rv = NewPlainObject(isolate);
-      if (column == 0 &&
-          WasmLineToFunctionOffset(script, line, &function_id, &offset)) {
+      // Resolved by line, whatever the column (see RecordReplayWasmLines).
+      if (WasmLineToFunctionOffset(script, line, &function_id, &offset)) {
         SetProperty(isolate, rv, "functionId", function_id.c_str());
         SetProperty(isolate, rv, "offset", offset);
       }
@@ -4238,15 +4524,14 @@ static Handle<Object> RecordReplayConvertFunctionOffsetToLocation(Isolate* isola
   int line = 0, column = 0;
 #if V8_ENABLE_WEBASSEMBLY
   if (script->type() == Script::Type::kWasm) {
-    // Without an offset, or at one showing no instruction, the function's
-    // header line.
-    if (IsNumber(*offset_raw)) {
-      line = WasmFunctionOffsetToLine(script, function_source_position,
-                                      Object::NumberValue(*offset_raw));
-    }
-    if (!line) {
-      line = WasmFunctionOffsetToLine(script, function_source_position, 0);
-    }
+    // Without an offset, the function's header line.
+    uint32_t offset = IsNumber(*offset_raw)
+                          ? static_cast<uint32_t>(Object::NumberValue(*offset_raw))
+                          : 0;
+    RecordReplayWasmLines::Location location =
+        GetWasmLines(script).LocationOf(function_source_position + offset);
+    line = location.line;
+    column = static_cast<int>(location.column);
   } else
 #endif  // V8_ENABLE_WEBASSEMBLY
   if (IsNumber(*offset_raw)) {
@@ -4699,6 +4984,9 @@ struct InternalCommandCallback {
 static InternalCommandCallback gInternalCommandCallbacks[] = {
   { "Debugger.getSourceContents", RecordReplayGetSourceContents },
   { "Debugger.getPossibleBreakpoints", RecordReplayGetPossibleBreakpoints },
+#if V8_ENABLE_WEBASSEMBLY
+  { "Debugger.getWasmSourceLines", RecordReplayGetWasmSourceLines },
+#endif  // V8_ENABLE_WEBASSEMBLY
   { "Target.convertLocationToFunctionOffset", RecordReplayConvertLocationToFunctionOffset },
   { "Target.convertFunctionOffsetToLocation", RecordReplayConvertFunctionOffsetToLocation },
   { "Target.getFunctionsInRange", RecordReplayGetFunctionsInRange },
@@ -5252,27 +5540,56 @@ void FunctionCallbackRecordReplaySetClearPauseDataCallback(const FunctionCallbac
   i::gClearPauseDataCallback = new Eternal<Value>(v8isolate, callArgs[0]);
 }
 
-// Returns the WAT line of a module byte offset in a wasm script, which is 0 if
-// no instruction or function header is there, or undefined for other and
-// unknown scripts and when wasm isn't debugged.
-void FunctionCallbackRecordReplayGetWasmLine(
+#if V8_ENABLE_WEBASSEMBLY
+static i::MaybeHandle<i::Script> MaybeGetDebuggedWasmScript(
+    i::Isolate* isolate, Local<Value> script_id) {
+  std::unique_ptr<char[]> id =
+      i::Cast<i::String>(*Utils::OpenHandle(*script_id))->ToCString();
+  i::Handle<i::Script> script;
+  if (i::RecordReplayWasmDebugging() &&
+      i::MaybeGetScript(isolate, atoi(id.get())).ToHandle(&script) &&
+      script->type() == i::Script::Type::kWasm) {
+    return script;
+  }
+  return {};
+}
+#endif  // V8_ENABLE_WEBASSEMBLY
+
+// Returns the location ({ line, column }) of a module byte offset in a wasm
+// script (see RecordReplayWasmLines), or undefined for other and unknown
+// scripts and when wasm isn't debugged.
+void FunctionCallbackRecordReplayGetWasmLocation(
     const FunctionCallbackInfo<Value>& callArgs) {
   CHECK(recordreplay::IsRecordingOrReplaying());
   CHECK(IsMainThread());
 
-  i::Isolate* isolate = reinterpret_cast<i::Isolate*>(callArgs.GetIsolate());
-  std::unique_ptr<char[]> script_id =
-      i::Cast<i::String>(*Utils::OpenHandle(*callArgs[0]))->ToCString();
-  i::Handle<i::Script> script;
 #if V8_ENABLE_WEBASSEMBLY
-  if (i::RecordReplayWasmDebugging() &&
-      i::MaybeGetScript(isolate, atoi(script_id.get())).ToHandle(&script) &&
-      script->type() == i::Script::Type::kWasm) {
+  i::Isolate* isolate = reinterpret_cast<i::Isolate*>(callArgs.GetIsolate());
+  i::Handle<i::Script> script;
+  if (MaybeGetDebuggedWasmScript(isolate, callArgs[0]).ToHandle(&script)) {
     uint32_t offset = static_cast<uint32_t>(
         i::Object::NumberValue(*Utils::OpenHandle(*callArgs[1])));
-    callArgs.GetReturnValue().Set(i::GetWasmLines(script).LineOf(offset));
+    i::RecordReplayWasmLines::Location location =
+        i::GetWasmLines(script).LocationOf(offset);
+    i::Handle<i::JSObject> obj = i::NewPlainObject(isolate);
+    i::SetProperty(isolate, obj, "line", location.line);
+    i::SetProperty(isolate, obj, "column", location.column);
+    callArgs.GetReturnValue().Set(Utils::ToLocal(obj));
   }
 #endif  // V8_ENABLE_WEBASSEMBLY
+}
+
+void FunctionCallbackRecordReplayIsWasmScript(
+    const FunctionCallbackInfo<Value>& callArgs) {
+  CHECK(recordreplay::IsRecordingOrReplaying());
+  CHECK(IsMainThread());
+
+  bool is_wasm = false;
+#if V8_ENABLE_WEBASSEMBLY
+  i::Isolate* isolate = reinterpret_cast<i::Isolate*>(callArgs.GetIsolate());
+  is_wasm = !MaybeGetDebuggedWasmScript(isolate, callArgs[0]).is_null();
+#endif  // V8_ENABLE_WEBASSEMBLY
+  callArgs.GetReturnValue().Set(is_wasm);
 }
 
 void FunctionCallbackRecordReplayIgnoreScript(const FunctionCallbackInfo<Value>& callArgs) {
