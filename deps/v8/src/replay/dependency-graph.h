@@ -10,6 +10,7 @@ namespace internal {
 
 class JSPromise;
 class JSReceiver;
+class PromiseCapability;
 
 // Reports promises to the Replay dependency graph (recordreplay::
 // NewDependencyGraphNode etc.): promise creation adds newPromise nodes with
@@ -40,6 +41,26 @@ class RecordReplayDependencyGraph : public AllStatic {
   static void OnPromiseAdoption(Isolate* isolate,
                                 DirectHandle<JSPromise> promise,
                                 DirectHandle<JSReceiver> adopted);
+
+  // Promise builtins take shortcuts that skip promises only a hook could see.
+  // Those reported here keep the graph the same as without the shortcuts, and
+  // are not JSPromises, so that hooks the program enables later don't see them.
+
+  // Reports a promise skipped by a reaction on {value}, and returns the
+  // capability to give the reaction. Its throwaway object stands for the
+  // promise, and its functions do nothing.
+  static DirectHandle<PromiseCapability> NewThrowawayCapability(
+      Isolate* isolate, DirectHandle<Object> value,
+      DirectHandle<Object> outer_promise);
+  static bool IsThrowaway(Isolate* isolate, Tagged<JSReceiver> object);
+  static void OnThrowawayHook(Isolate* isolate, PromiseHookType type,
+                              DirectHandle<JSReceiver> throwaway);
+
+  // Reports the promise that calling {thenable}.then() would have created. The
+  // reaction that settles {promise} then runs on its behalf.
+  static void OnThenableJobShortcut(Isolate* isolate,
+                                    DirectHandle<JSPromise> promise,
+                                    DirectHandle<JSReceiver> thenable);
 };
 
 }  // namespace internal

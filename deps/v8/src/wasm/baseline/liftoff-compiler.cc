@@ -20,6 +20,7 @@
 #include "src/logging/log.h"
 #include "src/objects/contexts.h"
 #include "src/objects/smi.h"
+#include "src/replay/wasm-progress.h"
 #include "src/roots/roots.h"
 #include "src/tracing/trace-event.h"
 #include "src/utils/ostreams.h"
@@ -1030,9 +1031,42 @@ class LiftoffCompiler {
     LiftoffRegList param_regs_;
   };
 
-  void StackCheck(FullDecoder* decoder, WasmCodePosition position) {
+  // Replay: when debugging wasm, wasm code advances the record/replay progress
+  // counter at function entries, loop headers and catch handlers, except node's
+  // internal modules (CompilationEnv::record_replay_ticks). Only x64 and arm64
+  // implement it.
+  bool RecordReplayProgressTicks() const {
+#if V8_TARGET_ARCH_X64 || V8_TARGET_ARCH_ARM64
+    return env_->record_replay_ticks;
+#else
+    return false;
+#endif
+  }
+
+  // Replay: debugging code compiled while replaying tells the replay's
+  // instrumentation about function entries, exits and catches, which scans use
+  // to know the frames on the stack. It's only called while the instrumentation
+  // is enabled.
+  bool RecordReplayInstrumentation() const {
+    return for_debugging_ && RecordReplayProgressTicks() &&
+           recordreplay::IsReplaying();
+  }
+
+  // Emits a stack check and, when ticking progress, a progress tick before it.
+  // Both jump to the same out-of-line call of the stack guard, which also
+  // tells the record/replay driver when the tick reached the target progress
+  // (Runtime_WasmStackGuard). Without {stack_check}, only the tick is emitted.
+  // With {instrumentation}, the call is also made while the replay's
+  // instrumentation is enabled, to {builtin}.
+  void StackCheck(FullDecoder* decoder, WasmCodePosition position,
+                  bool stack_check = true, bool tick = true,
+                  bool instrumentation = false,
+                  Builtin builtin = Builtin::kWasmStackGuard) {
     CODE_COMMENT("stack check");
-    if (!v8_flags.wasm_stack_checks) return;
+    stack_check = stack_check && v8_flags.wasm_stack_checks;
+    tick = tick && RecordReplayProgressTicks();
+    instrumentation = instrumentation && RecordReplayInstrumentation();
+    if (!stack_check && !tick && !instrumentation) return;
 
     LiftoffRegList regs_to_save = __ cache_state()->used_registers;
     // The cached instance data will be reloaded separately.
@@ -1065,8 +1099,43 @@ class LiftoffCompiler {
         zone_, position, regs_to_save, __ cache_state()->cached_instance_data,
         spilled_regs, safepoint_info, RegisterOOLDebugSideTableEntry(decoder)));
     OutOfLineCode& ool = out_of_line_code_.back();
-    __ StackCheck(ool.label.get());
+    if (builtin != Builtin::kWasmStackGuard) ool.builtin = builtin;
+#if V8_TARGET_ARCH_X64 || V8_TARGET_ARCH_ARM64
+    if (tick) __ RecordReplayProgressTick(ool.label.get());
+    if (instrumentation) {
+      __ RecordReplayInstrumentationCheck(ool.label.get());
+    }
+#endif
+    if (stack_check) __ StackCheck(ool.label.get());
     __ bind(ool.continuation.get());
+  }
+
+  // Replay: a catch handler ticks when it catches, so a rethrow from it is
+  // reported as a new throw (see Runtime_UnwindAndFindExceptionHandler).
+  void RecordReplayCatchTick(FullDecoder* decoder) {
+    if (!RecordReplayProgressTicks()) return;
+    if (RecordReplayInstrumentation()) {
+      StackCheck(decoder, decoder->position(), false, true, true,
+                 Builtin::kRecordReplayWasmCatch);
+    } else {
+      StackCheck(decoder, decoder->position(), false);
+    }
+  }
+
+  // Replay: tells the instrumentation that this frame reached a breakable
+  // instruction, which scans record as breakpoint hits.
+  void RecordReplayBreakpointSite(FullDecoder* decoder) {
+    if (!RecordReplayInstrumentation()) return;
+    StackCheck(decoder, decoder->position(), false, false, true,
+               Builtin::kRecordReplayWasmBreakpoint);
+  }
+
+  // Replay: tells the instrumentation that this frame returns, or is replaced
+  // by a tail call.
+  void RecordReplayExit(FullDecoder* decoder) {
+    if (!RecordReplayInstrumentation()) return;
+    StackCheck(decoder, decoder->position(), false, false, true,
+               Builtin::kRecordReplayWasmExit);
   }
 
   void TierupCheck(FullDecoder* decoder, WasmCodePosition position,
@@ -1290,7 +1359,7 @@ class LiftoffCompiler {
 
     // The function-prologue stack check is associated with position 0, which
     // is never a position of any instruction in the function.
-    StackCheck(decoder, 0);
+    StackCheck(decoder, 0, true, true, RecordReplayInstrumentation());
 
     if (V8_UNLIKELY(v8_flags.trace_wasm)) TraceFunctionEntry(decoder);
 
@@ -1305,7 +1374,10 @@ class LiftoffCompiler {
     __ bind(ool->label.get());
     const bool is_stack_check =
         ool->builtin == Builtin::kWasmStackGuard ||
-        ool->builtin == Builtin::kWasmGrowableStackGuard;
+        ool->builtin == Builtin::kWasmGrowableStackGuard ||
+        ool->builtin == Builtin::kRecordReplayWasmCatch ||
+        ool->builtin == Builtin::kRecordReplayWasmExit ||
+        ool->builtin == Builtin::kRecordReplayWasmBreakpoint;
     const bool is_tierup = ool->builtin == Builtin::kWasmTriggerTierUp;
 
     if (!ool->regs_to_save.is_empty()) {
@@ -1327,6 +1399,16 @@ class LiftoffCompiler {
       __ LoadConstant(LiftoffRegister(param_reg),
                       WasmValue::ForUintPtr(descriptor_->ParameterSlotCount() *
                                             kSystemPointerSize));
+    }
+
+    if (ool->builtin == Builtin::kRecordReplayWasmBreakpoint) {
+      CallInterfaceDescriptor descriptor =
+          Builtins::CallInterfaceDescriptorFor(ool->builtin);
+      DCHECK_EQ(2, descriptor.GetRegisterParameterCount());
+      __ LoadConstant(LiftoffRegister(descriptor.GetRegisterParameter(0)),
+                      WasmValue::ForUintPtr(func_index_));
+      __ LoadConstant(LiftoffRegister(descriptor.GetRegisterParameter(1)),
+                      WasmValue::ForUintPtr(ool->position));
     }
 
     source_position_table_builder_.AddPosition(
@@ -1548,6 +1630,7 @@ class LiftoffCompiler {
       EmitBreakpoint(decoder);
       __ bind(&cont);
     }
+    RecordReplayBreakpointSite(decoder);
     if (V8_UNLIKELY(max_steps_ != nullptr)) {
       CheckMaxSteps(decoder);
     }
@@ -1628,6 +1711,8 @@ class LiftoffCompiler {
       // check for interrupt requests; otherwise execute a stack check in the
       // loop header.
       StackCheck(decoder, decoder->position());
+    } else if (RecordReplayProgressTicks()) {
+      StackCheck(decoder, decoder->position(), false);
     }
   }
 
@@ -1783,6 +1868,7 @@ class LiftoffCompiler {
       block->try_info->in_handler = true;
       num_exceptions_++;
     }
+    RecordReplayCatchTick(decoder);
   }
 
   void Rethrow(FullDecoder* decoder, const VarState& exception) {
@@ -1834,6 +1920,7 @@ class LiftoffCompiler {
       block->try_info->in_handler = true;
       num_exceptions_++;
     }
+    RecordReplayCatchTick(decoder);
   }
 
   void TryTable(FullDecoder* decoder, Control* block) {
@@ -1858,6 +1945,7 @@ class LiftoffCompiler {
       if (catch_case.kind == kCatchAll) {
         __ DropValues(1);
       }
+      RecordReplayCatchTick(decoder);
       BrOrRet(decoder, catch_case.br_imm.depth);
       return;
     }
@@ -1983,6 +2071,7 @@ class LiftoffCompiler {
       __ Fill(reg, exn.offset(), kRefNull);
       __ PushRegister(kRefNull, reg);
     }
+    RecordReplayCatchTick(decoder);
     // There is an extra copy of the exception at this point, below the unpacked
     // values (if any). It will be dropped in the branch below.
     BrOrRet(decoder, catch_case.br_imm.depth);
@@ -3088,6 +3177,7 @@ class LiftoffCompiler {
 
   void ReturnImpl(FullDecoder* decoder) {
     if (V8_UNLIKELY(v8_flags.trace_wasm)) TraceFunctionExit(decoder);
+    RecordReplayExit(decoder);
     // A function returning an uninhabitable type can't ever actually reach
     // a {ret} instruction (it can only return by throwing or trapping). So
     // if we do get here, there must have been a bug. Crash to flush it out.
@@ -4532,6 +4622,7 @@ class LiftoffCompiler {
   void ReturnCall(FullDecoder* decoder, const CallFunctionImmediate& imm,
                   const Value args[]) {
     TierupCheckOnTailCall(decoder);
+    RecordReplayExit(decoder);
     CallDirect(decoder, imm, args, nullptr, CallJumpMode::kTailCall);
   }
 
@@ -4539,12 +4630,14 @@ class LiftoffCompiler {
                           const CallIndirectImmediate& imm,
                           const Value args[]) {
     TierupCheckOnTailCall(decoder);
+    RecordReplayExit(decoder);
     CallIndirectImpl(decoder, imm, CallJumpMode::kTailCall);
   }
 
   void ReturnCallRef(FullDecoder* decoder, const Value& func_ref,
                      const FunctionSig* sig, const Value args[]) {
     TierupCheckOnTailCall(decoder);
+    RecordReplayExit(decoder);
     CallRefImpl(decoder, func_ref.type, sig, CallJumpMode::kTailCall);
   }
 

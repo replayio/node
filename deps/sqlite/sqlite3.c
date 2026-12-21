@@ -31078,9 +31078,31 @@ SQLITE_PRIVATE void sqlite3MemoryBarrier(void){
 }
 
 /*
+** Record/Replay: the recorder orders a mutex's acquisitions only once the
+** mutex is registered. Threads share SQLite's state under these mutexes, e.g.
+** the unix VFS's inodeList under SQLITE_MUTEX_STATIC_VFS1.
+*/
+extern void V8RecordReplayAddOrderedPthreadMutex(const char *name,
+                                                 pthread_mutex_t *mutex);
+static sqlite3_mutex *pthreadMutexAlloc(int iType);
+
+static void recordReplayOrderStaticMutexes(void){
+  int iType;
+  for(iType=SQLITE_MUTEX_STATIC_MAIN; iType<=SQLITE_MUTEX_STATIC_VFS3; iType++){
+    V8RecordReplayAddOrderedPthreadMutex("SQLiteStaticMutex",
+                                         &pthreadMutexAlloc(iType)->mutex);
+  }
+}
+
+/*
 ** Initialize and deinitialize the mutex subsystem.
 */
-static int pthreadMutexInit(void){ return SQLITE_OK; }
+static int pthreadMutexInit(void){
+  /* Called again by every sqlite3_initialize() until one completes. */
+  static pthread_once_t once = PTHREAD_ONCE_INIT;
+  pthread_once(&once, recordReplayOrderStaticMutexes);
+  return SQLITE_OK;
+}
 static int pthreadMutexEnd(void){ return SQLITE_OK; }
 
 /*
@@ -31175,6 +31197,7 @@ static sqlite3_mutex *pthreadMutexAlloc(int iType){
         pthread_mutex_init(&p->mutex, &recursiveAttr);
         pthread_mutexattr_destroy(&recursiveAttr);
 #endif
+        V8RecordReplayAddOrderedPthreadMutex("SQLiteMutex", &p->mutex);
 #if SQLITE_MUTEX_NREF || defined(SQLITE_ENABLE_API_ARMOR)
         p->id = SQLITE_MUTEX_RECURSIVE;
 #endif
@@ -31185,6 +31208,7 @@ static sqlite3_mutex *pthreadMutexAlloc(int iType){
       p = sqlite3MallocZero( sizeof(*p) );
       if( p ){
         pthread_mutex_init(&p->mutex, 0);
+        V8RecordReplayAddOrderedPthreadMutex("SQLiteMutex", &p->mutex);
 #if SQLITE_MUTEX_NREF || defined(SQLITE_ENABLE_API_ARMOR)
         p->id = SQLITE_MUTEX_FAST;
 #endif

@@ -132,6 +132,7 @@
 #include "src/profiler/tick-sample.h"
 #include "src/regexp/regexp-utils.h"
 #include "src/replay/dependency-graph.h"
+#include "src/replay/wasm-progress.h"
 #include "src/roots/static-roots.h"
 #include "src/runtime/runtime.h"
 #include "src/sandbox/external-pointer.h"
@@ -12273,6 +12274,9 @@ extern void RecordReplayAbortWatchCallback(size_t frame_depth,
 // Whether execution within node internal scripts should advance the progress counter.
 static bool gRecordReplayInstrumentNodeInternals;
 
+// See src/replay/wasm-progress.h.
+bool gRecordReplayWasmDebugging;
+
 // Whether JS assertions for execution and/or values are enabled.
 // This is not static so that it can be tested directly, for efficiency.
 bool gRecordReplayAssertValues;
@@ -13029,16 +13033,6 @@ static void RecordReplayApplyFlagOverrides() {
     internal::v8_flags.compilation_cache = false;
   }
 
-  // Compile optimized code on the thread that asked for it.
-  // CompileTurbofan_Concurrent CHECKs that it is never reached while recording
-  // or replaying -- "optimization jobs are generated non-deterministically and
-  // we don't support posting non-deterministic tasks to other threads yet" --
-  // and node 24 reaches it where node 22 did not, for reasons not established
-  // (node 24's V8 is built with V8_ENABLE_LEAPTIERING, a candidate rather than
-  // a finding). Whatever kept node 22 off that path, relying on it is worse
-  // than saying so here: 11 of the node-recording cases died on that CHECK.
-  internal::v8_flags.concurrent_recompilation = false;
-
   // Compile Sparkplug code on the thread that asked for it. V8 13.6 turns
   // concurrent_sparkplug on by default where node 22's V8 had it off, and the
   // batch compiler then posts to a worker thread at whichever point fills a
@@ -13090,6 +13084,14 @@ static void RecordReplayApplyFlagOverrides() {
   // pooled pages are still released on teardown and before memory pressure
   // GCs, which is what node 24's page pool did with no timer at all.
   internal::v8_flags.memory_pool_timeout = 0;
+
+  // Wasm code advances the progress counter when debugging wasm, and wasm
+  // bodies inlined into JS would skip their entry tick. TurboFan then only
+  // inlines JS-to-wasm wrappers (see the JSInliningHeuristic mode in its
+  // pipeline), and Turboshaft's body inlining stays off.
+  if (internal::gRecordReplayWasmDebugging) {
+    internal::v8_flags.turboshaft_wasm_in_js_inlining = false;
+  }
 }
 
 void recordreplay::SetRecordingOrReplaying(void* handle) {
@@ -13221,6 +13223,9 @@ void recordreplay::SetRecordingOrReplaying(void* handle) {
   gAssertsDisabled = gRecordReplayAreAssertsDisabled();
 
   internal::gRecordReplayInstrumentNodeInternals = !!getenv("RECORD_REPLAY_INSTRUMENT_NODE");
+  internal::gRecordReplayWasmDebugging =
+      IsRecordingOrReplaying() &&
+      !!getenv("RECORD_REPLAY_ENABLE_WASM_DEBUGGING");
   internal::InitializeRecordReplayAsserts();
   internal::FutexEmulation::RecordReplayInitialize();
   if (IsRecordingOrReplaying()) {

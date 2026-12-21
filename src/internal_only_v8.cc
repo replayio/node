@@ -1,5 +1,6 @@
 #include "node_binding.h"
 #include "node_external_reference.h"
+#include "node_internals.h"
 #include "util-inl.h"
 #include "v8-profiler.h"
 #include "v8.h"
@@ -45,18 +46,29 @@ class PrototypeChainHas : public v8::QueryObjectPredicate {
   Local<Object> search_;
 };
 
+// The objects with args[0] on their prototype chain that are reachable after
+// a full GC. Which ones are reachable depends on when the GC ran, which a
+// replay does not reproduce.
+static std::vector<Global<Object>> FindObjects(
+    const FunctionCallbackInfo<Value>& args) {
+  std::vector<Global<Object>> out;
+  if (!args[0]->IsObject()) {
+    return out;
+  }
+  Isolate* isolate = args.GetIsolate();
+  Local<Context> context = isolate->GetCurrentContext();
+  PrototypeChainHas prototype_chain_has(context, args[0].As<Object>());
+  isolate->GetHeapProfiler()->QueryObjects(context, &prototype_chain_has, &out);
+  return out;
+}
+
 void QueryObjects(const FunctionCallbackInfo<Value>& args) {
   CHECK_EQ(args.Length(), 1);
   Isolate* isolate = args.GetIsolate();
-  if (!args[0]->IsObject()) {
-    args.GetReturnValue().Set(Array::New(isolate));
-    return;
-  }
-  Local<Object> proto = args[0].As<Object>();
-  Local<Context> context = isolate->GetCurrentContext();
-  PrototypeChainHas prototype_chain_has(context, proto.As<Object>());
-  std::vector<Global<Object>> out;
-  isolate->GetHeapProfiler()->QueryObjects(context, &prototype_chain_has, &out);
+  std::vector<Global<Object>> out = FindObjects(args);
+  // The objects themselves are not replayed: a replay that finds a different
+  // number of them diverges here.
+  v8::recordreplay::Assert("v8.queryObjects count=%zu", out.size());
   LocalVector<Value> result(isolate);
   result.reserve(out.size());
   for (size_t i = 0; i < out.size(); ++i) {
@@ -66,15 +78,28 @@ void QueryObjects(const FunctionCallbackInfo<Value>& args) {
   args.GetReturnValue().Set(Array::New(isolate, result.data(), result.size()));
 }
 
+// The number of objects QueryObjects() returns, as the recording has it.
+void CountObjects(const FunctionCallbackInfo<Value>& args) {
+  CHECK_EQ(args.Length(), 1);
+  if (recordreplay::ThrowIfEventsUnavailable(args, "v8.queryObjects")) {
+    return;
+  }
+  size_t count = v8::recordreplay::RecordReplayValue(
+      "v8.queryObjects.count", FindObjects(args).size());
+  args.GetReturnValue().Set(static_cast<double>(count));
+}
+
 void Initialize(Local<Object> target,
                 Local<Value> unused,
                 Local<Context> context,
                 void* priv) {
   SetMethod(context, target, "queryObjects", QueryObjects);
+  SetMethod(context, target, "countObjects", CountObjects);
 }
 
 void RegisterExternalReferences(ExternalReferenceRegistry* registry) {
   registry->Register(QueryObjects);
+  registry->Register(CountObjects);
 }
 
 }  // namespace internal_only_v8

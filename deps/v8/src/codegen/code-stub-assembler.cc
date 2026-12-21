@@ -18505,6 +18505,38 @@ TNode<BoolT> CodeStubAssembler::NeedsAnyPromiseHooks(TNode<Uint32T> flags) {
   return Word32NotEqual(flags, Int32Constant(0));
 }
 
+TNode<Uint32T> CodeStubAssembler::RecordReplayProgramPromiseHookFlags(
+    TNode<Uint32T> flags) {
+  using Fields = Isolate::PromiseHookFields;
+  constexpr uint32_t kForced =
+      Fields::HasIsolatePromiseHook::kMask |
+      Fields::RecordReplayForcedIsolatePromiseHook::kMask;
+  return Select<Uint32T>(
+      IsSetWord32<Fields::RecordReplayForcedIsolatePromiseHook>(flags),
+      [=, this] { return Word32And(flags, Uint32Constant(~kForced)); },
+      [=] { return flags; });
+}
+
+TNode<BoolT> CodeStubAssembler::RecordReplayOnlyReportsPromises(
+    TNode<Uint32T> flags) {
+  using Fields = Isolate::PromiseHookFields;
+  constexpr uint32_t kForced =
+      Fields::HasIsolatePromiseHook::kMask |
+      Fields::RecordReplayForcedIsolatePromiseHook::kMask;
+  return Word32Equal(flags, Uint32Constant(kForced));
+}
+
+TNode<BoolT> CodeStubAssembler::RecordReplayRuntimeOnlyReportsPromises(
+    TNode<Uint32T> flags) {
+  using Fields = Isolate::PromiseHookFields;
+  constexpr uint32_t kForced =
+      Fields::HasIsolatePromiseHook::kMask |
+      Fields::RecordReplayForcedIsolatePromiseHook::kMask;
+  return Word32Equal(
+      Word32And(flags, Uint32Constant(~Fields::HasContextPromiseHook::kMask)),
+      Uint32Constant(kForced));
+}
+
 TNode<Code> CodeStubAssembler::LoadBuiltin(TNode<Smi> builtin_id) {
   CSA_SBXCHECK(this,
                SmiBelow(builtin_id, SmiConstant(Builtins::kBuiltinCount)));

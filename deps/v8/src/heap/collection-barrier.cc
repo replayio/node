@@ -31,6 +31,12 @@ class BackgroundCollectionInterruptTask : public CancelableTask {
   BackgroundCollectionInterruptTask& operator=(
       const BackgroundCollectionInterruptTask&) = delete;
 
+  // A background thread posts this when an allocation fails, which depends on
+  // thread timing, e.g. when Maglev builds code off the main thread while
+  // recording. So posting it must not enter the recording (see
+  // Task::IsRecordReplayNonDeterministic).
+  bool IsRecordReplayNonDeterministic() const override { return true; }
+
  private:
   // v8::internal::CancelableTask overrides.
   void RunInternal() override {

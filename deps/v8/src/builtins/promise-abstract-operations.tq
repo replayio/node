@@ -233,11 +233,18 @@ transitioning builtin RejectPromise(
   if (IsIsolatePromiseHookEnabledOrDebugIsActiveOrHasAsyncEventDelegate(
           promiseHookFlags) ||
       !promise.HasHandler()) {
-    // 7. If promise.[[PromiseIsHandled]] is false, perform
-    //    HostPromiseRejectionTracker(promise, "reject").
-    // We don't try to handle rejecting {promise} without handler
-    // here, but we let the C++ code take care of this completely.
-    return runtime::RejectPromise(promise, reason, debugEvent);
+    // The runtime would run the program's context hooks with another
+    // receiver, so the hook that only reports promises to the Replay
+    // dependency graph doesn't send rejections there.
+    if (!RecordReplayRuntimeOnlyReportsPromises(promiseHookFlags) ||
+        !promise.HasHandler()) {
+      // 7. If promise.[[PromiseIsHandled]] is false, perform
+      //    HostPromiseRejectionTracker(promise, "reject").
+      // We don't try to handle rejecting {promise} without handler
+      // here, but we let the C++ code take care of this completely.
+      return runtime::RejectPromise(promise, reason, debugEvent);
+    }
+    runtime::RecordReplayReportPromiseResolve(promise);
   }
 
   RunContextPromiseHookResolve(promise, promiseHookFlags);
