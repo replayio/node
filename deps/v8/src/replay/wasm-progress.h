@@ -34,16 +34,16 @@ class NativeModule;
 extern bool gRecordReplayWasmDebugging;
 inline bool RecordReplayWasmDebugging() { return gRecordReplayWasmDebugging; }
 
-// Whether optimized code compiled for a wasm function has a position for every
-// call it makes, and none where it didn't get one. Upstream only gives
-// positions to the calls and instructions which can throw or trap, and a
-// lookup at any other call finds the position of whatever came before it in
-// the code. A recording which debugs wasm reads a frame's position when its
-// main thread runs out of heap in such a call, of an allocation for one, to
-// say which function the frame is in and where (see
-// RecordReplayGetWasmFrameFunctions). This adds entries to the code's source
-// position table and changes none of its instructions.
-bool RecordReplayPositionsWasmCalls();
+// Whether optimized code compiled for a wasm function ends a call's position
+// after the call. Upstream gives positions to the calls and instructions which
+// can throw or trap, the call of an allocation which doesn't fit included, and
+// a lookup at a call which got none finds the position of whatever came before
+// it in the code. A recording which debugs wasm reads a frame's position when
+// its main thread runs out of heap in a call, to say which function the frame
+// is in and where (see RecordReplayGetWasmFrameFunctions), and has to find
+// none at such a call. This adds entries to the code's source position table
+// and changes none of its instructions.
+bool RecordReplayEndsWasmCallPositions();
 
 // Wasm that node's internals compile, like the SWC module that strips types
 // from TypeScript or undici's HTTP parser behind fetch, is hidden like their

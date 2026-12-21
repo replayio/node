@@ -113,7 +113,7 @@ void ForEachInstrumentedFrameOnActiveStack(Isolate* isolate,
 }
 }  // namespace
 
-bool RecordReplayPositionsWasmCalls() {
+bool RecordReplayEndsWasmCallPositions() {
   return RecordReplayWasmDebugging() && recordreplay::IsRecording();
 }
 

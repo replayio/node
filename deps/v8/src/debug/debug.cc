@@ -4654,9 +4654,9 @@ static bool RecordReplayIsDebuggedWasmFrame(StackFrame* frame) {
 // address. Fails where that can be another call's, in optimized code, whose
 // instructions aren't in the order of the function's bytes and whose position
 // also says which inlined function the frame is in. A recording which debugs
-// wasm gives every call of such code a position and ends it after the call
-// (see RecordReplayPositionsWasmCalls), so a call which got
-// none finds no position at all.
+// wasm ends a call's position after the call in such code (see
+// RecordReplayEndsWasmCallPositions), so a call which got none finds no
+// position at all.
 //
 // Liftoff code has no position for some of its calls either. Its instructions
 // are in the order of the function's bytes, apart from the out of line code
@@ -4770,7 +4770,7 @@ static bool RecordReplayGetWasmFrameFunctions(
 // known). The wasm of node's own modules is never debugged, and is to such a
 // recording what all wasm is to one which doesn't debug it. TurboFan inlines
 // no wasm function into JavaScript in such a recording (see
-// PipelineImpl::CreateGraph).
+// JSWasmInliningPhase).
 //
 // A wasm frame is never one which is still entering its function. Liftoff
 // code increments the progress counter ahead of everything else it calls, a

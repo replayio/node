@@ -816,7 +816,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleInstruction(
   if (result != kSuccess) return result;
 #if V8_ENABLE_WEBASSEMBLY
   if (instr->IsCall() && info()->IsWasm() &&
-      RecordReplayPositionsWasmCalls()) {
+      RecordReplayEndsWasmCallPositions()) {
     // Replay: a call's position ends with the call. A later call which has no
     // position of its own would otherwise be looked up as this one.
     source_position_table_builder_.RecordReplayEndPosition(masm()->pc_offset());

@@ -27,7 +27,6 @@
 #include "src/zone/zone-containers.h"
 
 #if V8_ENABLE_WEBASSEMBLY
-#include "src/replay/wasm-progress.h"
 #include "src/wasm/simd-shuffle.h"
 #endif  // V8_ENABLE_WEBASSEMBLY
 
@@ -1367,14 +1366,6 @@ bool InstructionSelector::IsSourcePositionUsed(OpIndex node) {
   const Operation& operation = this->Get(node);
   // DidntThrow is where the actual call is generated.
   if (operation.Is<DidntThrowOp>()) return true;
-#if V8_ENABLE_WEBASSEMBLY
-  // Replay: a call which can't throw is generated at its own operation.
-  if (operation.Is<CallOp>() &&
-      linkage()->GetIncomingDescriptor()->IsAnyWasmFunctionCall() &&
-      RecordReplayPositionsWasmCalls()) {
-    return true;
-  }
-#endif  // V8_ENABLE_WEBASSEMBLY
   if (const LoadOp* load = operation.TryCast<LoadOp>()) {
     return load->kind.with_trap_handler;
   }
