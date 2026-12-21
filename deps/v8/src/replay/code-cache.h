@@ -25,8 +25,8 @@ namespace replayio {
 // - A cache the program makes has the bytes it had in the recording.
 // - Where the recording used a cache, the replay compiles the script from its
 //   source instead, which is the same code. To know that it is, caches made
-//   while recording have a description of what they were compiled from, and
-//   other caches are rejected.
+//   while recording, or by a replay which diverged, have a description of what
+//   they were compiled from, and other caches are rejected.
 // - The embedder's built-in scripts aren't instrumented on either side, so
 //   their caches don't come here (see RecordReplayDeserializesCodeCache in
 //   compiler.cc).
