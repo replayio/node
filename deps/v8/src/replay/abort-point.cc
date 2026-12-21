@@ -10,6 +10,8 @@
 #include "src/base/replayio.h"
 #include "src/codegen/compiler.h"
 #include "src/codegen/safepoint-table.h"
+#include "src/codegen/source-position-table.h"
+#include "src/codegen/source-position.h"
 #include "src/common/assert-scope.h"
 #include "src/deoptimizer/deoptimizer.h"
 #include "src/deoptimizer/translated-state.h"
@@ -153,7 +155,8 @@ static bool RecordReplayAbortLocation(Tagged<BytecodeArray> bytecode_array,
   return true;
 }
 
-// For a frame of a function which isn't running bytecode.
+// For a frame of a function which isn't running bytecode, or whose bytecode
+// offset isn't known.
 static const int kRecordReplayNoBytecodeOffset = kMinInt;
 
 // Whether a frame is still ahead of the progress increment its function starts
@@ -193,11 +196,87 @@ static bool RecordReplayIsEnteringFunction(Tagged<BytecodeArray> bytecode_array,
   return false;
 }
 
+// Adds the functions with a frame in an optimized frame which is in the call
+// an allocation makes when it has to leave its fast path, innermost first.
+// The code has no deoptimization data for that call. A recording's compilers
+// give it the allocation's source position instead, with the offset of the
+// bytecode the allocation was made for:
+// - TurboFan for its Allocate nodes (see GraphBuilder::Run), which the
+//   operation of a bytecode is lowered to and which stay where they are in the
+//   effect chain.
+// - Maglev for its allocation blocks (see AllocationBlock::GenerateCode), which
+//   are made in the order of the bytecode and stay where they are.
+// Allocations folded into an earlier one have no call of their own, and the
+// earlier one's call is where the code is. So the function is at that bytecode,
+// with everything ahead of it done and nothing after it.
+//
+// The position's inlining id gives the functions the frame is in, as
+// SourcePosition::InliningStack has it. A caller's position is its call's.
+// TurboFan's has the call's bytecode offset as well, and Maglev's doesn't,
+// which only matters for a callee which is still entering its function.
+//
+// Fails for every other call without deoptimization data: one of a stub, or of
+// an allocation that was made for something the compiler was free to move,
+// such as the heap number of a number which has to be tagged.
+//
+// It fails in a replay as well, whose compilers add no bytecode offsets.
+// RecordReplayIsPastAbortPoint reads frames through the same helper and ends
+// the replay there, as it does for any optimized frame it can't read.
+static bool RecordReplayGetAllocationFunctions(
+    JavaScriptFrame* frame, Tagged<Code> code,
+    std::vector<std::pair<Tagged<SharedFunctionInfo>, int>>* functions) {
+  if (!code->has_source_position_table()) {
+    return false;
+  }
+  // The frame's pc is the address the call returns to, and the position of the
+  // call is the last one ahead of it. The compilers end that position right
+  // after the call, so no other call is taken for an allocation's.
+  int pc_offset = static_cast<int>(frame->pc() - code->instruction_start());
+  SourcePosition position = SourcePosition::Unknown();
+  for (SourcePositionTableIterator it(
+           code->source_position_table(), SourcePositionTableIterator::kAll,
+           SourcePositionTableIterator::kDontSkipFunctionEntry);
+       !it.done() && it.code_offset() < pc_offset; it.Advance()) {
+    position = it.source_position();
+  }
+  if (!position.RecordReplayHasBytecodeOffset()) {
+    return false;
+  }
+
+  auto bytecode_offset = [](SourcePosition position) {
+    return position.RecordReplayHasBytecodeOffset()
+               ? position.RecordReplayBytecodeOffset()
+               : kRecordReplayNoBytecodeOffset;
+  };
+  Tagged<DeoptimizationData> data =
+      Cast<DeoptimizationData>(code->deoptimization_data());
+  size_t first = functions->size();
+  while (position.isInlined()) {
+    // Code which can't be deoptimized has no data, whatever it inlined.
+    if (data->length() == 0 ||
+        position.InliningId() >= data->InliningPositions()->length()) {
+      functions->resize(first);
+      return false;
+    }
+    InliningPosition inlining =
+        data->InliningPositions()->get(position.InliningId());
+    functions->push_back(
+        {data->GetInlinedFunction(inlining.inlined_function_id),
+         bytecode_offset(position)});
+    position = inlining.position;
+  }
+  functions->push_back(
+      {frame->function()->shared(), bytecode_offset(position)});
+  return true;
+}
+
 // Adds the functions with a frame in an optimized frame, innermost first, each
 // with its bytecode offset. Fails where the code doesn't describe its frames:
-// it only does at the calls it can be deoptimized at, and e.g. a call of its
-// allocation slow path is none of them. Fails as well where the frame is in a
-// wasm function inlined into it.
+// it does at the calls it can be deoptimized at and at the calls of its
+// allocations (see RecordReplayGetAllocationFunctions), and e.g. a call of a
+// stub is neither. Fails as well where the frame is in a wasm function inlined
+// into it, whose operations have no bytecode offset for the allocation lookup
+// to find.
 //
 // This reads the frame translation as OptimizedJSFrame::Summarize does, without
 // the values it makes handles and arrays for.
@@ -217,7 +296,7 @@ static bool RecordReplayGetOptimizedFrameFunctions(
       static_cast<OptimizedJSFrame*>(frame)->GetDeoptimizationData(
           code, &deopt_index);
   if (deopt_index == SafepointEntry::kNoDeoptIndex) {
-    return false;
+    return RecordReplayGetAllocationFunctions(frame, code, functions);
   }
 
   Tagged<DeoptimizationLiteralArray> literal_array = data->LiteralArray();
@@ -363,8 +442,7 @@ static bool RecordReplayIsWasmFrame(StackFrame* frame) {
 // The frames aren't known with optimized code on the stack at a call it
 // doesn't describe its frames for. Reporting the frames below that one instead
 // would let a replay run the rest of the optimized function, and lines the
-// recording never reached would be in it. Recovering such a frame's position
-// needs the code's source positions, which this doesn't read yet.
+// recording never reached would be in it.
 //
 // They aren't known with anything of wasm on the stack either: a wasm
 // function's frame, a frame of the stubs and wrappers which call into and out

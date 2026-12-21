@@ -4287,8 +4287,37 @@ void AllocationBlock::SetValueLocationConstraints() { DefineAsRegister(this); }
 
 void AllocationBlock::GenerateCode(MaglevAssembler* masm,
                                    const ProcessingState& state) {
+  bool record_replay_position = recordreplay::IsRecording() &&
+                                masm->compilation_info()->has_graph_labeller();
+  size_t record_replay_deferred_code_count =
+      record_replay_position ? masm->code_gen_state()->deferred_code().size()
+                             : 0;
   __ Allocate(register_snapshot(), ToRegister(result()), size(),
               allocation_type());
+  // While recording, the call in the allocation's slow path gets the position
+  // and the bytecode offset the block was made at, which is where this code is
+  // when that call runs out of heap (see RecordReplayGetAllocationFunctions).
+  // The block is made for the first of the allocations folded into it, and
+  // nothing moves it afterwards.
+  //
+  // The graph labeller has where each node was made. Maglev makes one when
+  // optimized code gets detailed source positions, which node turns on for
+  // every isolate (Isolate::NeedsDetailedOptimizedCodeLineInfo).
+  if (record_replay_position &&
+      masm->code_gen_state()->deferred_code().size() ==
+          record_replay_deferred_code_count + 1) {
+    const MaglevGraphLabeller::Provenance& provenance =
+        masm->compilation_info()->graph_labeller()->GetNodeProvenance(this);
+    if (provenance.bytecode_offset != BytecodeOffset::None()) {
+      SourcePosition position =
+          provenance.position.RecordReplayWithBytecodeOffset(
+              provenance.bytecode_offset.ToInt());
+      if (position.RecordReplayHasBytecodeOffset()) {
+        masm->code_gen_state()->record_replay_allocation_positions()[
+            masm->code_gen_state()->deferred_code().back()] = position;
+      }
+    }
+  }
 }
 
 int CreateClosure::MaxCallStackArgs() const {

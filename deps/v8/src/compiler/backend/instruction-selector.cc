@@ -1488,6 +1488,11 @@ void InstructionSelector::VisitBlock(const Block* block) {
     }
 #endif  // V8_ENABLE_WEBASSEMBLY && V8_TARGET_ARCH_X64
     source_position = (*source_positions_)[node];
+    // The position goes to the first instruction emitted for the operation.
+    // The bytecode offset a recording's allocation call has in its position
+    // (see GraphBuilder::Run) is only kept on a call instruction, so a call
+    // which needs other instructions ahead of it, to push arguments, loses it.
+    // Where that allocation runs out of heap is unknown then.
     if (source_position.IsKnown() && IsSourcePositionUsed(node)) {
       sequence()->SetSourcePosition(instructions_.back(), source_position);
     }
