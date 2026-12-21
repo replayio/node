@@ -60,6 +60,9 @@ struct CodeCacheOrigin {
   // Whether it refers to instrumentation sites, which only exist in the
   // process which compiled it.
   uint64_t has_instrumentation_sites = 0;
+  // Whether it has functions compiled after the script, which a compile from
+  // source leaves for later.
+  uint64_t has_lazily_compiled_functions = 0;
   // Whether any of it may have been compiled with precise coverage, which
   // changes what the program computes: sloppy functions' arguments objects see
   // stores to parameters that a declaration shadows.
@@ -165,6 +168,8 @@ std::unique_ptr<ScriptCompiler::CachedData> SerializeWhenRecording(
       wrapped_arguments, WithScopeCount(*info));
   origin.instrumented = script->record_replay_instrumented();
   origin.has_instrumentation_sites = BytecodeHasInstrumentationSites();
+  origin.has_lazily_compiled_functions =
+      script->record_replay_compiled_lazily();
   // Bytecode flushing stays off once coverage left best-effort mode, so any
   // function compiled since may have been compiled with it.
   origin.has_coverage = !isolate->is_best_effort_code_coverage() ||
@@ -211,15 +216,13 @@ bool CheckCache(Isolate* isolate, AlignedCachedData* cached_data,
   // around, and only the main thread's code is instrumented. Instrumentation
   // sites only exist in the process which compiled the bytecode. Precise
   // coverage, when the cache was made or now, changes what a compile from
-  // source produces, which the replay does.
-  //
-  // Coverage started after the cache was used isn't seen here: functions the
-  // cache had compiled keep code without it when recording, while the replay
-  // compiles them once they are called. Their coverage then differs, and so
-  // can what they compute, as for functions whose bytecode V8 flushed on one
-  // side only before coverage started.
+  // source produces, which the replay does. It also changes what functions
+  // compiled later produce, so the recording only uses the functions which the
+  // replay's compile from source compiles too. Functions whose bytecode V8
+  // flushed on one side only before coverage started still differ.
   *deserialize = origin.instrumented == instrumented &&
                  !origin.has_instrumentation_sites &&
+                 !origin.has_lazily_compiled_functions &&
                  !origin.has_coverage && !BytecodeHasInstrumentationSites() &&
                  isolate->is_best_effort_code_coverage();
   return true;

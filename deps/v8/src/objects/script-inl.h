@@ -172,6 +172,14 @@ void Script::set_record_replay_instrumented(bool value) {
   set_flags(RecordReplayInstrumentedBit::update(flags(), value));
 }
 
+bool Script::record_replay_compiled_lazily() const {
+  return RecordReplayCompiledLazilyBit::decode(flags());
+}
+
+void Script::set_record_replay_compiled_lazily(bool value) {
+  set_flags(RecordReplayCompiledLazilyBit::update(flags(), value));
+}
+
 ScriptOriginOptions Script::origin_options() {
   return ScriptOriginOptions(OriginOptionsBits::decode(flags()));
 }

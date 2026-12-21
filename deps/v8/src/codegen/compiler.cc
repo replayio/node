@@ -3155,6 +3155,9 @@ bool Compiler::Compile(Isolate* isolate, Handle<SharedFunctionInfo> shared_info,
   AggregatedHistogramTimerScope timer(isolate->counters()->compile_lazy());
 
   Handle<Script> script(Cast<Script>(shared_info->script()), isolate);
+  if (recordreplay::IsRecording()) {
+    script->set_record_replay_compiled_lazily(true);
+  }
 
   // Set up parse info.
   UnoptimizedCompileFlags flags =
@@ -4249,6 +4252,10 @@ MaybeDirectHandle<SharedFunctionInfo> GetSharedFunctionInfoForScriptImpl(
                    "V8.CompileDeserialize");
       if (deserialize_task) {
         // If there's a cache consume task, finish it.
+        //
+        // Replay: such tasks only come from an embedder's own use of
+        // ScriptCompiler::StartConsumingCodeCache, which node doesn't make, so
+        // they skip replayio::RecordReplayDeserializeCodeCache.
         maybe_result =
             deserialize_task->Finish(isolate, source, script_details);
         // It is possible at this point that there is a Script object for this
