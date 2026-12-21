@@ -5054,6 +5054,18 @@ char* CommandCallback(const char* command, const char* params) {
 
   HandleScope scope(isolate);
 
+  // A replay can end with an exception set and on its way to its handler: at
+  // an event the recording didn't get to between a throw and its handler, or
+  // where a throw past the abort point was made with events disallowed, which
+  // ends the replay once they are allowed again. A pause at the final
+  // checkpoint then has the frames as the throw found them. Its commands run
+  // without the exception, which is put back afterwards and isn't reported to
+  // them: the recording never threw it.
+  std::optional<Isolate::ExceptionScope> exception_scope;
+  if (isolate->has_exception() && !isolate->is_execution_terminating()) {
+    exception_scope.emplace(isolate);
+  }
+
   Handle<Object> undefined = isolate->factory()->undefined_value();
   Handle<String> paramsStr = CStringToHandle(isolate, params);
 
