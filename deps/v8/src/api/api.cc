@@ -131,6 +131,7 @@
 #include "src/profiler/profile-generator-inl.h"
 #include "src/profiler/tick-sample.h"
 #include "src/regexp/regexp-utils.h"
+#include "src/replay/abort-point.h"
 #include "src/replay/dependency-graph.h"
 #include "src/replay/wasm-progress.h"
 #include "src/roots/static-roots.h"
@@ -252,11 +253,6 @@ static __attribute__((noinline)) void BusyWait() {
 static void (*gRecordReplayFinishRecordingBeforeAbort)(const char* reason,
                                                        int frame_depth,
                                                        uint64_t frame_location);
-
-namespace internal {
-extern void RecordReplayGetAbortFrame(Isolate* isolate, int* depth,
-                                      uint64_t* location);
-}  // namespace internal
 
 // When V8 cannot allocate memory FatalProcessOutOfMemory is called. The default
 // OOM error handler is called and execution is stopped.
@@ -12269,8 +12265,6 @@ extern void ClearPauseDataCallback();
 extern void PossibleBreakpointsCallback(const char* source_id);
 extern int RecordReplayCurrentGeneratorIdRaw();
 extern size_t RecordReplayCountStackFramesCallback();
-extern void RecordReplayAbortWatchCallback(size_t frame_depth,
-                                           uint64_t frame_location);
 
 // Whether execution within node internal scripts should advance the progress counter.
 static bool gRecordReplayInstrumentNodeInternals;

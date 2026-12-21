@@ -19,12 +19,11 @@
 #include "src/parsing/parse-info.h"
 #include "src/parsing/parser.h"
 #include "src/parsing/preparse-data.h"
+#include "src/replay/abort-point.h"
 #include "src/zone/zone.h"
 
 namespace v8 {
 namespace internal {
-
-extern bool RecordReplayMovesVariablesForReplay();
 
 // ----------------------------------------------------------------------------
 // Implementation of LocalsMap

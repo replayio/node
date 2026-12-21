@@ -32,13 +32,13 @@
 #include "src/objects/literal-objects-inl.h"
 #include "src/objects/scope-info.h"
 #include "src/objects/template-objects-inl.h"
+#include "src/replay/abort-point.h"
 
 namespace v8 {
 namespace internal {
 
 extern bool gRecordReplayAssertProgress;
 extern bool gRecordReplayInstrumentationEnabled;
-extern std::atomic<bool> gRecordReplayAbortWatch;
 
 namespace compiler {
 

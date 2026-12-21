@@ -23,6 +23,7 @@
 #include "src/objects/js-generator-inl.h"
 #include "src/objects/js-promise-inl.h"
 #include "src/objects/js-weak-refs-inl.h"
+#include "src/replay/abort-point.h"
 #include "src/runtime/runtime-utils.h"
 #include "src/runtime/runtime.h"
 #include "src/snapshot/embedded/embedded-data.h"
@@ -1602,8 +1603,6 @@ static inline void OnInstrumentation(Isolate* isolate,
 }
 
 extern bool gRecordReplayInstrumentationEnabled;
-extern std::atomic<bool> gRecordReplayAbortWatch;
-extern bool RecordReplayIsPastAbortPoint(Isolate* isolate);
 extern void RecordReplayReachAbortPoint();
 
 // Ends the replay at a site the recording didn't reach before it aborted. The
