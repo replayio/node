@@ -36,8 +36,8 @@ namespace replayio {
 //   they would be without recording.
 //
 // Known limitation: caches consumed off the main thread
-// (ScriptCompiler::StartConsumingCodeCache) skip all of this. Node doesn't
-// use them.
+// (ScriptCompiler::StartConsumingCodeCache), and streaming compiles merged into
+// a cached script, skip all of this. Node uses neither.
 
 // Whether a compile creating a script with these details leaves it without
 // instrumentation. Everything compiled from the script inherits the decision.
