@@ -3540,7 +3540,7 @@ Handle<Script> GetScript(Isolate* isolate, int script_id) {
 // text is the same whichever tiers the module's code is in.
 //
 // The text of a large module is far too long to send at once (esbuild's is
-// hundreds of MB), so Debugger.getSourceContents only says how many lines it
+// over a GB), so Debugger.getSourceContents only says how many lines it
 // has, and Debugger.getWasmSourceLines sends a range of them, like CDP's
 // Debugger.nextWasmDisassemblyChunk. A script keeps the module byte offset each
 // line shows and the line each defined function starts on, and never its text.
@@ -3563,6 +3563,10 @@ constexpr size_t kRecordReplayWasmTextCacheBytes = 16 * MB;
 // Disassembles a wasm script with the bodies of only its functions
 // [functions_begin, functions_end). Calls {on_line} with each line and its
 // index in this disassembly, and returns the number of lines.
+//
+// The text keeps upstream's full indentation on purpose, so it matches what
+// DevTools shows, even though deeply nested modules get very long. Such
+// modules are handled by loading only the lines devtools has in view.
 using RecordReplayWasmLineCallback = std::function<void(
     size_t index, const char* src, size_t length, uint32_t offset)>;
 static size_t RecordReplayDisassembleWasm(
