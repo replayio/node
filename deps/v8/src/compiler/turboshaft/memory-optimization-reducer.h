@@ -10,6 +10,7 @@
 #include "src/base/template-utils.h"
 #include "src/builtins/builtins.h"
 #include "src/codegen/external-reference.h"
+#include "src/codegen/interface-descriptors.h"
 #include "src/compiler/turboshaft/assembler.h"
 #include "src/compiler/turboshaft/copying-phase.h"
 #include "src/compiler/turboshaft/operations.h"
@@ -17,6 +18,7 @@
 #include "src/compiler/turboshaft/phase.h"
 #include "src/compiler/turboshaft/utils.h"
 #include "src/compiler/write-barrier-kind.h"
+#include "src/execution/frame-constants.h"
 #include "src/zone/zone-containers.h"
 
 namespace v8::internal::compiler::turboshaft {
@@ -247,6 +249,16 @@ class MemoryOptimizationReducer : public Next {
     return Next::ReduceInputGraphStore(ig_index, store);
   }
 
+  OpIndex REDUCE(Parameter)(int32_t parameter_index, RegisterRepresentation rep,
+                            const char* debug_name) {
+    OpIndex parameter = Next::ReduceParameter(parameter_index, rep, debug_name);
+    if (parameter_index == InterpreterDispatchDescriptor::kBytecodeOffset &&
+        IsBytecodeHandler()) {
+      recordreplay_bytecode_offset_ = parameter;
+    }
+    return parameter;
+  }
+
   V<HeapObject> REDUCE(Allocate)(V<WordPtr> size, AllocationType type,
                                  AllocationAlignment alignment) {
     DCHECK_EQ(type, any_of(AllocationType::kYoung, AllocationType::kOld,
@@ -361,6 +373,7 @@ class MemoryOptimizationReducer : public Next {
         __ Goto(done);
       }
       if (constant_size || __ Bind(call_runtime)) {
+        RecordReplaySaveBytecodeOffset();
         __ SetVariable(
             result, __ template Call<HeapObject>(allocate_builtin, {size},
                                                  AllocateBuiltinDescriptor()));
@@ -394,6 +407,7 @@ class MemoryOptimizationReducer : public Next {
 
     // Call the runtime if bump pointer area exhausted.
     if (__ Bind(call_runtime)) {
+      RecordReplaySaveBytecodeOffset();
       V<HeapObject> allocated = __ template Call<HeapObject>(
           allocate_builtin, {reservation_size}, AllocateBuiltinDescriptor());
       __ SetVariable(top(type),
@@ -506,6 +520,33 @@ class MemoryOptimizationReducer : public Next {
   }
 
  private:
+  bool IsBytecodeHandler() {
+    return __ data() -> info() -> code_kind() == CodeKind::BYTECODE_HANDLER;
+  }
+
+  // Saves the bytecode offset of an interpreter handler in its frame ahead of
+  // the call an allocation makes once it doesn't fit, as
+  // InterpreterAssembler::CallPrologue does for the calls a handler makes
+  // itself. This call is only added here, so the frame would otherwise still
+  // have the offset of the last bytecode which made a call, and a recording
+  // which runs out of memory in it couldn't tell which bytecode was running.
+  void RecordReplaySaveBytecodeOffset() {
+    if (!IsBytecodeHandler()) return;
+    // Every handler which allocates gets its offset to dispatch from.
+    CHECK(recordreplay_bytecode_offset_.valid());
+    V<WordPtr> offset = V<WordPtr>::Cast(recordreplay_bytecode_offset_);
+    if (static_cast<int>(__ data() -> info() -> builtin()) >=
+        Builtins::kFirstWideBytecodeHandler) {
+      // The saved offset is the one of the Wide or ExtraWide prefix.
+      offset = __ WordPtrSub(offset, 1);
+    }
+    __ StoreOffHeap(__ ParentFramePointer(),
+                    __ WordPtrShiftLeft(offset, kSmiTagSize + kSmiShiftSize),
+                    MemoryRepresentation::UintPtr(),
+                    InterpreterFrameConstants::kBytecodeOffsetFromFp);
+  }
+
+  OpIndex recordreplay_bytecode_offset_ = OpIndex::Invalid();
   std::optional<MemoryAnalyzer> analyzer_;
   Isolate* isolate_ = __ data() -> isolate();
   const TSCallDescriptor* allocate_builtin_descriptor_ = nullptr;

@@ -3981,9 +3981,7 @@ static bool RecordReplayIsInstrumentedFunction(
 
 // Where a frame is in a function's bytecode, in a form a recording and its
 // replays agree on: the index of the frame's bytecode among the function's
-// bytecodes, the bytecode itself, a hash of all of them, and whether the frame
-// can be at a later bytecode than this one (see
-// RecordReplaySavedBytecodeOffsetMayBeBehind).
+// bytecodes, the bytecode itself, and a hash of all of them.
 //
 // A replay's bytecode for the function differs from the recording's, by its
 // instrumentation and by the variables it keeps in contexts, so no offset or
@@ -3994,8 +3992,6 @@ static bool RecordReplayIsInstrumentedFunction(
 // collecting them allocates.
 static const int kRecordReplayAbortLocationIndexBits = 27;
 static const int kRecordReplayAbortLocationHashBits = 28;
-static const uint64_t kRecordReplayAbortLocationMayBeBehind = uint64_t{1}
-                                                              << 63;
 
 // What a recording's bytecode and the same bytecode generated again by a
 // replay have in common. Where an enclosing function's variables are in its
@@ -4052,8 +4048,7 @@ class RecordReplayBytecodeHash {
 };
 
 static bool RecordReplayAbortLocation(Tagged<BytecodeArray> bytecode_array,
-                                      int bytecode_offset, bool may_be_behind,
-                                      uint64_t* location) {
+                                      int bytecode_offset, uint64_t* location) {
   const uint8_t* bytecodes = reinterpret_cast<const uint8_t*>(
       bytecode_array->GetFirstBytecodeAddress());
   uint64_t index = 0;
@@ -4076,8 +4071,7 @@ static bool RecordReplayAbortLocation(Tagged<BytecodeArray> bytecode_array,
   if (count >> kRecordReplayAbortLocationIndexBits) {
     return false;
   }
-  *location = (may_be_behind ? kRecordReplayAbortLocationMayBeBehind : 0) |
-              (static_cast<uint64_t>(interpreter::Bytecodes::ToByte(bytecode))
+  *location = (static_cast<uint64_t>(interpreter::Bytecodes::ToByte(bytecode))
                << (kRecordReplayAbortLocationIndexBits +
                    kRecordReplayAbortLocationHashBits)) |
               (hash.value() << kRecordReplayAbortLocationIndexBits) | index;
@@ -4108,76 +4102,6 @@ static bool RecordReplayIsEnteringFunction(Tagged<BytecodeArray> bytecode_array,
         bytecodes, offset);
   }
   return false;
-}
-
-// Whether the bytecode offset an interpreted frame has saved can be behind the
-// bytecode the frame is running, and if so the offsets of the bytecodes it can
-// be running.
-//
-// A bytecode handler saves its offset in the frame ahead of each call it makes
-// (InterpreterAssembler::CallPrologue), except for the call its inline
-// allocations make once they don't fit, which is only added where the
-// handler's code is lowered. An object literal after a call runs out of memory
-// with the call's offset in its frame, and the first allocation of a loop's
-// turn with the offset of something later in the turn before.
-//
-// The thread is in such a call when the runtime function it is in is one of
-// the allocating ones, called from the frame a handler makes for its calls on
-// top of the interpreted one. That handler is the handler of the bytecode the
-// frame is running, which is known from that when the function has one
-// bytecode with it.
-static bool RecordReplaySavedBytecodeOffsetMayBeBehind(
-    Isolate* isolate, JavaScriptFrame* frame,
-    Tagged<BytecodeArray> bytecode_array, std::vector<int>* running_offsets) {
-  if (!frame->is_interpreted()) {
-    return false;
-  }
-  Address c_function = isolate->c_function();
-  if (c_function !=
-          Runtime::FunctionForId(Runtime::kAllocateInYoungGeneration)->entry &&
-      c_function !=
-          Runtime::FunctionForId(Runtime::kAllocateInOldGeneration)->entry) {
-    return false;
-  }
-  StackFrameIterator it(isolate);
-  if (it.done() || it.frame()->type() != StackFrame::EXIT) {
-    return false;
-  }
-  it.Advance();
-  if (it.done() || it.frame()->type() != StackFrame::STUB) {
-    return false;
-  }
-  Tagged<Code> code = it.frame()->LookupCode();
-  if (code->kind() != CodeKind::BYTECODE_HANDLER) {
-    return false;
-  }
-  Builtin handler = code->builtin_id();
-  it.Advance();
-  if (it.done() || it.frame()->fp() != frame->fp()) {
-    return false;
-  }
-
-  const uint8_t* bytecodes = reinterpret_cast<const uint8_t*>(
-      bytecode_array->GetFirstBytecodeAddress());
-  for (int offset = 0; offset < bytecode_array->length();) {
-    interpreter::Bytecode bytecode;
-    int next =
-        interpreter::BytecodeArrayBuilder::RecordReplayNextBytecodeOffset(
-            bytecodes, offset, &bytecode);
-    interpreter::Bytecode first =
-        interpreter::Bytecodes::FromByte(bytecodes[offset]);
-    interpreter::OperandScale scale =
-        interpreter::Bytecodes::IsPrefixScalingBytecode(first)
-            ? interpreter::Bytecodes::PrefixBytecodeToOperandScale(first)
-            : interpreter::OperandScale::kSingle;
-    if (interpreter::Bytecodes::BytecodeHasHandler(bytecode, scale) &&
-        isolate->interpreter()->GetBytecodeHandler(bytecode, scale)
-                ->builtin_id() == handler) {
-      running_offsets->push_back(offset);
-    }
-    offset = next;
-  }
-  return true;
 }
 
 // Adds the functions with a frame in an optimized frame, innermost first, each
@@ -4263,11 +4187,10 @@ static bool RecordReplayGetOptimizedFrameFunctions(
 // reached would be in it. Recovering such a frame's position needs the code's
 // source positions, which this doesn't read yet.
 //
-// An interpreted frame whose saved bytecode offset can be behind (see
-// RecordReplaySavedBytecodeOffsetMayBeBehind) is at the one bytecode it can be
-// running, if there is one. With several, it is entering its function if all
-// of them are ahead of the progress increment, and otherwise the location is
-// the saved offset's and says that the frame can be past it.
+// An interpreted frame has saved the offset of the bytecode it is running:
+// its handler saves it ahead of every call it makes, the one of an allocation
+// which doesn't fit included (see RecordReplaySaveBytecodeOffset in
+// MemoryOptimizationReducer).
 //
 // The heap is out of memory here, so nothing in this allocates on it.
 void RecordReplayGetAbortFrame(Isolate* isolate, int* depth,
@@ -4281,7 +4204,6 @@ void RecordReplayGetAbortFrame(Isolate* isolate, int* depth,
   DisallowGarbageCollection no_gc;
   int count = 0;
   std::vector<std::pair<Tagged<SharedFunctionInfo>, int>> functions;
-  std::vector<int> running_offsets;
   for (JavaScriptStackFrameIterator it(isolate); !it.done(); it.Advance()) {
     JavaScriptFrame* frame = it.frame();
     functions.clear();
@@ -4307,23 +4229,11 @@ void RecordReplayGetAbortFrame(Isolate* isolate, int* depth,
         }
         Tagged<BytecodeArray> bytecode_array =
             shared->GetBytecodeArray(isolate);
-        running_offsets.clear();
-        bool may_be_behind = RecordReplaySavedBytecodeOffsetMayBeBehind(
-            isolate, frame, bytecode_array, &running_offsets);
-        if (running_offsets.size() == 1) {
-          bytecode_offset = running_offsets[0];
-          may_be_behind = false;
-        }
-        // Of several bytecodes the frame can be running, the last one decides
-        // for the others.
-        int last_offset = !may_be_behind ? bytecode_offset
-                          : running_offsets.empty() ? kMaxInt
-                                                    : running_offsets.back();
-        if (RecordReplayIsEnteringFunction(bytecode_array, last_offset)) {
+        if (RecordReplayIsEnteringFunction(bytecode_array, bytecode_offset)) {
           continue;
         }
         if (!RecordReplayAbortLocation(bytecode_array, bytecode_offset,
-                                       may_be_behind, location)) {
+                                       location)) {
           return;
         }
       }
@@ -4483,8 +4393,6 @@ struct RecordReplayAbortMapping {
   size_t sites_before_abort = 0;
   // The recording aborted where a loop goes back to its start.
   bool at_loop_end = false;
-  // The recording's frame can have been past the abort location.
-  bool may_be_behind = false;
 };
 
 // Finds the bytecode a recording aborted at among the instrumentation sites of
@@ -4546,8 +4454,6 @@ static bool RecordReplayMapAbortLocation(Isolate* isolate,
   Bytecode abort_bytecode = interpreter::Bytecodes::FromByte(
       static_cast<uint8_t>(location >> (kRecordReplayAbortLocationIndexBits +
                                         kRecordReplayAbortLocationHashBits)));
-  mapping->may_be_behind =
-      (location & kRecordReplayAbortLocationMayBeBehind) != 0;
 
   std::vector<uint8_t> frame_bytes(
       reinterpret_cast<const uint8_t*>(
@@ -4662,14 +4568,6 @@ extern void RecordReplayReachAbortPoint();
 // one below it. The recording got to every site ahead of that one: the frame
 // was entered, and the frames above it at the start of the watch returned
 // before the recording aborted in it.
-//
-// A location the recording's frame can have been past (see
-// RecordReplaySavedBytecodeOffsetMayBeBehind) is one a call of the frame
-// saved. With frames above it, the frame is at a call now, which saved its
-// own: the location is this call's or a later one's, and the recording got
-// past every site ahead of it. Ending at the first site after it is then
-// early at worst. As the innermost frame it can have saved the location
-// before the watch starts, which says nothing about what it got to since.
 static bool RecordReplayStartAbortWatch(Isolate* isolate, int frame_depth,
                                         uint64_t frame_location) {
   // Generating bytecode allocates, and a region with events disallowed can end
@@ -4704,9 +4602,7 @@ static bool RecordReplayStartAbortWatch(Isolate* isolate, int frame_depth,
   const auto& [shared, bytecode_array] = frames[depth - frame_depth];
   RecordReplayAbortMapping mapping;
   if (!RecordReplayMapAbortLocation(isolate, shared, bytecode_array,
-                                    frame_location, &mapping) ||
-      (mapping.may_be_behind &&
-       (depth == frame_depth || mapping.at_loop_end))) {
+                                    frame_location, &mapping)) {
     gRecordReplayAbortFrameUnplaced = true;
     return true;
   }
