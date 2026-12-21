@@ -1104,6 +1104,15 @@ static std::string ScriptNameToString(Handle<Script> script) {
 // within that script of the function which executed.
 static std::vector<uint64_t>* gProgressData;
 
+// How many RecordReplayScrubDivergentProgressScopes the main thread is in.
+static int gRecordReplayScrubProgressScopes;
+
+// Whether the main thread's progress counter can be taken back to an earlier
+// value, which makes its current one a value a replay doesn't keep either.
+bool RecordReplayProgressCanBeScrubbed() {
+  return gRecordReplayScrubProgressScopes > 0;
+}
+
 RecordReplayScrubDivergentProgressScope::
     RecordReplayScrubDivergentProgressScope()
     : active_(false), start_progress_(0), start_data_size_(0) {
@@ -1111,6 +1120,7 @@ RecordReplayScrubDivergentProgressScope::
   if (!recordreplay::AreEventsDisallowed()) return;
   if (recordreplay::HasDivergedFromRecording()) return;
   active_ = true;
+  gRecordReplayScrubProgressScopes++;
   start_progress_ = *gProgressCounter;
   start_data_size_ = gProgressData ? gProgressData->size() : 0;
 }
@@ -1118,6 +1128,7 @@ RecordReplayScrubDivergentProgressScope::
 RecordReplayScrubDivergentProgressScope::
     ~RecordReplayScrubDivergentProgressScope() {
   if (!active_) return;
+  gRecordReplayScrubProgressScopes--;
   if (recordreplay::HasDivergedFromRecording()) return;
   if (start_progress_ >= *gProgressCounter) return;
   // [RUN-1988] Divergent path advanced PC via instrumented user code.

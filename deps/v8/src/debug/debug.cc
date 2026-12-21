@@ -4616,6 +4616,13 @@ static bool RecordReplayGetFrameFunctions(
   return RecordReplayGetOptimizedFrameFunctions(isolate, frame, functions);
 }
 
+// The depths the driver takes for a main thread whose frames aren't known (see
+// RecordReplayFinishRecordingBeforeAbort in its API).
+static const int kRecordReplayAbortProgressUnknown = -1;
+static const int kRecordReplayAbortFramesUnknown = -2;
+
+extern bool RecordReplayProgressCanBeScrubbed();
+
 #if V8_ENABLE_WEBASSEMBLY
 // Whether a frame is a wasm function's or belongs to a call into or out of
 // wasm. The wrapper compiled for an exported function has a stub's frame.
@@ -4648,8 +4655,24 @@ static bool RecordReplayIsWasmFrame(StackFrame* frame) {
 // driver records and replays (RecordReplayFinishRecordingBeforeAbort): how many
 // frames RecordReplayCountStackFramesCallback counts, and the location of the
 // innermost of them (see RecordReplayAbortLocation). The depth is zero when
-// there are no such frames, and negative when they aren't known, which ends
-// the recording at its last checkpoint instead.
+// there are no such frames, and negative when they aren't known.
+//
+// The thread's progress counter is the driver's to read, and it is the last
+// value the program reached wherever the thread is: every tier increments it
+// in memory. So when only the frames aren't known the depth is
+// kRecordReplayAbortFramesUnknown, and a replay ends where its counter
+// reaches that value. That is ahead of the abort, at the last progress
+// increment before it, and nothing the recording didn't do has run by then.
+// The frames on the stack there were on the recording's stack at that
+// progress, though some can have returned before it aborted.
+//
+// The counter isn't such a value inside a
+// RecordReplayScrubDivergentProgressScope, which takes it back at its end, in
+// a replay as well: a replay would reach the value the recording aborted with
+// and leave it again, without ending there. The depth is then
+// kRecordReplayAbortProgressUnknown, which ends the recording at its last
+// checkpoint. So it is during a GC: the heap is being collected, and nothing
+// shows that the recording can be finished from in there.
 //
 // A frame which is still entering its function isn't one of them, and the
 // location is its caller's, at the call. A baseline frame has the same offset
@@ -4677,12 +4700,11 @@ static bool RecordReplayIsWasmFrame(StackFrame* frame) {
 // point. Without the frame, the replay ends where the function increments the
 // counter, right after what ran out of memory.
 //
-// They aren't known during a GC, which moves the objects a stack walk reads,
-// and with optimized code on the stack at a call it doesn't describe its
-// frames for. Reporting the frames below that one instead would let a replay
-// run the rest of the optimized function, and lines the recording never
-// reached would be in it. Recovering such a frame's position needs the code's
-// source positions, which this doesn't read yet.
+// The frames aren't known with optimized code on the stack at a call it
+// doesn't describe its frames for. Reporting the frames below that one instead
+// would let a replay run the rest of the optimized function, and lines the
+// recording never reached would be in it. Recovering such a frame's position
+// needs the code's source positions, which this doesn't read yet.
 //
 // They aren't known with anything of wasm on the stack either: a wasm
 // function's frame, a frame of the stubs and wrappers which call into and out
@@ -4693,7 +4715,8 @@ static bool RecordReplayIsWasmFrame(StackFrame* frame) {
 // return into it or from the call which ran out of memory in it, it goes on
 // until it calls JavaScript or returns, however long that takes and whatever
 // it allocates. Wasm code which is debugged has frames and sites the watch for
-// an abort point doesn't look at.
+// an abort point doesn't look at. Its progress increments are as good as any,
+// and the last one before the abort can be one of them.
 //
 // An interpreted frame has saved the offset of the bytecode it is running:
 // its handler saves it ahead of every call it makes, the one of an allocation
@@ -4708,11 +4731,13 @@ static bool RecordReplayIsWasmFrame(StackFrame* frame) {
 // The heap is out of memory here, so nothing in this allocates on it.
 void RecordReplayGetAbortFrame(Isolate* isolate, int* depth,
                                uint64_t* location) {
-  *depth = -1;
+  *depth = kRecordReplayAbortProgressUnknown;
   *location = 0;
-  if (isolate->heap()->gc_state() != Heap::NOT_IN_GC) {
+  if (isolate->heap()->gc_state() != Heap::NOT_IN_GC ||
+      RecordReplayProgressCanBeScrubbed()) {
     return;
   }
+  *depth = kRecordReplayAbortFramesUnknown;
 
   DisallowGarbageCollection no_gc;
   int count = 0;

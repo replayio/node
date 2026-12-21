@@ -265,8 +265,9 @@ void i::V8::FatalProcessOutOfMemory(i::Isolate* i_isolate, const char* location,
   gCrashReason = location;
   // Running out of memory ends the program as it would without recording, and
   // the recording ends here rather than being lost to a crash: where the main
-  // thread is, if that is the thread out of heap and its frames are known, and
-  // at the recording's last checkpoint otherwise.
+  // thread is, if that is the thread out of heap and its frames are known,
+  // where its progress counter last got if only that is, and at the
+  // recording's last checkpoint otherwise.
   //
   // Finishing the recording can run out of memory itself, which gets here
   // again. The driver is then left alone, and the abort goes ahead.
