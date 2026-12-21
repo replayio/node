@@ -4384,17 +4384,30 @@ size_t RecordReplayCountStackFramesCallback() {
 // the main thread, with events disallowed or from Replay's own scripts, and a
 // streamed one (RecordReplayStreamingFlags). node streams no scripts, and
 // this assumes that it first compiles none of a program's scripts in one of
-// the other ways, which nothing checks. An embedder which streams scripts
-// would count frames here which the driver's instrumentation never saw, and
-// has to go by what the script was compiled with instead.
+// the other ways, which nothing checks. Off the main thread that is the lazy
+// compile dispatcher and the tasks of a parallel compile, both of which node
+// leaves off. An embedder which streams scripts would count frames here which
+// the driver's instrumentation never saw, and has to go by what the script
+// was compiled with instead.
 static bool RecordReplayIsInstrumentedFunction(
     Tagged<SharedFunctionInfo> shared) {
   // See GetStackLocation.
   if (!shared->StartPosition() && !shared->EndPosition()) {
     return false;
   }
-  Tagged<Script> script = Cast<Script>(shared->script());
-  return script->id() && !RecordReplayIgnoreScript(script);
+  return RecordReplayCountsJavaScriptFrame(Cast<Script>(shared->script()));
+}
+
+// Whether the frame of a wasm function is on any of the isolate's stacks.
+static bool RecordReplayHasWasmFrame(Isolate* isolate) {
+#if V8_ENABLE_WEBASSEMBLY
+  for (StackFrameIterator it(isolate); !it.done(); it.Advance()) {
+    if (it.frame()->type() == StackFrame::WASM) {
+      return true;
+    }
+  }
+#endif  // V8_ENABLE_WEBASSEMBLY
+  return false;
 }
 
 // Where a frame is in a function's bytecode, in a form a recording and its
@@ -4647,6 +4660,15 @@ static bool RecordReplayGetFrameFunctions(
 // reached would be in it. Recovering such a frame's position needs the code's
 // source positions, which this doesn't read yet.
 //
+// Neither are they known with a wasm function's frame on the stack. A
+// recording which debugs wasm has its functions advance the progress counter,
+// and a replay of it has their frames on the instrumentation's stack and
+// breakpoint sites in them, none of which the watch for an abort point looks
+// at: it would report the sites which follow what ran out of memory in a wasm
+// function, and it counts frames without the wasm ones. A recording which
+// doesn't debug wasm could say where its JavaScript frames are, but ends at
+// its last checkpoint as well, so that there is one rule for wasm.
+//
 // An interpreted frame has saved the offset of the bytecode it is running:
 // its handler saves it ahead of every call it makes, the one of an allocation
 // which doesn't fit included (see RecordReplaySaveBytecodeOffset in
@@ -4662,7 +4684,8 @@ void RecordReplayGetAbortFrame(Isolate* isolate, int* depth,
                                uint64_t* location) {
   *depth = -1;
   *location = 0;
-  if (isolate->heap()->gc_state() != Heap::NOT_IN_GC) {
+  if (isolate->heap()->gc_state() != Heap::NOT_IN_GC ||
+      RecordReplayHasWasmFrame(isolate)) {
     return;
   }
 
@@ -5535,6 +5558,43 @@ static InternalCommandCallback gInternalCommandCallbacks[] = {
 // Function to invoke on command callbacks which we don't have a C++ implementation for.
 static Eternal<Value>* gCommandCallback;
 
+// A replay can end with an exception set and on its way to its handler: at an
+// event the recording didn't get to between a throw and its handler, or where
+// a throw past the abort point was made with events disallowed, which ends the
+// replay once they are allowed again. A pause at the final checkpoint then has
+// the frames as the throw found them. Its commands run without the exception
+// and its message, which are put back afterwards and aren't reported to them:
+// the recording never threw it.
+//
+// Only a replay which watches for its abort point or ended at it gets here
+// with an exception, and commands are handled as they are everywhere else.
+class V8_NODISCARD RecordReplayAbortPointExceptionScope {
+ public:
+  explicit RecordReplayAbortPointExceptionScope(Isolate* isolate)
+      : isolate_(isolate) {
+    if (!gRecordReplayAbortWatch.load(std::memory_order_relaxed) ||
+        !isolate->has_exception() || isolate->is_execution_terminating()) {
+      return;
+    }
+    exception_ = Handle<Object>(isolate->exception(), isolate);
+    message_ = Handle<Object>(isolate->pending_message(), isolate);
+    isolate->clear_internal_exception();
+    isolate->clear_pending_message();
+  }
+
+  ~RecordReplayAbortPointExceptionScope() {
+    if (!exception_.is_null()) {
+      isolate_->set_exception(*exception_);
+      isolate_->set_pending_message(*message_);
+    }
+  }
+
+ private:
+  Isolate* isolate_;
+  Handle<Object> exception_;
+  Handle<Object> message_;
+};
+
 char* CommandCallback(const char* command, const char* params) {
   CHECK(IsMainThread());
   replayio::AutoDisallowEvents disallow;
@@ -5546,17 +5606,7 @@ char* CommandCallback(const char* command, const char* params) {
 
   HandleScope scope(isolate);
 
-  // A replay can end with an exception set and on its way to its handler: at
-  // an event the recording didn't get to between a throw and its handler, or
-  // where a throw past the abort point was made with events disallowed, which
-  // ends the replay once they are allowed again. A pause at the final
-  // checkpoint then has the frames as the throw found them. Its commands run
-  // without the exception, which is put back afterwards and isn't reported to
-  // them: the recording never threw it.
-  std::optional<Isolate::ExceptionScope> exception_scope;
-  if (isolate->has_exception() && !isolate->is_execution_terminating()) {
-    exception_scope.emplace(isolate);
-  }
+  RecordReplayAbortPointExceptionScope exception_scope(isolate);
 
   Handle<Object> undefined = isolate->factory()->undefined_value();
   Handle<String> paramsStr = CStringToHandle(isolate, params);
