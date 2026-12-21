@@ -5049,22 +5049,11 @@ static bool RecordReplayIsStopSite(const char* kind) {
   return !strcmp(kind, "breakpoint") || !strcmp(kind, "exit");
 }
 
-// What a recording's abort location comes to in the bytecode of the replaying
-// frame which is at it.
-struct RecordReplayAbortMapping {
-  // The offsets of the breakpoint and exit sites in the frame's bytecode.
-  std::vector<int> stop_sites;
-  // How many of them are ahead of the bytecode the recording aborted at.
-  size_t sites_before_abort = 0;
-  // The recording aborted where a loop goes back to its start.
-  bool at_loop_end = false;
-};
-
 // Finds the bytecode a recording aborted at among the instrumentation sites of
 // a replaying frame's bytecode, given the abort location and the frame's
-// function and bytecode. The replay ends at the first breakpoint or exit site
-// the frame reaches after that bytecode. Fails if the bytecode can't be placed
-// among them for certain.
+// function and bytecode, and gives the offset of the first breakpoint or exit
+// site after that bytecode, which is where the replay ends when the frame
+// reaches it. Fails if the bytecode can't be placed among them for certain.
 //
 // A recording's bytecode and a replay's are written from the same operations
 // apart from where their variables are, and a replay's has its sites between
@@ -5080,7 +5069,8 @@ struct RecordReplayAbortMapping {
 //   abort location's operation are the ones the frame has ahead of whatever
 //   it runs in that operation's place, and all the later ones come after it.
 // Counting the sites is then enough to tell the two groups apart in the
-// frame's bytecode, whose offsets are different.
+// frame's bytecode, whose offsets are different: the later ones start at the
+// offset given, which is past every site when there are none.
 //
 // Within a frame, bytecode only goes back to an earlier offset through a
 // JumpLoop, and the bytecode ahead of every JumpLoop increments the progress
@@ -5094,7 +5084,8 @@ struct RecordReplayAbortMapping {
 // iteration, with lower offsets. The progress the recording aborted at is the
 // one that increment made, or a later one from code an interrupt ran inside of
 // it. Either way the watch starts after the frame got to the increment, so the
-// first site the frame reaches is past the abort location whichever it is.
+// first site the frame reaches is past the abort location whichever it is,
+// and the offset given is zero.
 //
 // The replay can end later than at the abort location: everything the
 // bytecode's operation does runs, and so does what follows it up to the next
@@ -5104,7 +5095,7 @@ static bool RecordReplayMapAbortLocation(Isolate* isolate,
                                          Handle<SharedFunctionInfo> shared,
                                          Handle<BytecodeArray> frame_bytecode,
                                          uint64_t location,
-                                         RecordReplayAbortMapping* mapping) {
+                                         int* first_later_site) {
   using interpreter::Bytecode;
   using interpreter::RecordReplayBytecodeLog;
   replayio::AutoDisallowEvents disallow("RecordReplayMapAbortLocation");
@@ -5116,6 +5107,7 @@ static bool RecordReplayMapAbortLocation(Isolate* isolate,
       ((uint64_t{1} << kRecordReplayAbortLocationHashBits) - 1);
 
   std::vector<int> frame_sites;
+  std::vector<int> stop_sites;
   bool block_coverage = false;
   for (interpreter::BytecodeArrayIterator it(frame_bytecode); !it.done();
        it.Advance()) {
@@ -5129,7 +5121,7 @@ static bool RecordReplayMapAbortLocation(Isolate* isolate,
     }
     frame_sites.push_back(it.GetConstantPoolIndexOperand(0));
     if (RecordReplayIsStopSite(InstrumentationSiteKind(frame_sites.back()))) {
-      mapping->stop_sites.push_back(it.current_offset());
+      stop_sites.push_back(it.current_offset());
     }
   }
 
@@ -5156,12 +5148,13 @@ static bool RecordReplayMapAbortLocation(Isolate* isolate,
       hash.value() != bytecode_hash) {
     return false;
   }
-  mapping->at_loop_end =
+  bool at_loop_end =
       generated[abort_index] == Bytecode::kJumpLoop ||
       (generated[abort_index] ==
            Bytecode::kRecordReplayIncExecutionProgressCounter &&
        abort_index + 1 < generated.size() &&
        generated[abort_index + 1] == Bytecode::kJumpLoop);
+  size_t sites_before_abort = 0;
 
   RecordReplayBytecodeLog with_sites;
   if (!RecordReplayGenerateBytecode(
@@ -5181,31 +5174,36 @@ static bool RecordReplayMapAbortLocation(Isolate* isolate,
     }
     if (site.operations_before <= abort_operation &&
         RecordReplayIsStopSite(kind)) {
-      mapping->sites_before_abort++;
+      sites_before_abort++;
     }
   }
 
+  if (at_loop_end) {
+    *first_later_site = 0;
+  } else if (sites_before_abort < stop_sites.size()) {
+    *first_later_site = stop_sites[sites_before_abort];
+  } else {
+    *first_later_site = kMaxInt;
+  }
   return true;
 }
 
 // Set while replaying once the main thread has reached the progress its
 // recording aborted at (see RecordReplayGetAbortFrame). Instrumentation sites
-// then look for the first one the recording didn't reach.
+// then look for the first one the recording didn't reach, and every throw is
+// reported to the driver (see Runtime_UnwindAndFindExceptionHandler).
 //
 // Compiler threads read it while they build graphs, to keep the sites which
 // code compiled without instrumentation enabled leaves out. A job which read
 // it before it was set is discarded by the deoptimization that follows.
 std::atomic<bool> gRecordReplayAbortWatch;
 static int gRecordReplayAbortFrameDepth;
-// The abort point's frame is on the stack, and where in it the recording
-// aborted isn't known.
-static bool gRecordReplayAbortFrameUnplaced;
-// See RecordReplayMapAbortLocation. Set while watching a frame of a function
-// with bytecode.
-static RecordReplayAbortMapping* gRecordReplayAbortMapping;
-// The position the recording aborted at in the abort point's frame, when that
-// is a wasm function's (see RecordReplayWasmAbortLocation).
-static std::optional<int> gRecordReplayAbortWasmPosition;
+// The offset of the first site of the abort point's frame which the recording
+// didn't get to, which is zero when where the recording aborted in the frame
+// isn't known. It is an offset in the frame's bytecode (see
+// RecordReplayMapAbortLocation), or for a wasm function's frame a position in
+// the module's bytes (see RecordReplayWasmAbortLocation).
+static int gRecordReplayAbortSiteOffset;
 
 extern bool gRecordReplayInstrumentationEnabled;
 extern void RecordReplayUpdateWasmCallsInstrumentation();
@@ -5275,26 +5273,24 @@ static bool RecordReplayStartAbortWatch(Isolate* isolate, int frame_depth,
   const Frame& frame = frames[depth - frame_depth];
 #if V8_ENABLE_WEBASSEMBLY
   if (frame_location & kRecordReplayAbortLocationWasm) {
+    // A wasm frame's sites are at its instructions' positions, so the first
+    // one the recording didn't get to is the first one past its position. A
+    // frame whose position the recording didn't have
+    // (kRecordReplayNoWasmPosition) is past it at every site.
     int function_index = static_cast<int>((frame_location >> 32) & 0x7fffffff);
-    if (frame.wasm_function_index != function_index) {
-      gRecordReplayAbortFrameUnplaced = true;
-      return true;
-    }
-    // A frame whose position the recording didn't have is past it at every
-    // site, as an unplaced one is.
-    gRecordReplayAbortWasmPosition = static_cast<int32_t>(frame_location);
+    gRecordReplayAbortSiteOffset =
+        frame.wasm_function_index == function_index
+            ? static_cast<int32_t>(frame_location) + 1
+            : 0;
     return true;
   }
 #endif  // V8_ENABLE_WEBASSEMBLY
-  RecordReplayAbortMapping mapping;
   if (frame.wasm_function_index >= 0 ||
       !RecordReplayMapAbortLocation(isolate, frame.shared,
                                     frame.bytecode_array, frame_location,
-                                    &mapping)) {
-    gRecordReplayAbortFrameUnplaced = true;
-    return true;
+                                    &gRecordReplayAbortSiteOffset)) {
+    gRecordReplayAbortSiteOffset = 0;
   }
-  gRecordReplayAbortMapping = new RecordReplayAbortMapping(std::move(mapping));
   return true;
 }
 
@@ -5305,10 +5301,6 @@ void RecordReplayAbortWatchCallback(size_t frame_depth,
                                     uint64_t frame_location) {
   CHECK(IsMainThread() && recordreplay::IsReplaying());
   Isolate* isolate = Isolate::Current();
-  delete gRecordReplayAbortMapping;
-  gRecordReplayAbortMapping = nullptr;
-  gRecordReplayAbortWasmPosition.reset();
-  gRecordReplayAbortFrameUnplaced = false;
   gRecordReplayAbortFrameDepth = static_cast<int>(frame_depth);
 
   // Without frames only the driver ends the replay, at the main thread's next
@@ -5332,8 +5324,8 @@ void RecordReplayAbortWatchCallback(size_t frame_depth,
 }
 
 // Whether the innermost frame RecordReplayCountStackFramesCallback counts is
-// past the abort point, given that it is at a breakpoint or exit site or has
-// a throw above it: it is below the abort point's frame, which has returned
+// past the abort point, given that it is at a breakpoint or exit site: it is
+// below the abort point's frame, which has returned
 // then, or it is that frame at a site the recording didn't get to
 // (RecordReplayMapAbortLocation), which is any of its sites when it is
 // unplaced.
@@ -5356,10 +5348,10 @@ void RecordReplayAbortWatchCallback(size_t frame_depth,
 // function's bytes. Wasm only branches backward to the start of a loop, which
 // increments the counter, as does a handler that catches. So the first site
 // the frame reaches with a higher position is the first one the recording
-// didn't get to. With a throw above it the frame is at the call which threw:
-// when that is in the instruction the recording aborted in, the replay threw
-// where its recording ran out of memory.
-bool RecordReplayIsPastAbortPoint(Isolate* isolate, bool at_throw) {
+// didn't get to. A trap or a throw ends the replay like any other throw
+// during the watch, where it is reported to the driver (see
+// Runtime_UnwindAndFindExceptionHandler).
+bool RecordReplayIsPastAbortPoint(Isolate* isolate) {
   // Without frames only the driver ends the replay.
   if (!IsMainThread() || recordreplay::HasDivergedFromRecording() ||
       !gRecordReplayAbortFrameDepth) {
@@ -5367,16 +5359,10 @@ bool RecordReplayIsPastAbortPoint(Isolate* isolate, bool at_throw) {
   }
 
   // The frames RecordReplayCountStackFramesCallback counts, and where the
-  // innermost of them is. That frame is on top at a site, and a throw can have
-  // frames above it which aren't counted, of builtins and of node's own
-  // scripts.
-  //
-  // Nothing here allocates on the heap: a throw asks this while the exception
-  // it is about to store is in no handle.
+  // innermost of them is, which is the frame at the site.
   DisallowGarbageCollection no_gc;
   int depth = 0;
-  int bytecode_offset = 0;
-  std::optional<int> wasm_position;
+  int site_offset = 0;
   std::vector<std::pair<Tagged<SharedFunctionInfo>, int>> functions;
   size_t hidden_wasm_frames = RecordReplayHiddenWasmFrames();
   for (StackFrameIterator it(isolate); !it.done(); it.Advance()) {
@@ -5387,7 +5373,7 @@ bool RecordReplayIsPastAbortPoint(Isolate* isolate, bool at_throw) {
       }
 #if V8_ENABLE_WEBASSEMBLY
       if (!depth) {
-        wasm_position = WasmFrame::cast(it.frame())->generated_code_offset();
+        site_offset = WasmFrame::cast(it.frame())->generated_code_offset();
       }
 #endif  // V8_ENABLE_WEBASSEMBLY
       depth++;
@@ -5407,83 +5393,15 @@ bool RecordReplayIsPastAbortPoint(Isolate* isolate, bool at_throw) {
         continue;
       }
       if (!depth) {
-        bytecode_offset = offset;
+        site_offset = offset;
       }
       depth++;
     }
   }
 
-  if (gRecordReplayAbortFrameUnplaced) {
-    return depth <= gRecordReplayAbortFrameDepth;
-  }
-  if (depth != gRecordReplayAbortFrameDepth) {
-    return depth < gRecordReplayAbortFrameDepth;
-  }
-  if (gRecordReplayAbortWasmPosition) {
-    if (!wasm_position) {
-      return true;
-    }
-    return at_throw ? *wasm_position >= *gRecordReplayAbortWasmPosition
-                    : *wasm_position > *gRecordReplayAbortWasmPosition;
-  }
-  if (!gRecordReplayAbortMapping) {
-    return false;
-  }
-  if (wasm_position) {
-    return true;
-  }
-
-  const RecordReplayAbortMapping& mapping = *gRecordReplayAbortMapping;
-  if (mapping.at_loop_end) {
-    return true;
-  }
-  size_t sites_before = std::lower_bound(mapping.stop_sites.begin(),
-                                         mapping.stop_sites.end(),
-                                         bytecode_offset) -
-                        mapping.stop_sites.begin();
-  return sites_before >= mapping.sites_before_abort;
-}
-
-// Ends the replay at a throw the recording didn't get to: the bytecode it ran
-// out of memory in can go on to throw in a replay, which has the memory to
-// make the error. Called for every throw while watching for the abort point.
-//
-// A throw is past the abort point by where the abort point's frame is, as a
-// site is: once that frame has passed the last site ahead of the bytecode the
-// recording aborted at, nothing separates what ran before that bytecode from
-// what runs after it. A throw the recording did get to is from a frame above
-// that one, which was entered before the watch started, or has that frame
-// innermost while it is at an earlier site. The latter is thrown and caught
-// above the frame, by a builtin or by one of node's own scripts: a handler in
-// the frame or below it leaves the bytecode the frame is at behind.
-//
-// This ends the replay early for one throw the recording got to. That one has
-// the abort point's frame innermost and past its last site ahead of the abort,
-// and is caught above the frame, which then ran on to the bytecode it aborted
-// at. Telling it from a throw by that bytecode needs the frame's position
-// between two sites, which the mapping doesn't have. What the replay leaves
-// out is the rest of what the frame did within one step, none of which is a
-// point: the frame's last step is the same either way.
-//
-// Most throws would end the replay without this, at the progress increment of
-// the bookmark the driver makes for an exception which is reported to it, or
-// at the assertion Isolate::set_exception makes in a recording which has its
-// assertions on. Runtime_UnwindAndFindExceptionHandler doesn't report a throw
-// at the progress of the last one it reported, though, which it takes for the
-// same exception unwinding further. Such a throw would go on to unwind the
-// abort point's frame, which the final checkpoint then unwinds again.
-void RecordReplayCheckAbortWatchAtThrow(Isolate* isolate) {
-  if (RecordReplayIsPastAbortPoint(isolate, true)) {
-    RecordReplayReachAbortPoint();
-  }
-}
-
-// Ends the replay at a breakpoint or exit site the recording didn't reach
-// before it aborted.
-void RecordReplayCheckAbortWatchAtSite(Isolate* isolate) {
-  if (RecordReplayIsPastAbortPoint(isolate, false)) {
-    RecordReplayReachAbortPoint();
-  }
+  return depth < gRecordReplayAbortFrameDepth ||
+         (depth == gRecordReplayAbortFrameDepth &&
+          site_offset >= gRecordReplayAbortSiteOffset);
 }
 
 static Handle<Object> RecordReplayGetFunctionsInRange(Isolate* isolate,
@@ -5827,10 +5745,11 @@ static InternalCommandCallback gInternalCommandCallbacks[] = {
 // Function to invoke on command callbacks which we don't have a C++ implementation for.
 static Eternal<Value>* gCommandCallback;
 
-// A replay can end with an exception set and on its way to its handler: at an
-// event the recording didn't get to between a throw and its handler, or where
-// a throw past the abort point was made with events disallowed, which ends the
-// replay once they are allowed again. A pause at the final checkpoint then has
+// A replay can end with an exception set and on its way to its handler, at an
+// event the recording didn't get to between a throw and its handler: the
+// assertion Isolate::set_exception makes, or one in a region with events
+// disallowed, which ends the replay once they are allowed again. A pause at
+// the final checkpoint then has
 // the frames as the throw found them. Its commands run without the exception
 // and its message, which are put back afterwards and aren't reported to them:
 // the recording never threw it.

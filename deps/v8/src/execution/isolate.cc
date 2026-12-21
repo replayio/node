@@ -2550,9 +2550,6 @@ DirectHandle<JSMessageObject> Isolate::CreateMessageOrAbort(
   return message_obj;
 }
 
-extern std::atomic<bool> gRecordReplayAbortWatch;
-extern void RecordReplayCheckAbortWatchAtThrow(Isolate* isolate);
-
 Tagged<Object> Isolate::Throw(Tagged<Object> raw_exception,
                               MessageLocation* location) {
   if (has_exception()) {
@@ -2563,9 +2560,6 @@ Tagged<Object> Isolate::Throw(Tagged<Object> raw_exception,
     // exception instead. Any other kind of exception is unexpected.
     DCHECK(IsTerminationException(exception()));
     return ReadOnlyRoots(heap()).exception();
-  }
-  if (V8_UNLIKELY(gRecordReplayAbortWatch.load(std::memory_order_relaxed))) {
-    RecordReplayCheckAbortWatchAtThrow(this);
   }
   DCHECK_IMPLIES(IsHole(raw_exception),
                  raw_exception == ReadOnlyRoots{this}.termination_exception());
@@ -2672,9 +2666,6 @@ Tagged<Object> Isolate::Throw(Tagged<Object> raw_exception,
 
 Tagged<Object> Isolate::ReThrow(Tagged<Object> exception) {
   DCHECK(!has_exception());
-  if (V8_UNLIKELY(gRecordReplayAbortWatch.load(std::memory_order_relaxed))) {
-    RecordReplayCheckAbortWatchAtThrow(this);
-  }
 
   // Set the exception being re-thrown.
   set_exception(exception);
@@ -2685,12 +2676,6 @@ Tagged<Object> Isolate::ReThrow(Tagged<Object> exception,
                                 Tagged<Object> message) {
   DCHECK(!has_exception());
   DCHECK(!has_pending_message());
-  // Ahead of the message, which a replay that ends here doesn't have set.
-  // ReThrow asks again, which during the watch costs one more walk of a stack
-  // that hasn't changed.
-  if (V8_UNLIKELY(gRecordReplayAbortWatch.load(std::memory_order_relaxed))) {
-    RecordReplayCheckAbortWatchAtThrow(this);
-  }
 
   set_pending_message(message);
   return ReThrow(exception);

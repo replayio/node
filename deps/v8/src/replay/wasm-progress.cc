@@ -24,7 +24,8 @@ extern void RecordReplayOnTargetProgressReached();
 extern bool gRecordReplayInstrumentationEnabled;
 extern bool gRecordReplayWasmCallsInstrumentation;
 extern std::atomic<bool> gRecordReplayAbortWatch;
-extern void RecordReplayCheckAbortWatchAtSite(Isolate* isolate);
+extern bool RecordReplayIsPastAbortPoint(Isolate* isolate);
+extern void RecordReplayReachAbortPoint();
 extern void RecordReplayInstrument(const char* kind, const char* function,
                                    int function_index);
 extern bool RecordReplayIgnoreScriptByURL(const char* url);
@@ -74,8 +75,9 @@ bool InstrumentationEnabled() {
 // before it aborted, as the sites of bytecode do (see CheckAbortWatch in
 // runtime-debug.cc). The frame at the site is on top of the stack.
 void CheckAbortWatch(Isolate* isolate) {
-  if (V8_UNLIKELY(gRecordReplayAbortWatch.load(std::memory_order_relaxed))) {
-    RecordReplayCheckAbortWatchAtSite(isolate);
+  if (V8_UNLIKELY(gRecordReplayAbortWatch.load(std::memory_order_relaxed)) &&
+      RecordReplayIsPastAbortPoint(isolate)) {
+    RecordReplayReachAbortPoint();
   }
 }
 
