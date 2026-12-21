@@ -4180,6 +4180,15 @@ static bool RecordReplayGetOptimizedFrameFunctions(
 // one a program can observe (a setter, a proxy), which advances the progress
 // and ends the replay first.
 //
+// The recording never made that store: it ran out of memory in what the return
+// does once the function's exit site is behind it, such as the tiering its
+// interrupt budget check starts. Only a pause at the replay's final unwind
+// shows the difference. A replay could end right after that exit site instead
+// of at the caller's next site, when the abort location is a Return past it:
+// the function's frame is popped by then, so the unwind would start in the
+// caller ahead of the store. A baseline frame, which is left out here, would
+// need its return told apart from its entry for the same.
+//
 // The thread of an entering frame has the progress its caller had there, and
 // a replay which got that frame's depth would watch from the caller on, one
 // frame below it, and take the caller's next site for one past the abort
