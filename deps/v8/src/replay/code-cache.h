@@ -36,7 +36,7 @@ namespace replayio {
 // from its recording.
 bool AreCodeCachesRecorded();
 
-// Takes the place of CodeSerializer::Serialize.
+// Takes the place of CodeSerializer::Serialize when recording or replaying.
 ScriptCompiler::CachedData* RecordReplaySerializeCodeCache(
     internal::Isolate* isolate,
     internal::Handle<internal::SharedFunctionInfo> info);

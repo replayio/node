@@ -51,7 +51,7 @@ CodeSerializer::CodeSerializer(Isolate* isolate, uint32_t source_hash)
 // static
 ScriptCompiler::CachedData* CodeSerializer::Serialize(
     Isolate* isolate, Handle<SharedFunctionInfo> info) {
-  if (replayio::AreCodeCachesRecorded()) {
+  if (recordreplay::IsRecordingOrReplaying()) {
     return replayio::RecordReplaySerializeCodeCache(isolate, info);
   }
   return SerializeWithoutRecordReplay(isolate, info);
