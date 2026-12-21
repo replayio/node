@@ -3969,6 +3969,18 @@ size_t RecordReplayCountStackFramesCallback() {
 }
 
 // Whether RecordReplayCountStackFramesCallback counts the function's frames.
+//
+// This goes by the script's URL, as that callback does, and the frames counted
+// are taken for the ones which run instrumented bytecode: they increment the
+// progress counter on entry and have sites. That is what a script is compiled
+// with unless something other than its URL turns it off (see
+// SetRecordReplayFlags and Script::record_replay_instrumented): a compile off
+// the main thread, with events disallowed or from Replay's own scripts, and a
+// streamed one (RecordReplayStreamingFlags). node streams no scripts, and
+// this assumes that it first compiles none of a program's scripts in one of
+// the other ways, which nothing checks. An embedder which streams scripts
+// would count frames here which the driver's instrumentation never saw, and
+// has to go by what the script was compiled with instead.
 static bool RecordReplayIsInstrumentedFunction(
     Tagged<SharedFunctionInfo> shared) {
   // See GetStackLocation.
@@ -4166,6 +4178,29 @@ static bool RecordReplayGetOptimizedFrameFunctions(
   return true;
 }
 
+// Gives the functions with a frame in a JavaScript frame, innermost first, each
+// with its bytecode offset, without allocating on the heap as
+// JavaScriptFrame::Summarize can. Fails for optimized code which doesn't
+// describe its frames where it is.
+static bool RecordReplayGetFrameFunctions(
+    Isolate* isolate, JavaScriptFrame* frame,
+    std::vector<std::pair<Tagged<SharedFunctionInfo>, int>>* functions) {
+  functions->clear();
+  if (frame->is_unoptimized_js()) {
+    functions->push_back(
+        {frame->function()->shared(),
+         static_cast<UnoptimizedJSFrame*>(frame)->GetBytecodeOffset()});
+    return true;
+  }
+  if (!frame->is_optimized_js()) {
+    // A builtin's frame.
+    functions->push_back(
+        {frame->function()->shared(), kRecordReplayNoBytecodeOffset});
+    return true;
+  }
+  return RecordReplayGetOptimizedFrameFunctions(isolate, frame, functions);
+}
+
 // Where the main thread is when it runs out of heap, as the abort point the
 // driver records and replays (RecordReplayFinishRecordingBeforeAbort): how many
 // frames RecordReplayCountStackFramesCallback counts, and the location of the
@@ -4229,18 +4264,7 @@ void RecordReplayGetAbortFrame(Isolate* isolate, int* depth,
   int count = 0;
   std::vector<std::pair<Tagged<SharedFunctionInfo>, int>> functions;
   for (JavaScriptStackFrameIterator it(isolate); !it.done(); it.Advance()) {
-    JavaScriptFrame* frame = it.frame();
-    functions.clear();
-    if (frame->is_unoptimized_js()) {
-      functions.push_back(
-          {frame->function()->shared(),
-           static_cast<UnoptimizedJSFrame*>(frame)->GetBytecodeOffset()});
-    } else if (!frame->is_optimized_js()) {
-      // A builtin's frame.
-      functions.push_back(
-          {frame->function()->shared(), kRecordReplayNoBytecodeOffset});
-    } else if (!RecordReplayGetOptimizedFrameFunctions(isolate, frame,
-                                                       &functions)) {
+    if (!RecordReplayGetFrameFunctions(isolate, it.frame(), &functions)) {
       return;
     }
     for (auto [shared, bytecode_offset] : functions) {
@@ -4678,10 +4702,40 @@ void RecordReplayAbortWatchCallback(size_t frame_depth,
 // A site reached with events disallowed counts as any other. The driver ends
 // the replay once they are allowed again (OnEventsAllowedWithAbortPoint).
 bool RecordReplayIsPastAbortPoint(Isolate* isolate) {
-  if (!IsMainThread() || recordreplay::HasDivergedFromRecording()) {
+  // Without frames only the driver ends the replay.
+  if (!IsMainThread() || recordreplay::HasDivergedFromRecording() ||
+      !gRecordReplayAbortFrameDepth) {
     return false;
   }
-  int depth = static_cast<int>(RecordReplayCountStackFramesCallback());
+
+  // The frames RecordReplayCountStackFramesCallback counts, and where the
+  // innermost of them is. That frame is on top at a site, and a throw can have
+  // frames above it which aren't counted, of builtins and of node's own
+  // scripts.
+  //
+  // Nothing here allocates on the heap: a throw asks this while the exception
+  // it is about to store is in no handle.
+  DisallowGarbageCollection no_gc;
+  int depth = 0;
+  int bytecode_offset = 0;
+  std::vector<std::pair<Tagged<SharedFunctionInfo>, int>> functions;
+  for (JavaScriptStackFrameIterator it(isolate); !it.done(); it.Advance()) {
+    if (!RecordReplayGetFrameFunctions(isolate, it.frame(), &functions)) {
+      // Optimized code which doesn't describe its frames here. Where the
+      // thread is can't be told, and the recording got at least this far.
+      return true;
+    }
+    for (auto [shared, offset] : functions) {
+      if (!RecordReplayIsInstrumentedFunction(shared)) {
+        continue;
+      }
+      if (!depth) {
+        bytecode_offset = offset;
+      }
+      depth++;
+    }
+  }
+
   if (gRecordReplayAbortFrameUnplaced) {
     return depth <= gRecordReplayAbortFrameDepth;
   }
@@ -4693,24 +4747,9 @@ bool RecordReplayIsPastAbortPoint(Isolate* isolate) {
   if (mapping.at_loop_end) {
     return true;
   }
-  HandleScope scope(isolate);
-  // The frame is on top at a site. A throw can have frames above it which
-  // aren't counted, of builtins and of node's own scripts.
-  int code_offset = -1;
-  for (JavaScriptStackFrameIterator it(isolate);
-       code_offset < 0 && !it.done(); it.Advance()) {
-    FrameSummaries summaries = it.frame()->Summarize();
-    for (int i = static_cast<int>(summaries.frames.size()) - 1; i >= 0; i--) {
-      const auto& js = summaries.frames[i].AsJavaScript();
-      if (RecordReplayIsInstrumentedFunction(js.function()->shared())) {
-        code_offset = js.code_offset();
-        break;
-      }
-    }
-  }
   size_t sites_before = std::lower_bound(mapping.stop_sites.begin(),
                                          mapping.stop_sites.end(),
-                                         code_offset) -
+                                         bytecode_offset) -
                         mapping.stop_sites.begin();
   return sites_before >= mapping.sites_before_abort;
 }
@@ -4736,13 +4775,13 @@ bool RecordReplayIsPastAbortPoint(Isolate* isolate) {
 // out is the rest of what the frame did within one step, none of which is a
 // point: the frame's last step is the same either way.
 //
-// Most throws end the replay without this, at the assertion
-// Isolate::set_exception makes or at the progress increment of the bookmark
-// the driver makes for an exception. Neither is there for every throw: a
-// recording can have its assertions off, and
-// Runtime_UnwindAndFindExceptionHandler doesn't report a throw at the progress
-// of the last one it reported, which it takes for the same exception
-// unwinding further.
+// Most throws would end the replay without this, at the progress increment of
+// the bookmark the driver makes for an exception which is reported to it, or
+// at the assertion Isolate::set_exception makes in a recording which has its
+// assertions on. Runtime_UnwindAndFindExceptionHandler doesn't report a throw
+// at the progress of the last one it reported, though, which it takes for the
+// same exception unwinding further. Such a throw would go on to unwind the
+// abort point's frame, which the final checkpoint then unwinds again.
 void RecordReplayCheckAbortWatchAtThrow(Isolate* isolate) {
   if (RecordReplayIsPastAbortPoint(isolate)) {
     RecordReplayReachAbortPoint();
@@ -5053,6 +5092,18 @@ char* CommandCallback(const char* command, const char* params) {
   EnsureIsolateContext(isolate, ssc);
 
   HandleScope scope(isolate);
+
+  // A replay can end with an exception set and on its way to its handler: at
+  // an event the recording didn't get to between a throw and its handler, or
+  // where a throw past the abort point was made with events disallowed, which
+  // ends the replay once they are allowed again. A pause at the final
+  // checkpoint then has the frames as the throw found them. Its commands run
+  // without the exception, which is put back afterwards and isn't reported to
+  // them: the recording never threw it.
+  std::optional<Isolate::ExceptionScope> exception_scope;
+  if (isolate->has_exception() && !isolate->is_execution_terminating()) {
+    exception_scope.emplace(isolate);
+  }
 
   Handle<Object> undefined = isolate->factory()->undefined_value();
   Handle<String> paramsStr = CStringToHandle(isolate, params);
