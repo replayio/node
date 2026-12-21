@@ -59,6 +59,10 @@ class V8_EXPORT_PRIVATE SourcePositionTableBuilder {
   void AddPosition(size_t code_offset, SourcePosition source_position,
                    bool is_statement, bool is_breakable = true);
 
+  // Replay: ends the last position added at a code offset. What follows has no
+  // position until one is added, and a lookup there finds an unknown one.
+  void RecordReplayEndPosition(size_t code_offset);
+
   template <typename IsolateT>
   EXPORT_TEMPLATE_DECLARE(V8_EXPORT_PRIVATE)
   Handle<TrustedByteArray> ToSourcePositionTable(IsolateT* isolate);

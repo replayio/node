@@ -176,6 +176,12 @@ void SourcePositionTableBuilder::AddPosition(size_t code_offset,
   AddEntry({offset, source_position.raw(), is_statement, is_breakable});
 }
 
+void SourcePositionTableBuilder::RecordReplayEndPosition(size_t code_offset) {
+  if (Omit()) return;
+  AddEntry({static_cast<int>(code_offset), SourcePosition::Unknown().raw(),
+            false, false});
+}
+
 V8_INLINE void SourcePositionTableBuilder::AddEntry(
     const PositionTableEntry& entry) {
   PositionTableEntry tmp(entry);

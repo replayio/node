@@ -12200,9 +12200,20 @@ uint64_t* gProgressCounter = &gUnusedProgressCounter;
 
 bool gRecordReplayInstrumentationEnabled;
 
+// See src/replay/wasm-progress.h.
+bool gRecordReplayWasmCallsInstrumentation;
+extern std::atomic<bool> gRecordReplayAbortWatch;
+
+void RecordReplayUpdateWasmCallsInstrumentation() {
+  gRecordReplayWasmCallsInstrumentation =
+      gRecordReplayInstrumentationEnabled ||
+      gRecordReplayAbortWatch.load(std::memory_order_relaxed);
+}
+
 void RecordReplayChangeInstrument(bool enabled) {
   CHECK(!enabled || recordreplay::IsReplaying());
   gRecordReplayInstrumentationEnabled = enabled;
+  RecordReplayUpdateWasmCallsInstrumentation();
 
   // All optimized code needs to be recompiled when instrumentation changes,
   // as instrumentation calls will be optimized out when instrumentation is

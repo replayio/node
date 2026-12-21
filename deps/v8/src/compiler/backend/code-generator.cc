@@ -27,6 +27,7 @@
 #include "src/utils/utils.h"
 
 #if V8_ENABLE_WEBASSEMBLY
+#include "src/replay/wasm-progress.h"
 #include "src/wasm/wasm-deopt-data.h"
 #endif
 
@@ -813,6 +814,15 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleInstruction(
   // Assemble architecture-specific code for the instruction.
   CodeGenResult result = AssembleArchInstruction(instr);
   if (result != kSuccess) return result;
+#if V8_ENABLE_WEBASSEMBLY
+  if (instr->IsCall() && info()->IsWasm() &&
+      RecordReplayPositionsWasmCalls()) {
+    // Replay: a call's position ends with the call. A later call which has no
+    // position of its own would otherwise be looked up as this one.
+    source_position_table_builder_.RecordReplayEndPosition(masm()->pc_offset());
+    current_source_position_ = SourcePosition::Unknown();
+  }
+#endif  // V8_ENABLE_WEBASSEMBLY
 
   if (info()->trace_turbo_json()) {
     instr_starts_[instruction_index].condition_pc_offset = masm()->pc_offset();

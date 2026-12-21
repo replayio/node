@@ -2,6 +2,7 @@
 
 #include "src/replay/wasm-progress.h"
 
+#include <atomic>
 #include <cstring>
 #include <string>
 #include <unordered_map>
@@ -21,6 +22,9 @@ extern uint64_t gTargetProgress;
 extern bool gRecordReplayHasCheckpoint;
 extern void RecordReplayOnTargetProgressReached();
 extern bool gRecordReplayInstrumentationEnabled;
+extern bool gRecordReplayWasmCallsInstrumentation;
+extern std::atomic<bool> gRecordReplayAbortWatch;
+extern void RecordReplayCheckAbortWatchAtSite(Isolate* isolate);
 extern void RecordReplayInstrument(const char* kind, const char* function,
                                    int function_index);
 extern bool RecordReplayIgnoreScriptByURL(const char* url);
@@ -66,6 +70,15 @@ bool InstrumentationEnabled() {
          IsMainThread();
 }
 
+// Ends the replay at a breakpoint or exit site its recording didn't reach
+// before it aborted, as the sites of bytecode do (see CheckAbortWatch in
+// runtime-debug.cc). The frame at the site is on top of the stack.
+void CheckAbortWatch(Isolate* isolate) {
+  if (V8_UNLIKELY(gRecordReplayAbortWatch.load(std::memory_order_relaxed))) {
+    RecordReplayCheckAbortWatchAtSite(isolate);
+  }
+}
+
 // Tells the instrumentation about the wasm frame which called into the
 // runtime, if {filter} accepts it.
 template <typename Filter>
@@ -99,6 +112,10 @@ void ForEachInstrumentedFrameOnActiveStack(Isolate* isolate,
   }
 }
 }  // namespace
+
+bool RecordReplayPositionsWasmCalls() {
+  return RecordReplayWasmDebugging() && recordreplay::IsRecording();
+}
 
 bool RecordReplayIsNodeInternalWasmCompile(Isolate* isolate) {
   // Frames are summarized so that a function inlined into its caller, which
@@ -162,6 +179,7 @@ bool RecordReplayWasmInstrumentCatch(Isolate* isolate) {
 }
 
 void RecordReplayWasmInstrumentExit(Isolate* isolate) {
+  CheckAbortWatch(isolate);
   if (InstrumentationEnabled()) {
     InstrumentTopWasmFrame(isolate, "exit", [](WasmFrame*) { return true; });
   }
@@ -170,6 +188,7 @@ void RecordReplayWasmInstrumentExit(Isolate* isolate) {
 void RecordReplayWasmInstrumentBreakpoint(
     Isolate* isolate, Tagged<WasmTrustedInstanceData> trusted_data,
     int function_index, int offset) {
+  CheckAbortWatch(isolate);
   if (!InstrumentationEnabled()) return;
   HandleScope scope(isolate);
   const std::string& function_id =
@@ -203,7 +222,7 @@ void RecordReplayInitWasmProgress(
     trusted_data->set_record_replay_progress_counter(gProgressCounter);
     trusted_data->set_record_replay_target_progress(&gTargetProgress);
     trusted_data->set_record_replay_instrumentation_enabled(
-        &gRecordReplayInstrumentationEnabled);
+        &gRecordReplayWasmCallsInstrumentation);
   } else {
     trusted_data->set_record_replay_progress_counter(
         isolate->EnsureReplayData()->wasm_progress_counter());

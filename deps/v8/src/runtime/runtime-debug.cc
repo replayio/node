@@ -1592,17 +1592,15 @@ static inline void OnInstrumentation(Isolate* isolate,
 
 extern bool gRecordReplayInstrumentationEnabled;
 extern std::atomic<bool> gRecordReplayAbortWatch;
-extern bool RecordReplayIsPastAbortPoint(Isolate* isolate);
-extern void RecordReplayReachAbortPoint();
+extern void RecordReplayCheckAbortWatchAtSite(Isolate* isolate);
 
 // Ends the replay at a site the recording didn't reach before it aborted. The
 // sites which enter a frame come after a progress increment, which ends it
 // already.
 static void CheckAbortWatch(Isolate* isolate, int32_t index) {
   const char* kind = GetInstrumentationSite("AbortWatch", index).kind_;
-  if ((!strcmp(kind, "exit") || !strcmp(kind, "breakpoint")) &&
-      RecordReplayIsPastAbortPoint(isolate)) {
-    RecordReplayReachAbortPoint();
+  if (!strcmp(kind, "exit") || !strcmp(kind, "breakpoint")) {
+    RecordReplayCheckAbortWatchAtSite(isolate);
   }
 }
 
