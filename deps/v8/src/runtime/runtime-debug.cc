@@ -23,6 +23,7 @@
 #include "src/objects/js-generator-inl.h"
 #include "src/objects/js-promise-inl.h"
 #include "src/objects/js-weak-refs-inl.h"
+#include "src/replay/abort-point.h"
 #include "src/runtime/runtime-utils.h"
 #include "src/runtime/runtime.h"
 #include "src/snapshot/embedded/embedded-data.h"
@@ -1104,6 +1105,15 @@ static std::string ScriptNameToString(Handle<Script> script) {
 // within that script of the function which executed.
 static std::vector<uint64_t>* gProgressData;
 
+// How many RecordReplayScrubDivergentProgressScopes the main thread is in.
+static int gRecordReplayScrubProgressScopes;
+
+// Whether the main thread's progress counter can be taken back to an earlier
+// value, which makes its current one a value a replay doesn't keep either.
+bool RecordReplayProgressCanBeScrubbed() {
+  return gRecordReplayScrubProgressScopes > 0;
+}
+
 RecordReplayScrubDivergentProgressScope::
     RecordReplayScrubDivergentProgressScope()
     : active_(false), start_progress_(0), start_data_size_(0) {
@@ -1111,6 +1121,7 @@ RecordReplayScrubDivergentProgressScope::
   if (!recordreplay::AreEventsDisallowed()) return;
   if (recordreplay::HasDivergedFromRecording()) return;
   active_ = true;
+  gRecordReplayScrubProgressScopes++;
   start_progress_ = *gProgressCounter;
   start_data_size_ = gProgressData ? gProgressData->size() : 0;
 }
@@ -1118,6 +1129,7 @@ RecordReplayScrubDivergentProgressScope::
 RecordReplayScrubDivergentProgressScope::
     ~RecordReplayScrubDivergentProgressScope() {
   if (!active_) return;
+  gRecordReplayScrubProgressScopes--;
   if (recordreplay::HasDivergedFromRecording()) return;
   if (start_progress_ >= *gProgressCounter) return;
   // [RUN-1988] Divergent path advanced PC via instrumented user code.
@@ -1591,8 +1603,6 @@ static inline void OnInstrumentation(Isolate* isolate,
 }
 
 extern bool gRecordReplayInstrumentationEnabled;
-extern std::atomic<bool> gRecordReplayAbortWatch;
-extern bool RecordReplayIsPastAbortPoint(Isolate* isolate);
 extern void RecordReplayReachAbortPoint();
 
 // Ends the replay at a site the recording didn't reach before it aborted. The

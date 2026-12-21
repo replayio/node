@@ -20,6 +20,7 @@
 #include "src/interpreter/interpreter-intrinsics.h"
 #include "src/objects/feedback-vector-inl.h"
 #include "src/objects/smi.h"
+#include "src/replay/abort-point.h"
 #include "src/replay/dependency-graph.h"
 
 namespace v8 {
@@ -31,7 +32,6 @@ extern int RegisterInstrumentationSite(const char* kind, int source_position,
                                        int function_index);
 extern bool gRecordReplayAssertValues;
 extern bool RecordReplayShouldEmitOpcodes(bool record_replay_ignore);
-extern bool RecordReplayInstrumentsBytecodeForReplay();
 
 namespace interpreter {
 

@@ -81,6 +81,7 @@
 #include "src/objects/shared-function-info.h"
 #include "src/objects/slots-inl.h"
 #include "src/objects/type-hints.h"
+#include "src/replay/abort-point.h"
 #include "src/roots/roots.h"
 #include "src/utils/utils.h"
 #include "src/zone/zone.h"
@@ -102,7 +103,6 @@
 namespace v8::internal {
 extern bool gRecordReplayAssertProgress;
 extern bool gRecordReplayInstrumentationEnabled;
-extern std::atomic<bool> gRecordReplayAbortWatch;
 }  // namespace v8::internal
 
 namespace v8::internal::maglev {

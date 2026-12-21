@@ -18,6 +18,7 @@
 #include "src/numbers/conversions.h"
 #include "src/objects/contexts.h"
 #include "src/objects/template-objects-inl.h"
+#include "src/replay/abort-point.h"
 #include "src/runtime/runtime-utils.h"
 #include "src/utils/ostreams.h"
 
@@ -203,8 +204,6 @@ extern void RecordReplayOnExceptionUnwind(Isolate* isolate);
 extern uint64_t* gProgressCounter;
 
 static uint64_t gLastExceptionUnwindProgress;
-
-extern std::atomic<bool> gRecordReplayAbortWatch;
 
 RUNTIME_FUNCTION(Runtime_UnwindAndFindExceptionHandler) {
   SealHandleScope shs(isolate);
