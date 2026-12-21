@@ -93,6 +93,10 @@ class V8_EXPORT_PRIVATE Compiler : public AllStatic {
   static MaybeHandle<SharedFunctionInfo> CompileToplevel(
       ParseInfo* parse_info, Handle<Script> script, Isolate* isolate,
       IsCompiledScope* is_compiled_scope);
+  static MaybeHandle<SharedFunctionInfo> RecordReplayCompileToplevel(
+      ParseInfo* parse_info, Handle<Script> script,
+      MaybeDirectHandle<ScopeInfo> maybe_outer_scope_info, Isolate* isolate,
+      IsCompiledScope* is_compiled_scope);
 
   static bool CompileSharedWithBaseline(Isolate* isolate,
                                         Handle<SharedFunctionInfo> shared,

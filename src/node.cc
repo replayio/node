@@ -1181,6 +1181,7 @@ extern char gBuildId[];
 void InitializeRecordReplay(int* pargc, char*** pargv);
 void ApplyRecordReplayMaxOldSpace();
 void ApplyRecordReplayCpuFeatures();
+void AddRecordReplayTitle(const std::vector<std::string>& args);
 bool RecordReplayEnableWasmTrapHandler();
 static std::shared_ptr<InitializationResultImpl>
 InitializeOncePerProcessInternal(const std::vector<std::string>& args,
@@ -1213,6 +1214,9 @@ InitializeOncePerProcessInternal(const std::vector<std::string>& args,
 
   worker::SiblingGroup::InitializeOncePerProcess();
   SigintWatchdogHelper::InitializeOncePerProcess();
+#if HAVE_OPENSSL
+  crypto::InitializeOncePerProcess();
+#endif  // HAVE_OPENSSL
 
   if (!(flags & ProcessInitializationFlags::kNoParseGlobalDebugVariables)) {
     // Initialized the enabled list for Debug() calls with system
@@ -1234,6 +1238,7 @@ InitializeOncePerProcessInternal(const std::vector<std::string>& args,
 
   ApplyRecordReplayMaxOldSpace();
   ApplyRecordReplayCpuFeatures();
+  AddRecordReplayTitle(result->args_);
 
   if (!(flags & ProcessInitializationFlags::kNoUseLargePages) &&
       (per_process::cli_options->use_largepages == "on")) {

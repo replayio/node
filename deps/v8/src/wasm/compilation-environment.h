@@ -61,6 +61,11 @@ struct CompilationEnv {
 
   std::shared_ptr<WasmModuleCoverageData> module_coverage_data;
 
+  // Replay: whether the code advances the record/replay progress counter, which
+  // all code does when debugging wasm except node's internal modules
+  // (CompileTimeImport::kRecordReplayInternal).
+  const bool record_replay_ticks;
+
   // Create a {CompilationEnv} object for compilation. The caller has to ensure
   // that the {WasmModule} pointer stays valid while the {CompilationEnv} is
   // being used.
@@ -71,11 +76,13 @@ struct CompilationEnv {
  private:
   CompilationEnv(const WasmModule* module, WasmEnabledFeatures enabled_features,
                  std::shared_ptr<FastApiData[]> fast_api_data,
-                 std::shared_ptr<WasmModuleCoverageData> module_coverage_data)
+                 std::shared_ptr<WasmModuleCoverageData> module_coverage_data,
+                 bool record_replay_ticks)
       : module(module),
         enabled_features(enabled_features),
         fast_api_data(std::move(fast_api_data)),
-        module_coverage_data(std::move(module_coverage_data)) {}
+        module_coverage_data(std::move(module_coverage_data)),
+        record_replay_ticks(record_replay_ticks) {}
 };
 
 // The wire bytes are either owned by the StreamingDecoder, or (after streaming)

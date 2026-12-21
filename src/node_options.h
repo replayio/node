@@ -813,6 +813,7 @@ void Parse(StringVector* const args,
 
 namespace per_process {
 
+// Ordered under Record/Replay by crypto::InitializeOncePerProcess().
 extern Mutex cli_options_mutex;
 extern NODE_EXTERN_PRIVATE std::shared_ptr<PerProcessOptions> cli_options;
 

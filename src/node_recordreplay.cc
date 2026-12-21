@@ -5,9 +5,12 @@
 #include "inspector_agent.h"
 #include "node.h"
 #include "node_external_reference.h"
+#include "node_file_utils.h"
 #include "node_internals.h"
 #include "node_url.h"
+#include "path.h"
 #include "replayio.h"
+#include "simdjson.h"
 #include "util-inl.h"
 #include "v8-inspector.h"
 #include "v8.h"
@@ -20,7 +23,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 static const char* AnnotationHookJSName = "recordreplay.annotationHook";
@@ -32,6 +37,7 @@ extern void FunctionCallbackRecordReplayOnConsoleAPI(const FunctionCallbackInfo<
 extern void FunctionCallbackRecordReplaySetCommandCallback(const FunctionCallbackInfo<Value>& args);
 extern void FunctionCallbackRecordReplaySetClearPauseDataCallback(const FunctionCallbackInfo<Value>& callArgs);
 extern void FunctionCallbackRecordReplayIgnoreScript(const FunctionCallbackInfo<Value>& args);
+extern void FunctionCallbackRecordReplayGetWasmLine(const FunctionCallbackInfo<Value>& args);
 extern void FunctionCallbackRecordReplayAssert(const FunctionCallbackInfo<Value>& args);
 extern void FunctionCallbackRecordReplayGetCurrentError(const FunctionCallbackInfo<Value>& args);
 extern void FunctionCallbackRecordReplayGetRecordingId(const FunctionCallbackInfo<Value>& args);
@@ -143,7 +149,8 @@ bool ThrowIfEventsUnavailable(const v8::FunctionCallbackInfo<v8::Value>& args,
 } // namespace recordreplay
 
 void RecordReplayFinishRecording() {
-  if (gRecordReplayFinishRecording) {
+  // Once per process: a failed execve has finished it before exit does.
+  if (gRecordReplayFinishRecording && !recordreplay::gRecordingFinished) {
     gRecordReplayFinishRecording();
     recordreplay::gRecordingFinished = true;
 
@@ -191,26 +198,52 @@ extern char gBuildId[];
 extern char gRecordReplayDriver[];
 extern int gRecordReplayDriverSize;
 
-static std::string GetRecordingMetadata(int argc, char** argv) {
+// Adds the metadata {property: value} and frees value.
+static void AddMetadata(const char* property, void* value) {
+  void* object = gJSONCreateObject(1, &property, &value);
+  char* objectStr = gJSONToString(object);
+  gRecordReplayAddMetadata(objectStr);
+
+  free(objectStr);
+  gJSONFree(object);
+  gJSONFree(value);
+}
+
+static void AddArgvMetadata(int argc, char** argv) {
   std::vector<void*> handles;
   for (int i = 1; i < argc; i++) {
     handles.push_back(gJSONCreateString(argv[i]));
   }
-  void* array = gJSONCreateArray(handles.size(), &handles[0]);
-  const char* property = "argv";
-
-  void* object = gJSONCreateObject(1, &property, &array);
-  char* objectStr = gJSONToString(object);
-  std::string rv = objectStr;
-
-  free(objectStr);
-  gJSONFree(object);
-  gJSONFree(array);
+  AddMetadata("argv", gJSONCreateArray(handles.size(), handles.data()));
   for (void* handle : handles) {
     gJSONFree(handle);
   }
+}
 
-  return rv;
+// The first positional argument, the script, names the recording. A relative
+// path is kept as given, an absolute one is reduced to its last component.
+static std::string RecordingTitle(const std::vector<std::string>& args) {
+  if (args.size() < 2) {
+    return "node";
+  }
+  if (!IsAbsoluteFilePath(args[1])) {
+    return args[1];
+  }
+  std::filesystem::path path(args[1]);
+  if (!path.has_filename()) {
+    path = path.parent_path();
+  }
+  return path.filename().string();
+}
+
+// Upload tools prefer the title over one derived from the argv metadata,
+// which has node's own options in it.
+void AddRecordReplayTitle(const std::vector<std::string>& args) {
+  if (!v8::recordreplay::IsRecordingOrReplaying() ||
+      !gRecordReplayAddMetadata) {
+    return;
+  }
+  AddMetadata("title", gJSONCreateString(RecordingTitle(args).c_str()));
 }
 
 static void* OpenDriverHandle() {
@@ -324,18 +357,98 @@ void ApplyRecordReplayCpuFeatures() {
   V8::SetFlagsFromString(kFlags, sizeof(kFlags) - 1);
 }
 
+// The options that build a single executable application from the config they
+// name. A config with "useSnapshot" builds a V8 startup snapshot in this
+// process (sea::GenerateSnapshotForSEA).
+static const char* const kSeaConfigOptions[] = {"--build-sea",
+                                                "--experimental-sea-config"};
+
+// Whether the SEA config at `path` sets "useSnapshot", as
+// sea::ParseSingleExecutableConfig reads it. Errors are left to that parse to
+// report: a config it rejects builds nothing. Only a regular file is read: a
+// pipe (/dev/stdin, <(...)) read here would be empty for that parse.
+static bool SeaConfigUsesSnapshot(const char* path) {
+  std::error_code error;
+  if (!std::filesystem::is_regular_file(path, error)) {
+    return false;
+  }
+  std::string config;
+  if (ReadFileSync(path, &config) != 0) {
+    return false;
+  }
+  simdjson::ondemand::parser parser;
+  simdjson::ondemand::document document;
+  simdjson::ondemand::object object;
+  if (parser.iterate(simdjson::pad(config)).get(document) ||
+      document.get_object().get(object)) {
+    return false;
+  }
+  bool use_snapshot = false;
+  for (auto field : object) {
+    std::string_view key;
+    if (field.unescaped_key().get(key)) {
+      return false;
+    }
+    if (key == "useSnapshot") {
+      bool value;
+      if (field.value().get_bool().get(value)) {
+        return false;
+      }
+      use_snapshot |= value;
+    }
+  }
+  return use_snapshot;
+}
+
+// Whether `arg` starts with `option`, read as node's option parser reads option
+// names: after the leading "--", `_` is `-` (OptionsParser::Parse,
+// node_options-inl.h).
+static bool OptionNameStartsWith(const char* arg, const char* option) {
+  for (size_t i = 0; option[i]; i++) {
+    char c = i >= 2 && arg[i] == '_' ? '-' : arg[i];
+    if (c != option[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// The config path an argument names when it is `option`, in its --opt=value or
+// --opt value form, else nullptr.
+static const char* OptionValue(int argc, char** argv, int i,
+                               const char* option) {
+  if (!OptionNameStartsWith(argv[i], option)) {
+    return nullptr;
+  }
+  size_t length = strlen(option);
+  if (argv[i][length] == '=') {
+    return argv[i] + length + 1;
+  }
+  if (argv[i][length] == '\0' && i + 1 < argc) {
+    return argv[i + 1];
+  }
+  return nullptr;
+}
+
 // Whether the command line asks node to build a V8 startup snapshot, which is
-// not recorded (see InitializeRecordReplay). --build-snapshot and
-// --build-snapshot-config are not allowed in NODE_OPTIONS, so the command line
-// is their only source, and node only parses it later: this runs before the
-// driver rewrites the arguments for a replay. Every argument is looked at, so a
-// program whose own arguments contain --build-snapshot is not recorded either.
+// not recorded (see InitializeRecordReplay). --build-snapshot,
+// --build-snapshot-config and the SEA options are not allowed in NODE_OPTIONS,
+// so the command line is their only source, and node only parses it later:
+// this runs before the driver rewrites the arguments for a replay. Every
+// argument is looked at, so a program whose own arguments contain them is not
+// recorded either.
 static bool BuildingStartupSnapshot(int argc, char** argv) {
   for (int i = 1; i < argc; i++) {
     // Covers --build-snapshot-config, which implies --build-snapshot, in both
     // its --opt=value and --opt value forms.
-    if (!strncmp(argv[i], "--build-snapshot", strlen("--build-snapshot"))) {
+    if (OptionNameStartsWith(argv[i], "--build-snapshot")) {
       return true;
+    }
+    for (const char* option : kSeaConfigOptions) {
+      const char* config = OptionValue(argc, argv, i, option);
+      if (config && SeaConfigUsesSnapshot(config)) {
+        return true;
+      }
     }
   }
   return false;
@@ -409,8 +522,7 @@ void InitializeRecordReplay(int* pargc, char*** pargv) {
     gRecordReplayRememberRecording();
 
     if (gRecordReplayAddMetadata) {
-      std::string metadata = GetRecordingMetadata(*pargc, *pargv);
-      gRecordReplayAddMetadata(metadata.c_str());
+      AddArgvMetadata(*pargc, *pargv);
     }
   }
 }
@@ -541,10 +653,18 @@ static void RecordReplayAnnotationHook(
 // (lib/internal/recordreplay/network.js). It runs on the main thread only, as
 // in Chromium: worker threads aren't debuggable in Replay, so their requests
 // aren't reported.
-static void RecordReplayNetworkEnabled(const FunctionCallbackInfo<Value>& args) {
+static void RecordReplayNetworkKeys(const FunctionCallbackInfo<Value>& args) {
+  if (!v8::recordreplay::IsRecordingOrReplaying("notify-network") ||
+      !v8::IsMainThread()) {
+    return;
+  }
+  Isolate* isolate = args.GetIsolate();
+  auto keys = v8::ObjectTemplate::New(isolate);
+  for (const char* name : {"http", "undici", "fetch"}) {
+    keys->Set(isolate, name, v8::Private::New(isolate));
+  }
   args.GetReturnValue().Set(
-      v8::recordreplay::IsRecordingOrReplaying("notify-network") &&
-      v8::IsMainThread());
+      keys->NewInstance(isolate->GetCurrentContext()).ToLocalChecked());
 }
 
 // Registers a request at the current execution point, which becomes the point
@@ -680,6 +800,8 @@ void InitializeRecordReplayMethods(Environment* env, Local<Object> target) {
             v8::FunctionCallbackRecordReplaySetClearPauseDataCallback);
   SetMethod(context, target, "recordReplayIgnoreScript",
             v8::FunctionCallbackRecordReplayIgnoreScript);
+  SetMethod(context, target, "recordReplayGetWasmLine",
+            v8::FunctionCallbackRecordReplayGetWasmLine);
   SetMethod(context, target, "recordReplayAssert",
             v8::FunctionCallbackRecordReplayAssert);
   SetMethod(context, target, "recordReplayGetCurrentError",
@@ -700,8 +822,8 @@ void InitializeRecordReplayMethods(Environment* env, Local<Object> target) {
             v8::FunctionCallbackRecordReplayForceCheckpoint);
   SetMethod(context, target, "recordReplayAnnotationHook",
             RecordReplayAnnotationHook);
-  SetMethod(context, target, "recordReplayNetworkEnabled",
-            RecordReplayNetworkEnabled);
+  SetMethod(context, target, "recordReplayNetworkKeys",
+            RecordReplayNetworkKeys);
   SetMethod(context, target, "recordReplayNetworkRequest",
             RecordReplayNetworkRequest);
   SetMethod(context, target, "recordReplayNetworkRequestEvent",
@@ -723,6 +845,7 @@ void RegisterRecordReplayExternalReferences(
   registry->Register(v8::FunctionCallbackRecordReplaySetCommandCallback);
   registry->Register(v8::FunctionCallbackRecordReplaySetClearPauseDataCallback);
   registry->Register(v8::FunctionCallbackRecordReplayIgnoreScript);
+  registry->Register(v8::FunctionCallbackRecordReplayGetWasmLine);
   registry->Register(v8::FunctionCallbackRecordReplayAssert);
   registry->Register(v8::FunctionCallbackRecordReplayGetCurrentError);
   registry->Register(RecordReplayGetSourceMappedScripts);
@@ -733,7 +856,7 @@ void RegisterRecordReplayExternalReferences(
   registry->Register(v8::FunctionCallbackRecordReplayElapsedTimeMs);
   registry->Register(v8::FunctionCallbackRecordReplayForceCheckpoint);
   registry->Register(RecordReplayAnnotationHook);
-  registry->Register(RecordReplayNetworkEnabled);
+  registry->Register(RecordReplayNetworkKeys);
   registry->Register(RecordReplayNetworkRequest);
   registry->Register(RecordReplayNetworkRequestEvent);
   registry->Register(RecordReplayNetworkStreamStart);

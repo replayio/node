@@ -488,6 +488,10 @@ enum encoding ParseEncoding(v8::Isolate* isolate,
                             v8::Local<v8::Value> encoding_v,
                             v8::Local<v8::Value> encoding_id,
                             enum encoding default_encoding);
+
+// No-op without the driver (node_recordreplay.cc).
+void RecordReplayFinishRecording();
+
 namespace recordreplay {
 
 // Throws a TypeError and returns true where the recording can't be used, e.g.

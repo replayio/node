@@ -85,6 +85,10 @@ namespace internal {
 
 extern bool RecordReplayIgnoreScriptByURL(const char* url);
 extern MaybeHandle<Script> MaybeGetScript(Isolate* isolate, int script_id);
+extern void RecordReplaySetScriptCompileDetails(
+    Isolate* isolate, int script_id, LanguageMode language_mode,
+    int parameters_end_pos,
+    MaybeDirectHandle<ScopeInfo> maybe_outer_scope_info);
 
 // Whether the replay can find the script with this id, for a compilation
 // cache hit on it to be recorded. On the main thread these are the scripts
@@ -1160,10 +1164,6 @@ bool CompileTurbofan_NotConcurrent(Isolate* isolate,
 
 bool CompileTurbofan_Concurrent(Isolate* isolate,
                                 std::unique_ptr<TurbofanCompilationJob> job) {
-  // Optimization jobs are generated non-deterministically and we don't
-  // support posting non-deterministic tasks to other threads yet.
-  CHECK(!recordreplay::IsRecordingOrReplaying());
-
   OptimizedCompilationInfo* const compilation_info = job->compilation_info();
   DCHECK_EQ(compilation_info->code_kind(), CodeKind::TURBOFAN_JS);
   DirectHandle<JSFunction> function = compilation_info->closure();
@@ -1357,6 +1357,17 @@ MaybeHandle<Code> CompileMaglev(Isolate* isolate, Handle<JSFunction> function,
     CHECK_EQ(status, CompilationJob::SUCCEEDED);
 
     Compiler::FinalizeMaglevCompilationJob(job.get(), isolate);
+
+    // When recording or replaying with the dispatcher disabled, as it always is
+    // when replaying, concurrent requests get here too. A pending concurrent
+    // Maglev request leaves only the small budget for Maglev OSR, and without
+    // the raise below the function would be compiled by TurboFan once that is
+    // used up.
+    if (recordreplay::IsRecordingOrReplaying() &&
+        !isolate->maglev_concurrent_dispatcher()->is_enabled()) {
+      function->SetInterruptBudget(isolate, BudgetModification::kRaise,
+                                   CodeKind::MAGLEV);
+    }
 
     return job->code();
   }
@@ -3316,6 +3327,16 @@ MaybeHandle<SharedFunctionInfo> Compiler::CompileToplevel(
 }
 
 // static
+MaybeHandle<SharedFunctionInfo> Compiler::RecordReplayCompileToplevel(
+    ParseInfo* parse_info, Handle<Script> script,
+    MaybeDirectHandle<ScopeInfo> maybe_outer_scope_info, Isolate* isolate,
+    IsCompiledScope* is_compiled_scope) {
+  return v8::internal::CompileToplevel(parse_info, script,
+                                       maybe_outer_scope_info, isolate,
+                                       is_compiled_scope);
+}
+
+// static
 bool Compiler::FinalizeBackgroundCompileTask(BackgroundCompileTask* task,
                                              Isolate* isolate,
                                              ClearExceptionFlag flag) {
@@ -3511,6 +3532,9 @@ MaybeDirectHandle<JSFunction> Compiler::GetFunctionFromEval(
              .ToHandle(&shared_info)) {
       return MaybeDirectHandle<JSFunction>();
     }
+    RecordReplaySetScriptCompileDetails(isolate, script->id(), language_mode,
+                                        parameters_end_pos,
+                                        maybe_outer_scope_info);
     allow_eval_cache = parse_info.allow_eval_cache();
   }
 
@@ -4428,6 +4452,12 @@ MaybeDirectHandle<JSFunction> Compiler::GetWrappedFunction(
         consuming_code_cache_succeeded = true;
         // Promote to per-isolate compilation cache.
         compilation_cache->PutScript(source, language_mode, result);
+        if (result->HasOuterScopeInfo()) {
+          RecordReplaySetScriptCompileDetails(
+              isolate, Cast<Script>(result->script())->id(), language_mode,
+              kNoSourcePosition,
+              direct_handle(result->GetOuterScopeInfo(), isolate));
+        }
       }
     }
     if (!consuming_code_cache_succeeded) {
@@ -4467,6 +4497,9 @@ MaybeDirectHandle<JSFunction> Compiler::GetWrappedFunction(
                                                  isolate, &is_compiled_scope);
     if (maybe_result.is_null()) isolate->ReportPendingMessages();
     ASSIGN_RETURN_ON_EXCEPTION(isolate, top_level, maybe_result);
+    RecordReplaySetScriptCompileDetails(isolate, script->id(), language_mode,
+                                        kNoSourcePosition,
+                                        maybe_outer_scope_info);
 
     SharedFunctionInfo::ScriptIterator infos(isolate, *script);
     for (Tagged<SharedFunctionInfo> info = infos.Next(); !info.is_null();

@@ -208,6 +208,13 @@ PRIMITIVE_ACCESSORS(WasmTrustedInstanceData, hook_on_function_call_address,
                     Address, kHookOnFunctionCallAddressOffset)
 PRIMITIVE_ACCESSORS(WasmTrustedInstanceData, tiering_budget_array,
                     std::atomic<uint32_t>*, kTieringBudgetArrayOffset)
+PRIMITIVE_ACCESSORS(WasmTrustedInstanceData, record_replay_progress_counter,
+                    uint64_t*, kRecordReplayProgressCounterOffset)
+PRIMITIVE_ACCESSORS(WasmTrustedInstanceData, record_replay_target_progress,
+                    const uint64_t*, kRecordReplayTargetProgressOffset)
+PRIMITIVE_ACCESSORS(WasmTrustedInstanceData,
+                    record_replay_instrumentation_enabled, const bool*,
+                    kRecordReplayInstrumentationEnabledOffset)
 PROTECTED_POINTER_ACCESSORS(WasmTrustedInstanceData, memory_bases_and_sizes,
                             TrustedFixedAddressArray,
                             kProtectedMemoryBasesAndSizesOffset)
