@@ -13,12 +13,6 @@
 #include "util-inl.h"
 #include "v8-value.h"
 
-namespace v8 {
-namespace internal {
-extern bool RecordReplayInstrumentNodeInternals();
-}  // namespace internal
-}  // namespace v8
-
 namespace node {
 
 using loader::HostDefinedOptions;
@@ -311,13 +305,7 @@ MaybeLocal<Data> BuiltinLoader::LookupAndCompile(
   EscapableHandleScope scope(isolate);
 
   BuiltinCodeCacheData cached_data{};
-
-  // The caches in the binary were compiled without recording, so they have no
-  // record/replay instrumentation. Nor do built-ins compiled when recording or
-  // replaying, on any thread, unless RECORD_REPLAY_INSTRUMENT_NODE asks for it
-  // on the main thread.
-  if (!v8::recordreplay::IsRecordingOrReplaying() ||
-      !v8::internal::RecordReplayInstrumentNodeInternals()) {
+  {
     // Note: The lock here should not extend into the
     // `CompileFunction()` call below, because this function may recurse if
     // there is a syntax error during bootstrap (because the fatal exception
