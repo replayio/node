@@ -159,7 +159,7 @@ class V8DebuggerAgentImpl : public protocol::Debugger::Backend {
   Response getCallFrames(
       std::unique_ptr<protocol::Array<protocol::Debugger::CallFrame>>* out_callFrames) override;
   Response getFrameLocations(
-      std::optional<double> maxFrames, std::optional<bool> replayTopFrame,
+      std::optional<double> maxFrames, std::optional<bool> skipReplayIgnoredScripts,
       std::unique_ptr<protocol::Array<protocol::Debugger::Location>>* out_frameLocations) override;
   Response getPendingException(
       std::unique_ptr<protocol::Runtime::RemoteObject>* out_exception) override;
