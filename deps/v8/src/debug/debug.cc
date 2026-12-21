@@ -3981,7 +3981,9 @@ static bool RecordReplayIsInstrumentedFunction(
 
 // Where a frame is in a function's bytecode, in a form a recording and its
 // replays agree on: the index of the frame's bytecode among the function's
-// bytecodes, the bytecode itself, and a hash of all of them.
+// bytecodes and a hash of all of them. The hash is what tells a replay that it
+// has the recording's bytecodes, so the index alone says which one the frame
+// is at.
 //
 // A replay's bytecode for the function differs from the recording's, by its
 // instrumentation and by the variables it keeps in contexts, so no offset or
@@ -3991,7 +3993,7 @@ static bool RecordReplayIsInstrumentedFunction(
 // has source positions for the functions something asked for them, and
 // collecting them allocates.
 static const int kRecordReplayAbortLocationIndexBits = 27;
-static const int kRecordReplayAbortLocationHashBits = 28;
+static const int kRecordReplayAbortLocationHashBits = 36;
 
 // What a recording's bytecode and the same bytecode generated again by a
 // replay have in common. Where an enclosing function's variables are in its
@@ -4053,7 +4055,6 @@ static bool RecordReplayAbortLocation(Tagged<BytecodeArray> bytecode_array,
       bytecode_array->GetFirstBytecodeAddress());
   uint64_t index = 0;
   uint64_t count = 0;
-  interpreter::Bytecode bytecode = interpreter::Bytecode::kIllegal;
   RecordReplayBytecodeHash hash;
   for (int offset = 0; offset < bytecode_array->length(); count++) {
     interpreter::Bytecode current;
@@ -4063,18 +4064,13 @@ static bool RecordReplayAbortLocation(Tagged<BytecodeArray> bytecode_array,
     hash.Add(current);
     if (offset < bytecode_offset) {
       index++;
-    } else if (index == count) {
-      bytecode = current;
     }
     offset = next;
   }
   if (count >> kRecordReplayAbortLocationIndexBits) {
     return false;
   }
-  *location = (static_cast<uint64_t>(interpreter::Bytecodes::ToByte(bytecode))
-               << (kRecordReplayAbortLocationIndexBits +
-                   kRecordReplayAbortLocationHashBits)) |
-              (hash.value() << kRecordReplayAbortLocationIndexBits) | index;
+  *location = (hash.value() << kRecordReplayAbortLocationIndexBits) | index;
   return true;
 }
 
@@ -4407,7 +4403,8 @@ struct RecordReplayAbortMapping {
 // bytecode was written from:
 // - As the recording generated it, which says which operation the bytecode at
 //   the abort location is. Its bytecodes have to be the ones the recording
-//   had, by their hash, with the same one at the abort location.
+//   had, by their hash, which makes the one at the abort location's index the
+//   one the recording aborted at.
 // - As the recording generated it with a replay's sites added. It has to have
 //   the same operations, and its sites have to be the frame's sites in kind,
 //   position and order. The breakpoint and exit sites written before the
@@ -4451,9 +4448,6 @@ static bool RecordReplayMapAbortLocation(Isolate* isolate,
   uint64_t bytecode_hash =
       (location >> kRecordReplayAbortLocationIndexBits) &
       ((uint64_t{1} << kRecordReplayAbortLocationHashBits) - 1);
-  Bytecode abort_bytecode = interpreter::Bytecodes::FromByte(
-      static_cast<uint8_t>(location >> (kRecordReplayAbortLocationIndexBits +
-                                        kRecordReplayAbortLocationHashBits)));
 
   std::vector<uint8_t> frame_bytes(
       reinterpret_cast<const uint8_t*>(
@@ -4499,9 +4493,7 @@ static bool RecordReplayMapAbortLocation(Isolate* isolate,
     hash.Add(bytecode);
   }
   if (generated.size() != recording.written.size() ||
-      hash.value() != bytecode_hash ||
-      RecordReplayBytecodeOperation(generated[abort_index]) !=
-          RecordReplayBytecodeOperation(abort_bytecode)) {
+      hash.value() != bytecode_hash) {
     return false;
   }
   mapping->at_loop_end =
