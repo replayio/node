@@ -1164,10 +1164,6 @@ bool CompileTurbofan_NotConcurrent(Isolate* isolate,
 
 bool CompileTurbofan_Concurrent(Isolate* isolate,
                                 std::unique_ptr<TurbofanCompilationJob> job) {
-  // Optimization jobs are generated non-deterministically and we don't
-  // support posting non-deterministic tasks to other threads yet.
-  CHECK(!recordreplay::IsRecordingOrReplaying());
-
   OptimizedCompilationInfo* const compilation_info = job->compilation_info();
   DCHECK_EQ(compilation_info->code_kind(), CodeKind::TURBOFAN_JS);
   DirectHandle<JSFunction> function = compilation_info->closure();
@@ -1361,6 +1357,17 @@ MaybeHandle<Code> CompileMaglev(Isolate* isolate, Handle<JSFunction> function,
     CHECK_EQ(status, CompilationJob::SUCCEEDED);
 
     Compiler::FinalizeMaglevCompilationJob(job.get(), isolate);
+
+    // When recording or replaying with the dispatcher disabled, as it always is
+    // when replaying, concurrent requests get here too. A pending concurrent
+    // Maglev request leaves only the small budget for Maglev OSR, and without
+    // the raise below the function would be compiled by TurboFan once that is
+    // used up.
+    if (recordreplay::IsRecordingOrReplaying() &&
+        !isolate->maglev_concurrent_dispatcher()->is_enabled()) {
+      function->SetInterruptBudget(isolate, BudgetModification::kRaise,
+                                   CodeKind::MAGLEV);
+    }
 
     return job->code();
   }

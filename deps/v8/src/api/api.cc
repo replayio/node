@@ -12991,16 +12991,6 @@ static void RecordReplayApplyFlagOverrides() {
     internal::v8_flags.compilation_cache = false;
   }
 
-  // Compile optimized code on the thread that asked for it.
-  // CompileTurbofan_Concurrent CHECKs that it is never reached while recording
-  // or replaying -- "optimization jobs are generated non-deterministically and
-  // we don't support posting non-deterministic tasks to other threads yet" --
-  // and node 24 reaches it where node 22 did not, for reasons not established
-  // (node 24's V8 is built with V8_ENABLE_LEAPTIERING, a candidate rather than
-  // a finding). Whatever kept node 22 off that path, relying on it is worse
-  // than saying so here: 11 of the node-recording cases died on that CHECK.
-  internal::v8_flags.concurrent_recompilation = false;
-
   // Compile Sparkplug code on the thread that asked for it. V8 13.6 turns
   // concurrent_sparkplug on by default where node 22's V8 had it off, and the
   // batch compiler then posts to a worker thread at whichever point fills a
