@@ -3969,6 +3969,18 @@ size_t RecordReplayCountStackFramesCallback() {
 }
 
 // Whether RecordReplayCountStackFramesCallback counts the function's frames.
+//
+// This goes by the script's URL, as that callback does, and the frames counted
+// are taken for the ones which run instrumented bytecode: they increment the
+// progress counter on entry and have sites. That is what a script is compiled
+// with unless something other than its URL turns it off (see
+// SetRecordReplayFlags and Script::record_replay_instrumented): a compile off
+// the main thread, with events disallowed or from Replay's own scripts, and a
+// streamed one (RecordReplayStreamingFlags). node streams no scripts, and
+// this assumes that it first compiles none of a program's scripts in one of
+// the other ways, which nothing checks. An embedder which streams scripts
+// would count frames here which the driver's instrumentation never saw, and
+// has to go by what the script was compiled with instead.
 static bool RecordReplayIsInstrumentedFunction(
     Tagged<SharedFunctionInfo> shared) {
   // See GetStackLocation.
