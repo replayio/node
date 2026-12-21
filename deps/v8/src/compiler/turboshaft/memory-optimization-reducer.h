@@ -530,6 +530,11 @@ class MemoryOptimizationReducer : public Next {
   // itself. This call is only added here, so the frame would otherwise still
   // have the offset of the last bytecode which made a call, and a recording
   // which runs out of memory in it couldn't tell which bytecode was running.
+  //
+  // The handlers are built once, into the binary, so the store is there
+  // whether or not the process records. It is on the path which calls into
+  // the runtime already, and all it changes without a recording is that a
+  // frame's saved offset is current during that call.
   void RecordReplaySaveBytecodeOffset() {
     if (!IsBytecodeHandler()) return;
     // Every handler which allocates gets its offset to dispatch from.
