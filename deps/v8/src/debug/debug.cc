@@ -4092,9 +4092,13 @@ static const int kRecordReplayNoBytecodeOffset = kMinInt;
 // never got to, with the scope the failed allocation was meant to set up.
 //
 // A generator or async function resuming also starts at the stack check on
-// entry but doesn't increment the progress counter again, so running out of
-// memory there leaves out a frame which already ran. The replay then runs the
-// resumed function until its next increment or return.
+// entry, and increments the progress counter again once it has restored its
+// registers (see BytecodeGenerator::BuildSuspendPoint). Running out of memory
+// in that stack check leaves out a frame which already ran, and the replay
+// then ends at the increment. Nothing else between the stack check and the
+// increment allocates, so every frame which is counted has incremented the
+// counter since it got on the stack, which the driver relies on (see
+// FrameIsOnStackAtAbortPoint).
 static bool RecordReplayIsEnteringFunction(Tagged<BytecodeArray> bytecode_array,
                                            int bytecode_offset) {
   const uint8_t* bytecodes = reinterpret_cast<const uint8_t*>(
