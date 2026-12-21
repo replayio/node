@@ -3599,6 +3599,8 @@ void MarkCompactCollector::FlushBytecodeFromSFI(
     Tagged<SharedFunctionInfo> shared_info) {
   DCHECK(shared_info->HasBytecodeArray());
 
+  // Replay: a cache made from the script now lacks code which a compile from
+  // its source has.
   if (recordreplay::IsRecording() && IsScript(shared_info->script())) {
     Cast<Script>(shared_info->script())
         ->set_record_replay_functions_changed(true);

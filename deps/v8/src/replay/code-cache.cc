@@ -176,14 +176,12 @@ std::unique_ptr<ScriptCompiler::CachedData> SerializeWhenRecording(
   return AppendOrigin(*data, origin);
 }
 
-// Whether the cache is accepted, given its origin (whose magic is left 0 if it
-// has none), and whether the recording can run its code instead of compiling
-// the script from its source as the replay does.
-bool CheckCache(Isolate* isolate, AlignedCachedData* cached_data,
-                const CodeCacheOrigin& origin, DirectHandle<String> source,
-                const ScriptDetails& script_details, int with_scope_count,
-                bool instrumented, bool* deserialize) {
+// Whether V8 itself accepts the cache for the source.
+bool PassesSanityCheck(Isolate* isolate, AlignedCachedData* cached_data,
+                       DirectHandle<String> source,
+                       const ScriptDetails& script_details) {
   internal::HandleScope scope(isolate);
+  // Reading the flag hash would record it, and the replay doesn't read it.
   AutoDisallowEvents disallow("CodeCache.Check");
   Handle<FixedArray> wrapped_arguments;
   USE(script_details.wrapped_arguments.ToHandle(&wrapped_arguments));
@@ -193,7 +191,17 @@ bool CheckCache(Isolate* isolate, AlignedCachedData* cached_data,
       SerializedCodeData::SourceHash(source, wrapped_arguments,
                                      script_details.origin_options),
       &result);
-  if (result != internal::SerializedCodeSanityCheckResult::kSuccess) {
+  return result == internal::SerializedCodeSanityCheckResult::kSuccess;
+}
+
+// Whether the cache is accepted, given its origin (whose magic is left 0 if it
+// has none), and whether the recording can run its code instead of compiling
+// the script from its source as the replay does.
+bool CheckCache(Isolate* isolate, AlignedCachedData* cached_data,
+                const CodeCacheOrigin& origin, DirectHandle<String> source,
+                const ScriptDetails& script_details, int with_scope_count,
+                bool instrumented, bool* deserialize) {
+  if (!PassesSanityCheck(isolate, cached_data, source, script_details)) {
     return false;
   }
   // V8 only compares the length of the source with the cache's, so a program
@@ -269,27 +277,22 @@ MaybeDirectHandle<SharedFunctionInfo> RecordReplayDeserializeCodeCache(
   origin.magic = 0;
   AlignedCachedData v8_data(cached_data->data(),
                             ReadOrigin(*cached_data, &origin));
-  auto deserialize_cache = [&] {
-    MaybeDirectHandle<SharedFunctionInfo> result =
-        internal::CodeSerializer::Deserialize(
-            isolate, &v8_data, source, script_details, maybe_cached_script);
-    if (v8_data.rejected()) cached_data->Reject();
-    return result;
-  };
 
   if (!AreCodeCachesRecorded()) {
     // A replay which diverged, as in an evaluation at a pause, has nothing to
     // be faithful to. A cache made while recording is checked as it would be
     // then, but it has code compiled for that recording, such as the sites of
-    // its assertions, so the script is compiled from its source.
+    // its assertions, so the script is compiled from its source. So is one
+    // without an origin, which the program may have cut off.
     if (recordreplay::IsReplaying() &&
         recordreplay::HasDivergedFromRecording()) {
-      if (origin.magic != CodeCacheOrigin::kMagic) return deserialize_cache();
       bool deserialize = false;
-      if (!CheckCache(isolate, &v8_data, origin, source, script_details,
-                      with_scope_count, instrumented, &deserialize)) {
-        cached_data->Reject();
-      }
+      bool accepted =
+          origin.magic == CodeCacheOrigin::kMagic
+              ? CheckCache(isolate, &v8_data, origin, source, script_details,
+                           with_scope_count, instrumented, &deserialize)
+              : PassesSanityCheck(isolate, &v8_data, source, script_details);
+      if (!accepted) cached_data->Reject();
       return {};
     }
     // Otherwise the cache's use can't be recorded, so it is rejected on both
@@ -311,7 +314,11 @@ MaybeDirectHandle<SharedFunctionInfo> RecordReplayDeserializeCodeCache(
   }
   if (!deserialize) return {};
   AutoDisallowEvents disallow("CodeCache.Deserialize");
-  return deserialize_cache();
+  MaybeDirectHandle<SharedFunctionInfo> result =
+      internal::CodeSerializer::Deserialize(
+          isolate, &v8_data, source, script_details, maybe_cached_script);
+  if (v8_data.rejected()) cached_data->Reject();
+  return result;
 }
 
 }  // namespace replayio
