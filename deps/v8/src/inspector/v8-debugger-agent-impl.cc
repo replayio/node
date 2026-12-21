@@ -1812,7 +1812,7 @@ Response V8DebuggerAgentImpl::getCallFrames(
 }
 
 Response V8DebuggerAgentImpl::getFrameLocations(
-    std::optional<double> maxFrames,
+    std::optional<double> maxFrames, std::optional<bool> skipReplayIgnoredScripts,
     std::unique_ptr<Array<protocol::Debugger::Location>>* result) {
   if (!isPaused()) {
     *result = std::make_unique<Array<protocol::Debugger::Location>>();
@@ -1827,9 +1827,15 @@ Response V8DebuggerAgentImpl::getFrameLocations(
       *result = std::make_unique<Array<protocol::Debugger::Location>>();
       return Response::Success();
     }
-    v8::debug::Location loc = iterator->GetSourceLocation();
-
     v8::Local<v8::debug::Script> script = iterator->GetScript();
+    // Only Replay's own session knows which scripts it ignores. Outside
+    // recording and replaying there is no script registry to ask.
+    if (skipReplayIgnoredScripts.value_or(false) &&
+        v8::recordreplay::IsRecordingOrReplaying() && m_session->replayOwned() &&
+        v8::debug::RecordReplayIgnoreScript(m_isolate, script->Id())) {
+      continue;
+    }
+    v8::debug::Location loc = iterator->GetSourceLocation();
     std::unique_ptr<protocol::Debugger::Location> location =
         protocol::Debugger::Location::create()
             .setScriptId(String16::fromInteger(script->Id()))
