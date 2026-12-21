@@ -4149,6 +4149,10 @@ static bool RecordReplayIsEnteringFunction(Tagged<BytecodeArray> bytecode_array,
 // Fails for every other call without deoptimization data: one of a stub, or of
 // an allocation that was made for something the compiler was free to move,
 // such as the heap number of a number which has to be tagged.
+//
+// It fails in a replay as well, whose compilers add no bytecode offsets.
+// RecordReplayIsPastAbortPoint reads frames through the same helper and ends
+// the replay there, as it does for any optimized frame it can't read.
 static bool RecordReplayGetAllocationFunctions(
     JavaScriptFrame* frame, Tagged<Code> code,
     std::vector<std::pair<Tagged<SharedFunctionInfo>, int>>* functions) {
