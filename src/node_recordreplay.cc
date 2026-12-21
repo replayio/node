@@ -37,6 +37,7 @@ extern void FunctionCallbackRecordReplayOnConsoleAPI(const FunctionCallbackInfo<
 extern void FunctionCallbackRecordReplaySetCommandCallback(const FunctionCallbackInfo<Value>& args);
 extern void FunctionCallbackRecordReplaySetClearPauseDataCallback(const FunctionCallbackInfo<Value>& callArgs);
 extern void FunctionCallbackRecordReplayIgnoreScript(const FunctionCallbackInfo<Value>& args);
+extern void FunctionCallbackRecordReplayGetWasmLine(const FunctionCallbackInfo<Value>& args);
 extern void FunctionCallbackRecordReplayAssert(const FunctionCallbackInfo<Value>& args);
 extern void FunctionCallbackRecordReplayGetCurrentError(const FunctionCallbackInfo<Value>& args);
 extern void FunctionCallbackRecordReplayGetRecordingId(const FunctionCallbackInfo<Value>& args);
@@ -799,6 +800,8 @@ void InitializeRecordReplayMethods(Environment* env, Local<Object> target) {
             v8::FunctionCallbackRecordReplaySetClearPauseDataCallback);
   SetMethod(context, target, "recordReplayIgnoreScript",
             v8::FunctionCallbackRecordReplayIgnoreScript);
+  SetMethod(context, target, "recordReplayGetWasmLine",
+            v8::FunctionCallbackRecordReplayGetWasmLine);
   SetMethod(context, target, "recordReplayAssert",
             v8::FunctionCallbackRecordReplayAssert);
   SetMethod(context, target, "recordReplayGetCurrentError",
@@ -842,6 +845,7 @@ void RegisterRecordReplayExternalReferences(
   registry->Register(v8::FunctionCallbackRecordReplaySetCommandCallback);
   registry->Register(v8::FunctionCallbackRecordReplaySetClearPauseDataCallback);
   registry->Register(v8::FunctionCallbackRecordReplayIgnoreScript);
+  registry->Register(v8::FunctionCallbackRecordReplayGetWasmLine);
   registry->Register(v8::FunctionCallbackRecordReplayAssert);
   registry->Register(v8::FunctionCallbackRecordReplayGetCurrentError);
   registry->Register(RecordReplayGetSourceMappedScripts);

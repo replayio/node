@@ -667,6 +667,17 @@ RUNTIME_FUNCTION(Runtime_RecordReplayWasmInstrumentation) {
       StackGuard::InterruptLevel::kAnyEffect);
 }
 
+// Called by debugging code compiled while replaying at breakpoint sites, with
+// its instance, function index and the instruction's byte offset in the
+// function body, while the replay's instrumentation is enabled.
+RUNTIME_FUNCTION(Runtime_RecordReplayWasmBreakpoint) {
+  DCHECK_EQ(3, args.length());
+  RecordReplayWasmInstrumentBreakpoint(
+      isolate, TrustedCast<WasmTrustedInstanceData>(args[0]),
+      args.smi_value_at(1), args.smi_value_at(2));
+  return ReadOnlyRoots(isolate).undefined_value();
+}
+
 RUNTIME_FUNCTION(Runtime_TierUpWasmToJSWrapper) {
   HandleScope scope(isolate);
   DCHECK_EQ(1, args.length());

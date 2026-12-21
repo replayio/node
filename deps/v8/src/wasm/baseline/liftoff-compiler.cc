@@ -1032,11 +1032,12 @@ class LiftoffCompiler {
   };
 
   // Replay: when debugging wasm, wasm code advances the record/replay progress
-  // counter at function entries, loop headers and catch handlers. Only x64 and
-  // arm64 implement it.
-  static bool RecordReplayProgressTicks() {
+  // counter at function entries, loop headers and catch handlers, except node's
+  // internal modules (CompilationEnv::record_replay_ticks). Only x64 and arm64
+  // implement it.
+  bool RecordReplayProgressTicks() const {
 #if V8_TARGET_ARCH_X64 || V8_TARGET_ARCH_ARM64
-    return RecordReplayWasmDebugging();
+    return env_->record_replay_ticks;
 #else
     return false;
 #endif
@@ -1119,6 +1120,14 @@ class LiftoffCompiler {
     } else {
       StackCheck(decoder, decoder->position(), false);
     }
+  }
+
+  // Replay: tells the instrumentation that this frame reached a breakable
+  // instruction, which scans record as breakpoint hits.
+  void RecordReplayBreakpointSite(FullDecoder* decoder) {
+    if (!RecordReplayInstrumentation()) return;
+    StackCheck(decoder, decoder->position(), false, false, true,
+               Builtin::kRecordReplayWasmBreakpoint);
   }
 
   // Replay: tells the instrumentation that this frame returns, or is replaced
@@ -1367,7 +1376,8 @@ class LiftoffCompiler {
         ool->builtin == Builtin::kWasmStackGuard ||
         ool->builtin == Builtin::kWasmGrowableStackGuard ||
         ool->builtin == Builtin::kRecordReplayWasmCatch ||
-        ool->builtin == Builtin::kRecordReplayWasmExit;
+        ool->builtin == Builtin::kRecordReplayWasmExit ||
+        ool->builtin == Builtin::kRecordReplayWasmBreakpoint;
     const bool is_tierup = ool->builtin == Builtin::kWasmTriggerTierUp;
 
     if (!ool->regs_to_save.is_empty()) {
@@ -1389,6 +1399,16 @@ class LiftoffCompiler {
       __ LoadConstant(LiftoffRegister(param_reg),
                       WasmValue::ForUintPtr(descriptor_->ParameterSlotCount() *
                                             kSystemPointerSize));
+    }
+
+    if (ool->builtin == Builtin::kRecordReplayWasmBreakpoint) {
+      CallInterfaceDescriptor descriptor =
+          Builtins::CallInterfaceDescriptorFor(ool->builtin);
+      DCHECK_EQ(2, descriptor.GetRegisterParameterCount());
+      __ LoadConstant(LiftoffRegister(descriptor.GetRegisterParameter(0)),
+                      WasmValue::ForUintPtr(func_index_));
+      __ LoadConstant(LiftoffRegister(descriptor.GetRegisterParameter(1)),
+                      WasmValue::ForUintPtr(ool->position));
     }
 
     source_position_table_builder_.AddPosition(
@@ -1610,6 +1630,7 @@ class LiftoffCompiler {
       EmitBreakpoint(decoder);
       __ bind(&cont);
     }
+    RecordReplayBreakpointSite(decoder);
     if (V8_UNLIKELY(max_steps_ != nullptr)) {
       CheckMaxSteps(decoder);
     }
