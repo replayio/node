@@ -1,5 +1,6 @@
 #include "node_dependency_graph.h"
 
+#include <cstdlib>
 #include <iomanip>
 #include <limits>
 #include <sstream>
@@ -27,6 +28,9 @@ namespace {
 // A node's JSON: {"kind":kind, ...fields}.
 template <typename... Fields>
 std::string NodeJson(std::string_view kind, const Fields&... fields) {
+  // Replay-only (DependencyGraphEnabled): the recording has no events for the
+  // calls libstdc++ makes here, e.g. the locale's pthread_once.
+  v8::replayio::AutoPassThroughEvents pass_through;
   std::ostringstream out;
   out << std::setprecision(std::numeric_limits<double>::max_digits10);
   JSONWriter writer(out, true);
@@ -69,6 +73,14 @@ double NumberArg(const FunctionCallbackInfo<Value>& args, int index) {
 
 void Instrumented(const FunctionCallbackInfo<Value>& args) {
   args.GetReturnValue().Set(v8::recordreplay::DependencyGraphInstrumented());
+}
+
+void Reporting(const FunctionCallbackInfo<Value>& args) {
+  // Instrumented builtins must also take the same branches for JS progress.
+  const bool instrument_node =
+      std::getenv("RECORD_REPLAY_INSTRUMENT_NODE") != nullptr;
+  args.GetReturnValue().Set(v8::recordreplay::DependencyGraphEnabled() ||
+                            instrument_node);
 }
 
 void Init(const FunctionCallbackInfo<Value>& args) {
@@ -287,6 +299,7 @@ void AsyncDependencyGraph::CreatePerIsolateProperties(
     IsolateData* isolate_data, Local<ObjectTemplate> target) {
   Isolate* isolate = isolate_data->isolate();
   SetMethod(isolate, target, "dependencyGraphInstrumented", Instrumented);
+  SetMethod(isolate, target, "dependencyGraphReporting", Reporting);
   SetMethod(isolate, target, "dependencyGraphInit", Init);
   SetMethod(isolate, target, "dependencyGraphInitTimer", InitTimer);
   SetMethod(isolate, target, "dependencyGraphInitMicrotask", InitMicrotask);
@@ -303,6 +316,7 @@ void AsyncDependencyGraph::CreatePerIsolateProperties(
 void AsyncDependencyGraph::RegisterExternalReferences(
     ExternalReferenceRegistry* registry) {
   registry->Register(Instrumented);
+  registry->Register(Reporting);
   registry->Register(Init);
   registry->Register(InitTimer);
   registry->Register(InitMicrotask);

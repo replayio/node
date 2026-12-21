@@ -98,6 +98,11 @@ steps:
       BUILDKITE_DOCKER_ENVS=$$(env | awk -F= '/^BUILDKITE/{printf "-e %s ", $$1}')
       BUILDKITE_AGENT_BIN="$$(command -v buildkite-agent)"
       REPLAYIO_NODE_REF="$$BUILDKITE_COMMIT" ./scripts/docker/build_node_builder
+      # The new linux-node-build leaves the one it replaced untagged, which keeps
+      # its layers from docker's build cache GC: the machine's lasting disk fills
+      # (other-runtimes-7: 241 such images, ENOSPC). Untagged images only: the
+      # tagged ones and the build cache stay. The machine runs one job at a time.
+      docker image prune --force > /dev/null
       mkdir -p "$$NODE_REPO"
       # Build containers carry the checkout they build in, so a job can stop
       # any that still use it. One left behind by a job the agent killed (a
@@ -175,6 +180,7 @@ steps:
     key: "node-test-node-recording"
     depends_on:
       - "build-node-linux"
+    timeout_in_minutes: 60
     # In-house suite expected to pass deterministically: take shared can_replay agents before other jobs.
     priority: 1
     agents:

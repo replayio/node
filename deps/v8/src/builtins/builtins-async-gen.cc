@@ -88,12 +88,13 @@ TNode<Object> AsyncBuiltinsAssembler::Await(TNode<Context> context,
   // where we can verify no "then" property exists).
   Label if_non_thenable_fast_path(this), if_thenable_slow_path(this),
       done(this);
+  Label if_record_replay_reports(this, Label::kDeferred);
   TVARIABLE(Object, var_result);
   {
     TNode<Uint32T> promiseHookFlags = PromiseHookFlags();
     GotoIf(IsIsolatePromiseHookEnabledOrDebugIsActiveOrHasAsyncEventDelegate(
                promiseHookFlags),
-           &if_thenable_slow_path);
+           &if_record_replay_reports);
 #ifdef V8_ENABLE_JAVASCRIPT_PROMISE_HOOKS
     GotoIf(IsContextPromiseHookEnabled(promiseHookFlags),
            &if_thenable_slow_path);
@@ -106,6 +107,27 @@ TNode<Object> AsyncBuiltinsAssembler::Await(TNode<Context> context,
     TNode<Map> value_map = LoadMap(value_heap_object);
     Branch(IsJSReceiverMap(value_map), &if_thenable_slow_path,
            &if_non_thenable_fast_path);
+
+    BIND(&if_record_replay_reports);
+    {
+      // Reporting promises to the Replay dependency graph doesn't keep awaits
+      // off the fast path, which then reports the promises it skips.
+      GotoIfNot(RecordReplayOnlyReportsPromises(promiseHookFlags),
+                &if_thenable_slow_path);
+      Label if_non_thenable(this);
+      GotoIf(TaggedIsSmi(value), &if_non_thenable);
+      Branch(IsJSReceiver(CAST(value)), &if_thenable_slow_path,
+             &if_non_thenable);
+      BIND(&if_non_thenable);
+      TNode<HeapObject> throwaway =
+          CAST(CallRuntime(Runtime::kRecordReplayReportThrowawayPromise,
+                           native_context, value, outer_promise));
+      auto [on_resolve, on_reject] = get_closures(native_context);
+      CallBuiltin(Builtin::kAsyncAwaitNonThenableFastPath, native_context,
+                  value, on_resolve, throwaway);
+      var_result = UndefinedConstant();
+      Goto(&done);
+    }
   }
 
   BIND(&if_non_thenable_fast_path);
@@ -184,7 +206,7 @@ TNode<Object> AsyncBuiltinsAssembler::Await(TNode<Context> context,
   // case of PromiseHooks or debugging.
   TVARIABLE(Object, var_throwaway, UndefinedConstant());
   Label if_instrumentation(this, Label::kDeferred),
-      if_instrumentation_done(this);
+      if_instrumentation_done(this), if_context_hook(this);
   TNode<Uint32T> promiseHookFlags = PromiseHookFlags();
   GotoIf(IsIsolatePromiseHookEnabledOrDebugIsActiveOrHasAsyncEventDelegate(
              promiseHookFlags),
@@ -194,13 +216,30 @@ TNode<Object> AsyncBuiltinsAssembler::Await(TNode<Context> context,
   // in Runtime::kDebugAsyncFunctionSuspended below if native hooks are set.
   // It creates a throwaway promise that will trigger an init event and get
   // passed into Builtin::kPerformPromiseThen below.
-  GotoIfNot(IsContextPromiseHookEnabled(promiseHookFlags),
-            &if_instrumentation_done);
+  Branch(IsContextPromiseHookEnabled(promiseHookFlags), &if_context_hook,
+         &if_instrumentation_done);
+  BIND(&if_context_hook);
   var_throwaway = NewJSPromise(context, value);
 #endif  // V8_ENABLE_JAVASCRIPT_PROMISE_HOOKS
   Goto(&if_instrumentation_done);
   BIND(&if_instrumentation);
   {
+    // Allocate the throwaway promise the program's own hooks need, or report
+    // the one that is skipped without any.
+    Label if_program(this);
+    TNode<Uint32T> programFlags =
+        RecordReplayProgramPromiseHookFlags(promiseHookFlags);
+    GotoIf(IsIsolatePromiseHookEnabledOrDebugIsActiveOrHasAsyncEventDelegate(
+               programFlags),
+           &if_program);
+#ifdef V8_ENABLE_JAVASCRIPT_PROMISE_HOOKS
+    GotoIf(IsContextPromiseHookEnabled(programFlags), &if_context_hook);
+#endif
+    var_throwaway = CallRuntime(Runtime::kRecordReplayReportThrowawayPromise,
+                                native_context, value, outer_promise);
+    Goto(&if_instrumentation_done);
+
+    BIND(&if_program);
     var_throwaway =
         CallRuntime(Runtime::kDebugAsyncFunctionSuspended, native_context,
                     value, outer_promise, on_reject, generator);

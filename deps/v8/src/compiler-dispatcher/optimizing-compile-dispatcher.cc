@@ -4,6 +4,7 @@
 
 #include "src/compiler-dispatcher/optimizing-compile-dispatcher.h"
 
+#include "include/replayio.h"
 #include "src/base/atomicops.h"
 #include "src/base/fpu.h"
 #include "src/base/logging.h"
@@ -116,6 +117,12 @@ void OptimizingCompileTaskExecutor::EnsureStarted() {
 
     task_states_ =
         base::OwnedVector<OptimizingCompileTaskState>::New(max_tasks);
+    // When recording/replaying, the points where functions are queued for
+    // optimization don't replay. A job posted with events disallowed runs on
+    // the platform's threads which record nothing, and accepts work at such
+    // points (see DefaultJobState::NotifyConcurrencyIncrease).
+    replayio::AutoDisallowEvents disallow(
+        "OptimizingCompileTaskExecutor::EnsureStarted");
     job_handle_ = V8::GetCurrentPlatform()->PostJob(
         kTaskPriority, std::make_unique<CompileTask>(this));
   }
@@ -326,6 +333,9 @@ void OptimizingCompileDispatcher::StartTearDown() {
 }
 
 void OptimizingCompileDispatcher::InstallOptimizedFunctions() {
+  // Which stack check installs a finished job doesn't replay.
+  replayio::AutoDisallowEvents disallow(
+      "OptimizingCompileDispatcher::InstallOptimizedFunctions");
   HandleScope handle_scope(isolate_);
 
   for (;;) {

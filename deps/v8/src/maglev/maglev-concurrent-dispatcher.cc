@@ -4,6 +4,7 @@
 
 #include "src/maglev/maglev-concurrent-dispatcher.h"
 
+#include "include/replayio.h"
 #include "src/base/fpu.h"
 #include "src/codegen/compiler.h"
 #include "src/compiler/compilation-dependencies.h"
@@ -329,6 +330,16 @@ class MaglevConcurrentDispatcher::JobTask final : public v8::JobTask {
 MaglevConcurrentDispatcher::MaglevConcurrentDispatcher(Isolate* isolate)
     : isolate_(isolate) {
   bool enable = v8_flags.concurrent_recompilation && maglev::IsMaglevEnabled();
+  // When replaying, Maglev compiles on the thread that asks for it, with
+  // events disallowed (see Compiler::CompileOptimized). Pauses discard and
+  // reinstrument optimized code, and each would have to wait for compiles in
+  // flight. A recording can therefore keep running a function in a lower tier
+  // while its replay runs Maglev code, with other frame sizes, so deep
+  // recursion can reach the stack limit at another depth. Overflowing the stack invalidates the
+  // recording (see Isolate::StackOverflow). Some operations also produce other
+  // NaN bits in Maglev than in lower tiers, such as Float64Min and Float64Max
+  // on x64.
+  if (recordreplay::IsReplaying()) enable = false;
   if (enable) {
     if (FlagsMightEnableMaglevTracing()) {
       PrintF("Concurrent maglev has been disabled for tracing.\n");
@@ -339,6 +350,11 @@ MaglevConcurrentDispatcher::MaglevConcurrentDispatcher(Isolate* isolate)
     TaskPriority priority = v8_flags.concurrent_maglev_high_priority_threads
                                 ? TaskPriority::kUserBlocking
                                 : TaskPriority::kUserVisible;
+    // When recording, jobs are queued at points which don't replay. A job
+    // posted with events disallowed runs on the platform's threads which
+    // record nothing, and accepts work at such points (see
+    // DefaultJobState::NotifyConcurrencyIncrease).
+    replayio::AutoDisallowEvents disallow("MaglevConcurrentDispatcher");
     job_handle_ = V8::GetCurrentPlatform()->PostJob(
         priority, std::make_unique<JobTask>(this));
     DCHECK(is_enabled());
@@ -363,6 +379,10 @@ void MaglevConcurrentDispatcher::EnqueueJob(
 }
 
 void MaglevConcurrentDispatcher::FinalizeFinishedJobs() {
+  // Which jobs have finished, and which stack check finalizes them, doesn't
+  // replay.
+  replayio::AutoDisallowEvents disallow(
+      "MaglevConcurrentDispatcher::FinalizeFinishedJobs");
   HandleScope handle_scope(isolate_);
   while (!outgoing_queue_.IsEmpty()) {
     std::unique_ptr<MaglevCompilationJob> job;
@@ -389,6 +409,10 @@ void MaglevConcurrentDispatcher::FinalizeFinishedJobs() {
 }
 
 void MaglevConcurrentDispatcher::AwaitCompileJobs() {
+  // Joining runs queued jobs on this thread, and the job posted again below
+  // has to run on the threads which record nothing, as the first one does.
+  replayio::AutoDisallowEvents disallow(
+      "MaglevConcurrentDispatcher::AwaitCompileJobs");
   // Use Join to wait until there are no more queued or running jobs.
   {
     AllowGarbageCollection allow_before_parking;
@@ -405,6 +429,9 @@ void MaglevConcurrentDispatcher::AwaitCompileJobs() {
 }
 
 void MaglevConcurrentDispatcher::Flush(BlockingBehavior behavior) {
+  // When recording, what is queued here depends on thread timing, which
+  // doesn't replay.
+  replayio::AutoDisallowEvents disallow("MaglevConcurrentDispatcher::Flush");
   while (!incoming_queue_.IsEmpty()) {
     std::unique_ptr<MaglevCompilationJob> job;
     if (incoming_queue_.Dequeue(&job)) {

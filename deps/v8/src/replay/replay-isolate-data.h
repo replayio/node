@@ -140,6 +140,10 @@ class ReplayIsolateData {
     return compilation_cache_scripts_;
   }
 
+  // The progress counter that wasm code ticks on isolates other than the main
+  // thread's, which nothing reads (see RecordReplayInitWasmProgress).
+  uint64_t* wasm_progress_counter() { return &wasm_progress_counter_; }
+
  private:
   std::vector<ReplayGCPollParticipant*> gc_poll_participants_;
   std::vector<ReplayGCPollParticipant*> active_gc_poll_participants_;
@@ -192,6 +196,8 @@ class ReplayIsolateData {
   internal::Address* tracked_weak_refs_location_ = nullptr;
 
   std::unordered_map<int, int> compilation_cache_scripts_;
+
+  uint64_t wasm_progress_counter_ = 0;
 };
 
 }  // namespace replayio

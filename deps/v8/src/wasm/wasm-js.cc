@@ -33,6 +33,7 @@
 #include "src/wasm/streaming-decoder.h"
 #include "src/wasm/value-type.h"
 #include "src/wasm/wasm-debug.h"
+#include "src/replay/wasm-progress.h"
 #include "src/wasm/wasm-engine.h"
 #include "src/wasm/wasm-limits.h"
 #include "src/wasm/wasm-objects-inl.h"
@@ -3966,6 +3967,10 @@ CompileTimeImports WasmJs::CompileTimeImportsFromArgument(
   CompileTimeImports result;
   if (base::FPU::GetFlushDenormals()) {
     result.Add(CompileTimeImport::kDisableDenormalFloats);
+  }
+  if (V8_UNLIKELY(RecordReplayWasmDebugging()) &&
+      RecordReplayIsNodeInternalWasmCompile(isolate)) {
+    result.Add(CompileTimeImport::kRecordReplayInternal);
   }
   if (!IsJSReceiver(*arg)) return result;
   DirectHandle<JSReceiver> receiver = Cast<JSReceiver>(arg);

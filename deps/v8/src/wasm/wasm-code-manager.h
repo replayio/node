@@ -374,6 +374,22 @@ class V8_EXPORT_PRIVATE WasmCode final {
     return ForDebuggingField::decode(flags_);
   }
 
+  // Replay: whether this debugging code was compiled only because a replay
+  // runs the main thread's wasm in debug code from the start, when the
+  // recording ran regular code (see NativeModule::SetRecordReplayOnlyDebug).
+  bool record_replay_only_debug() const {
+    return record_replay_only_debug_.load(std::memory_order_relaxed);
+  }
+  void set_record_replay_only_debug(bool value) {
+    record_replay_only_debug_.store(value, std::memory_order_relaxed);
+  }
+
+  // Whether the recording ran debugging code where this code runs, which is
+  // what node's replay rules about non-debug frames go by.
+  bool RecordReplayRecordedForDebugging() const {
+    return for_debugging() && !record_replay_only_debug();
+  }
+
   bool is_dying() const {
     return is_dying(ref_count_bitfield_.load(std::memory_order_acquire));
   }
@@ -519,6 +535,10 @@ class V8_EXPORT_PRIVATE WasmCode final {
   using ExecutionTierField = KindField::Next<ExecutionTier, 2>;
   using ForDebuggingField = ExecutionTierField::Next<ForDebugging, 2>;
   using FrameHasFeedbackSlotField = ForDebuggingField::Next<bool, 1>;
+
+  // Set when the code is published. Debugging code compiled for a frame that
+  // keeps its marking resets it right after (DebugInfo).
+  std::atomic<bool> record_replay_only_debug_ = false;
 
   // WasmCode is ref counted. Counters are held by:
   //   1) The jump table / code table.
@@ -850,6 +870,24 @@ class V8_EXPORT_PRIVATE NativeModule final {
   // recompilation happens lazily.
   void SetDebugState(DebugState);
 
+  // Replay: whether this module is in debug state only because a replay runs
+  // the main thread's wasm in debug code from the start, while no debugger of
+  // the program is enabled on an isolate using it. Debugging code published
+  // meanwhile is marked (WasmCode::record_replay_only_debug), as the recording
+  // ran regular code there. Set by the WasmEngine.
+  void SetRecordReplayOnlyDebug(bool value) {
+    base::RecursiveMutexGuard lock(&allocation_mutex_);
+    record_replay_only_debug_ = value;
+  }
+  bool record_replay_only_debug() const {
+    base::RecursiveMutexGuard lock(&allocation_mutex_);
+    return record_replay_only_debug_;
+  }
+  // Removes debugging code whose marking differs from the module's, so later
+  // calls compile code with the current marking, as the recording recompiled
+  // whenever a debugger of the program was enabled or disabled.
+  void RecordReplayRemoveOnlyDebugMismatches();
+
   // Check whether this modules is in debug state.
   DebugState IsInDebugState() const {
     base::RecursiveMutexGuard lock(&allocation_mutex_);
@@ -1147,6 +1185,8 @@ class V8_EXPORT_PRIVATE NativeModule final {
   std::unique_ptr<NamesProvider> names_provider_;
 
   DebugState debug_state_ = kNotDebugging;
+
+  bool record_replay_only_debug_ = false;
 
   // End of fields protected by {allocation_mutex_}.
   //////////////////////////////////////////////////////////////////////////////

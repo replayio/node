@@ -86,8 +86,6 @@ NodeMainInstance::~NodeMainInstance() {
   platform_->DisposeIsolate(isolate_);
 }
 
-extern void RecordReplayFinishRecording();
-
 ExitCode NodeMainInstance::Run() {
   Locker locker(isolate_);
   Isolate::Scope isolate_scope(isolate_);
