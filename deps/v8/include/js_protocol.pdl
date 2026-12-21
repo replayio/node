@@ -580,6 +580,8 @@ domain Debugger
     parameters
       # Maximum number of frame locations to return
       optional number maxFrames
+      # Leave out frames in scripts that record/replay ignores.
+      optional boolean skipReplayIgnoredScripts
     returns
       array of Location frameLocations
 

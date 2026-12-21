@@ -204,6 +204,8 @@ extern uint64_t* gProgressCounter;
 
 static uint64_t gLastExceptionUnwindProgress;
 
+extern std::atomic<bool> gRecordReplayAbortWatch;
+
 RUNTIME_FUNCTION(Runtime_UnwindAndFindExceptionHandler) {
   SealHandleScope shs(isolate);
   DCHECK_EQ(0, args.length());
@@ -216,10 +218,20 @@ RUNTIME_FUNCTION(Runtime_UnwindAndFindExceptionHandler) {
   // a script, try/catch block, or try/finally block. If the progress counter
   // when unwinding is the same as the last time when unwinding, this is a
   // frame unwind instead of an initial throw and we can ignore it.
+  //
+  // A replay which watches for its recording's abort point reports every
+  // unwind. The recording's main thread reported none from there on, as a
+  // report advances the progress, so the replay ends at the first one, in the
+  // driver's progress increment and with the throwing frame still on the
+  // stack. A second throw at the progress of a reported one would otherwise
+  // unwind the frame the recording aborted in. It can be a throw the recording
+  // made as well, ahead of the bytecode it aborted at: the replay then ends
+  // within the step the recording ended in.
   if (recordreplay::IsRecordingOrReplaying() &&
       !recordreplay::AreEventsDisallowed() &&
       IsMainThread() &&
-      *gProgressCounter != gLastExceptionUnwindProgress) {
+      (*gProgressCounter != gLastExceptionUnwindProgress ||
+       gRecordReplayAbortWatch.load(std::memory_order_relaxed))) {
     RecordReplayOnExceptionUnwind(isolate);
     gLastExceptionUnwindProgress = *gProgressCounter;
   }
