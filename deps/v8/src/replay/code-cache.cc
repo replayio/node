@@ -60,6 +60,10 @@ struct CodeCacheOrigin {
   // Whether it refers to instrumentation sites, which only exist in the
   // process which compiled it.
   uint64_t has_instrumentation_sites = 0;
+  // Whether any of it may have been compiled with precise coverage, which
+  // changes what the program computes: sloppy functions' arguments objects see
+  // stores to parameters that a declaration shadows.
+  uint64_t has_coverage = 0;
 };
 
 uint64_t HashString(Isolate* isolate, DirectHandle<String> string,
@@ -161,17 +165,20 @@ std::unique_ptr<ScriptCompiler::CachedData> SerializeWhenRecording(
       wrapped_arguments, WithScopeCount(*info));
   origin.instrumented = script->record_replay_instrumented();
   origin.has_instrumentation_sites = BytecodeHasInstrumentationSites();
+  // Bytecode flushing stays off once coverage left best-effort mode, so any
+  // function compiled since may have been compiled with it.
+  origin.has_coverage = !isolate->is_best_effort_code_coverage() ||
+                        isolate->disable_bytecode_flushing();
   return AppendOrigin(*data, origin);
 }
 
-// Whether the recording accepts the cache, given its origin (whose magic is
-// left 0 if it has none).
-bool CheckWhenRecording(Isolate* isolate, AlignedCachedData* cached_data,
-                        const CodeCacheOrigin& origin,
-                        DirectHandle<String> source,
-                        const ScriptDetails& script_details,
-                        int with_scope_count, bool instrumented,
-                        bool* deserialize) {
+// Whether the cache is accepted, given its origin (whose magic is left 0 if it
+// has none), and whether the recording can run its code instead of compiling
+// the script from its source as the replay does.
+bool CheckCache(Isolate* isolate, AlignedCachedData* cached_data,
+                const CodeCacheOrigin& origin, DirectHandle<String> source,
+                const ScriptDetails& script_details, int with_scope_count,
+                bool instrumented, bool* deserialize) {
   internal::HandleScope scope(isolate);
   AutoDisallowEvents disallow("CodeCache.Check");
   Handle<FixedArray> wrapped_arguments;
@@ -203,16 +210,17 @@ bool CheckWhenRecording(Isolate* isolate, AlignedCachedData* cached_data,
   // The program can use a worker's cache on the main thread or the other way
   // around, and only the main thread's code is instrumented. Instrumentation
   // sites only exist in the process which compiled the bytecode. Precise
-  // coverage changes what a compile from source produces, which the replay
-  // does: block counters, and functions nothing refers to.
+  // coverage, when the cache was made or now, changes what a compile from
+  // source produces, which the replay does.
   //
   // Coverage started after the cache was used isn't seen here: functions the
   // cache had compiled keep code without it when recording, while the replay
-  // compiles them once they are called. Their coverage then differs, as it
-  // does for functions whose bytecode V8 flushed on one side only.
+  // compiles them once they are called. Their coverage then differs, and so
+  // can what they compute, as for functions whose bytecode V8 flushed on one
+  // side only before coverage started.
   *deserialize = origin.instrumented == instrumented &&
                  !origin.has_instrumentation_sites &&
-                 !BytecodeHasInstrumentationSites() &&
+                 !origin.has_coverage && !BytecodeHasInstrumentationSites() &&
                  isolate->is_best_effort_code_coverage();
   return true;
 }
@@ -268,12 +276,18 @@ MaybeDirectHandle<SharedFunctionInfo> RecordReplayDeserializeCodeCache(
 
   if (!AreCodeCachesRecorded()) {
     // A replay which diverged, as in an evaluation at a pause, has nothing to
-    // be faithful to, but a cache made while recording has code compiled for
-    // that recording, such as the sites of its assertions.
+    // be faithful to. A cache made while recording is checked as it would be
+    // then, but it has code compiled for that recording, such as the sites of
+    // its assertions, so the script is compiled from its source.
     if (recordreplay::IsReplaying() &&
         recordreplay::HasDivergedFromRecording()) {
-      if (origin.magic == CodeCacheOrigin::kMagic) return {};
-      return deserialize_cache();
+      if (origin.magic != CodeCacheOrigin::kMagic) return deserialize_cache();
+      bool deserialize = false;
+      if (!CheckCache(isolate, &v8_data, origin, source, script_details,
+                      with_scope_count, instrumented, &deserialize)) {
+        cached_data->Reject();
+      }
+      return {};
     }
     // Otherwise the cache's use can't be recorded, so it is rejected on both
     // sides.
@@ -283,9 +297,8 @@ MaybeDirectHandle<SharedFunctionInfo> RecordReplayDeserializeCodeCache(
   bool accepted = false;
   bool deserialize = false;
   if (recordreplay::IsRecording()) {
-    accepted =
-        CheckWhenRecording(isolate, &v8_data, origin, source, script_details,
-                           with_scope_count, instrumented, &deserialize);
+    accepted = CheckCache(isolate, &v8_data, origin, source, script_details,
+                          with_scope_count, instrumented, &deserialize);
   }
   accepted = recordreplay::RecordReplayValue("CodeCache.Deserialize.accepted",
                                              accepted);

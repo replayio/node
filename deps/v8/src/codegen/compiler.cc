@@ -164,7 +164,9 @@ static bool RecordReplayIgnoresScript(const ScriptDetails& script_details) {
 // The program's own scripts with such names get the same treatment. One given
 // a cache made without recording whose code isn't its source's runs that code
 // on both sides, but if V8 flushes the bytecode, or the in-memory compilation
-// cache hands the script out again, the replay compiles it from source.
+// cache hands the script out again, the replay compiles it from source. Caches
+// they make while recording are made for the recording's flags, so they are
+// rejected.
 static bool RecordReplayDeserializesCodeCache(
     const ScriptDetails& script_details, AlignedCachedData* cached_data) {
   if (!recordreplay::IsRecordingOrReplaying()) return false;
