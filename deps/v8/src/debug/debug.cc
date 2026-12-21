@@ -5558,6 +5558,43 @@ static InternalCommandCallback gInternalCommandCallbacks[] = {
 // Function to invoke on command callbacks which we don't have a C++ implementation for.
 static Eternal<Value>* gCommandCallback;
 
+// A replay can end with an exception set and on its way to its handler: at an
+// event the recording didn't get to between a throw and its handler, or where
+// a throw past the abort point was made with events disallowed, which ends the
+// replay once they are allowed again. A pause at the final checkpoint then has
+// the frames as the throw found them. Its commands run without the exception
+// and its message, which are put back afterwards and aren't reported to them:
+// the recording never threw it.
+//
+// Only a replay which watches for its abort point or ended at it gets here
+// with an exception, and commands are handled as they are everywhere else.
+class V8_NODISCARD RecordReplayAbortPointExceptionScope {
+ public:
+  explicit RecordReplayAbortPointExceptionScope(Isolate* isolate)
+      : isolate_(isolate) {
+    if (!gRecordReplayAbortWatch.load(std::memory_order_relaxed) ||
+        !isolate->has_exception() || isolate->is_execution_terminating()) {
+      return;
+    }
+    exception_ = Handle<Object>(isolate->exception(), isolate);
+    message_ = Handle<Object>(isolate->pending_message(), isolate);
+    isolate->clear_internal_exception();
+    isolate->clear_pending_message();
+  }
+
+  ~RecordReplayAbortPointExceptionScope() {
+    if (!exception_.is_null()) {
+      isolate_->set_exception(*exception_);
+      isolate_->set_pending_message(*message_);
+    }
+  }
+
+ private:
+  Isolate* isolate_;
+  Handle<Object> exception_;
+  Handle<Object> message_;
+};
+
 char* CommandCallback(const char* command, const char* params) {
   CHECK(IsMainThread());
   replayio::AutoDisallowEvents disallow;
@@ -5569,17 +5606,7 @@ char* CommandCallback(const char* command, const char* params) {
 
   HandleScope scope(isolate);
 
-  // A replay can end with an exception set and on its way to its handler: at
-  // an event the recording didn't get to between a throw and its handler, or
-  // where a throw past the abort point was made with events disallowed, which
-  // ends the replay once they are allowed again. A pause at the final
-  // checkpoint then has the frames as the throw found them. Its commands run
-  // without the exception, which is put back afterwards and isn't reported to
-  // them: the recording never threw it.
-  std::optional<Isolate::ExceptionScope> exception_scope;
-  if (isolate->has_exception() && !isolate->is_execution_terminating()) {
-    exception_scope.emplace(isolate);
-  }
+  RecordReplayAbortPointExceptionScope exception_scope(isolate);
 
   Handle<Object> undefined = isolate->factory()->undefined_value();
   Handle<String> paramsStr = CStringToHandle(isolate, params);
