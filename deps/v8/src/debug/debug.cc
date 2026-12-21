@@ -4496,6 +4496,26 @@ static bool RecordReplayAbortLocation(Tagged<BytecodeArray> bytecode_array,
 // For a frame of a function which isn't running bytecode.
 static const int kRecordReplayNoBytecodeOffset = kMinInt;
 
+// Whether a frame is at a bytecode which follows its function's exit site, so
+// that it leaves the function without another site: a Return, which can run
+// out of memory in the tiering its interrupt budget check starts, or the
+// suspend of a generator (see BytecodeGenerator::BuildReturn and
+// BuildSuspendPoint).
+static bool RecordReplayIsLeavingFunction(Tagged<BytecodeArray> bytecode_array,
+                                          int bytecode_offset) {
+  if (bytecode_offset < 0 || bytecode_offset >= bytecode_array->length()) {
+    // Not at one of the function's bytecodes: nothing says a site follows.
+    return true;
+  }
+  interpreter::Bytecode bytecode;
+  interpreter::BytecodeArrayBuilder::RecordReplayNextBytecodeOffset(
+      reinterpret_cast<const uint8_t*>(
+          bytecode_array->GetFirstBytecodeAddress()),
+      bytecode_offset, &bytecode);
+  return bytecode == interpreter::Bytecode::kReturn ||
+         bytecode == interpreter::Bytecode::kSuspendGenerator;
+}
+
 // Whether a frame is still ahead of the progress increment its function starts
 // with: in the stack check on entry, or making the function's context,
 // arguments object or rest array.
@@ -4617,6 +4637,51 @@ static bool RecordReplayGetFrameFunctions(
 }
 
 #if V8_ENABLE_WEBASSEMBLY
+// Whether a frame is a wasm function's or belongs to a call into or out of
+// wasm. The wrapper compiled for an exported function has a stub's frame.
+static bool RecordReplayIsWasmFrame(StackFrame* frame) {
+  switch (frame->type()) {
+    case StackFrame::WASM:
+    case StackFrame::WASM_TO_JS:
+    case StackFrame::JS_TO_WASM:
+    case StackFrame::WASM_JSPI:
+#if V8_ENABLE_DRUMBRAKE
+    case StackFrame::WASM_INTERPRETER_ENTRY:
+#endif  // V8_ENABLE_DRUMBRAKE
+    case StackFrame::WASM_DEBUG_BREAK:
+    case StackFrame::C_WASM_ENTRY:
+    case StackFrame::WASM_STACK_ENTRY:
+    case StackFrame::WASM_STACK_EXIT:
+    case StackFrame::WASM_EXIT:
+    case StackFrame::WASM_LIFTOFF_SETUP:
+    case StackFrame::WASM_SEGMENT_START:
+      return true;
+    case StackFrame::TURBOFAN_STUB_WITH_CONTEXT:
+      return frame->LookupCode()->kind() == CodeKind::JS_TO_WASM_FUNCTION;
+    default:
+      return false;
+  }
+}
+
+// Whether a wasm frame (RecordReplayIsWasmFrame) is one of a plain call: a
+// wasm function's, or one of the wrappers a call from JavaScript into wasm or
+// from wasm into JavaScript goes through. The others belong to a function
+// which hasn't been entered yet (StackFrame::WASM_LIFTOFF_SETUP, where the
+// first call of a Liftoff function makes its feedback vector), to a stack
+// which JSPI switches to or from, or to things a recording's main thread
+// doesn't run.
+static bool RecordReplayIsWasmCallFrame(StackFrame* frame) {
+  switch (frame->type()) {
+    case StackFrame::WASM:
+    case StackFrame::WASM_TO_JS:
+    case StackFrame::JS_TO_WASM:
+    case StackFrame::TURBOFAN_STUB_WITH_CONTEXT:
+      return true;
+    default:
+      return false;
+  }
+}
+
 // Where a frame is in a wasm function, when the recording debugs wasm: the
 // function's index and the frame's position, which is the offset in the
 // module's bytes of the instruction the frame is at. A replay runs the same
@@ -4744,39 +4809,48 @@ static bool RecordReplayGetWasmFrameFunctions(
 // reached would be in it. Recovering such a frame's position needs the code's
 // source positions, which this doesn't read yet.
 //
-// A recording which doesn't debug wasm (RecordReplayWasmDebugging) knows them
-// with a wasm function's frame on the stack in one case: a counted JavaScript
-// frame is above every wasm frame, as when a function which wasm imports runs
-// out of memory. Wasm then has no part in what is counted. Its frames and the
-// stubs which call into and out of it aren't JavaScript frames, and the one
-// wrapper which is, the builtin an exported function runs, has a function of
-// the wasm script, which no count includes. A replay can't get back into the
-// wasm function either: the frame above it ends the replay at its next site,
-// at a throw or at an entry.
+// With anything of wasm on the stack (RecordReplayIsWasmFrame) they are known
+// for plain calls only (RecordReplayIsWasmCallFrame). A frame of any other
+// kind leaves them unknown wherever it is: a replay which got the frames below
+// a function still being set up would run that function's body, which the
+// recording never entered.
 //
-// They aren't known there with a wasm frame innermost, the heap running out
-// in something the wasm function does itself, such as growing a table. Wasm
-// code which isn't debugged has no progress increments and no sites. A replay
-// which got the JavaScript frame below it, at its call into wasm, would run
-// the rest of the wasm function with nothing to end it before it calls
-// JavaScript or returns, however long that takes and whatever it allocates. A
-// wasm function which TurboFan inlined into its JavaScript caller is the same
-// without a frame of its own (see RecordReplayGetOptimizedFrameFunctions).
+// Wasm code which isn't debugged (RecordReplayWasmDebugging) has no progress
+// increments and no sites, so nothing can stop a replay inside it: once it
+// runs again, by a return into it or from the call which ran out of memory in
+// it, it goes on until it calls JavaScript or returns, however long that
+// takes and whatever it allocates. A recording which doesn't debug wasm
+// therefore knows its frames in one case: a counted JavaScript frame is above
+// everything of wasm, as when a function which wasm imports runs out of
+// memory, and that frame still has a site ahead of it. The replay then ends at
+// that site, at a throw or at an entry, before the frame can return into
+// wasm. Wasm has no part in what is counted: its frames and wrappers aren't
+// JavaScript frames, and the one wrapper which is, the builtin an exported
+// function runs, has a function of the wasm script, which no count includes.
+// They aren't known where the frame is leaving its function
+// (RecordReplayIsLeavingFunction), where it hasn't entered it yet or returns
+// through baseline code, which leaves it out, where something of wasm is
+// innermost, or where a wasm function was inlined into its JavaScript caller
+// (see RecordReplayGetOptimizedFrameFunctions).
 //
 // A recording which debugs wasm counts its wasm functions' frames as a replay
 // has them on the instrumentation's stack, and gives the innermost one's
 // function and position when it is a wasm frame (see
 // RecordReplayGetWasmFrameFunctions, which also says where they aren't
-// known). The wasm of node's own modules is never debugged, and is to such a
-// recording what all wasm is to one which doesn't debug it. TurboFan inlines
-// no wasm function into JavaScript in such a recording (see
+// known). A replay runs every one of them in debugging code, which asks the
+// watch at each instruction's breakpoint site and at its exit sites, and
+// increments the progress counter where it enters a function or a loop. So a
+// JavaScript frame which returns into wasm past its own last site, or a
+// wrapper which goes on to call a wasm function, gets no further than the
+// next instruction or the function's entry. The wasm of node's own modules is
+// never debugged, and its frames leave the frames unknown wherever they are.
+// TurboFan inlines no wasm function into JavaScript in such a recording (see
 // JSWasmInliningPhase).
 //
 // A wasm frame is never one which is still entering its function. Liftoff
-// code increments the progress counter ahead of everything else it calls, a
-// function whose frame is still being set up has a frame of another type
-// (StackFrame::WASM_LIFTOFF_SETUP), and optimized code at its function's
-// start isn't known.
+// code increments the progress counter ahead of everything else it calls
+// once its frame is set up, and optimized code at its function's start isn't
+// known.
 //
 // An interpreted frame has saved the offset of the bytecode it is running:
 // its handler saves it ahead of every call it makes, the one of an allocation
@@ -4803,17 +4877,27 @@ void RecordReplayGetAbortFrame(Isolate* isolate, int* depth,
   std::vector<std::pair<Tagged<SharedFunctionInfo>, int>> functions;
 #if V8_ENABLE_WEBASSEMBLY
   std::vector<std::pair<int, int>> wasm_functions;
+  // Whether a frame of wasm which isn't debugged can be passed over: a
+  // counted frame is above it and ends the replay before returning into it.
+  bool above_wasm = false;
 #endif  // V8_ENABLE_WEBASSEMBLY
   for (StackFrameIterator it(isolate); !it.done(); it.Advance()) {
 #if V8_ENABLE_WEBASSEMBLY
-    if (it.frame()->type() == StackFrame::WASM) {
-      if (!RecordReplayIsDebuggedWasmFrame(it.frame())) {
-        if (!count) {
+    if (RecordReplayIsWasmFrame(it.frame())) {
+      if (!RecordReplayIsWasmCallFrame(it.frame())) {
+        return;
+      }
+      if (!RecordReplayWasmDebugging()) {
+        if (!above_wasm) {
           return;
         }
         continue;
       }
-      if (!RecordReplayGetWasmFrameFunctions(WasmFrame::cast(it.frame()),
+      if (it.frame()->type() != StackFrame::WASM) {
+        continue;
+      }
+      if (!RecordReplayIsDebuggedWasmFrame(it.frame()) ||
+          !RecordReplayGetWasmFrameFunctions(WasmFrame::cast(it.frame()),
                                              &wasm_functions)) {
         return;
       }
@@ -4835,6 +4919,16 @@ void RecordReplayGetAbortFrame(Isolate* isolate, int* depth,
       return;
     }
     for (auto [shared, bytecode_offset] : functions) {
+#if V8_ENABLE_WEBASSEMBLY
+      if (IsScript(shared->script()) &&
+          Cast<Script>(shared->script())->type() == Script::Type::kWasm) {
+        // The builtin an exported wasm function runs.
+        if (!RecordReplayWasmDebugging() && !above_wasm) {
+          return;
+        }
+        continue;
+      }
+#endif  // V8_ENABLE_WEBASSEMBLY
       if (!RecordReplayIsInstrumentedFunction(shared)) {
         continue;
       }
@@ -4851,6 +4945,10 @@ void RecordReplayGetAbortFrame(Isolate* isolate, int* depth,
                                        &innermost_location)) {
           return;
         }
+#if V8_ENABLE_WEBASSEMBLY
+        above_wasm =
+            !RecordReplayIsLeavingFunction(bytecode_array, bytecode_offset);
+#endif  // V8_ENABLE_WEBASSEMBLY
       }
       count++;
     }
@@ -4951,55 +5049,6 @@ static bool RecordReplayIsStopSite(const char* kind) {
   return !strcmp(kind, "breakpoint") || !strcmp(kind, "exit");
 }
 
-// Whether a replay's bytecode for a function, generated again, is the bytecode
-// a frame of the function runs. Each generation registers its sites anew, so
-// their indexes differ, and bytecode keeps feedback in itself as it runs.
-static bool RecordReplayIsFrameBytecode(const std::vector<uint8_t>& generated,
-                                        const std::vector<uint8_t>& frame) {
-  using interpreter::Bytecode;
-  using interpreter::Bytecodes;
-  if (generated.size() != frame.size()) {
-    return false;
-  }
-  int length = static_cast<int>(generated.size());
-  for (int offset = 0; offset < length;) {
-    Bytecode bytecode;
-    int next =
-        interpreter::BytecodeArrayBuilder::RecordReplayNextBytecodeOffset(
-            generated.data(), offset, &bytecode);
-    interpreter::OperandScale scale = interpreter::OperandScale::kSingle;
-    int start = offset;
-    if (Bytecodes::IsPrefixScalingBytecode(
-            Bytecodes::FromByte(generated[offset]))) {
-      scale = Bytecodes::PrefixBytecodeToOperandScale(
-          Bytecodes::FromByte(generated[offset]));
-      start++;
-    }
-    if (memcmp(&generated[offset], &frame[offset], start + 1 - offset)) {
-      return false;
-    }
-    bool has_site_index = bytecode == Bytecode::kRecordReplayInstrumentation ||
-                          bytecode ==
-                              Bytecode::kRecordReplayInstrumentationGenerator ||
-                          bytecode == Bytecode::kRecordReplayAssertValue;
-    for (int i = 0; i < Bytecodes::NumberOfOperands(bytecode); i++) {
-      if ((i == 0 && has_site_index) ||
-          Bytecodes::GetOperandType(bytecode, i) ==
-              interpreter::OperandType::kEmbeddedFeedback) {
-        continue;
-      }
-      int operand = start + Bytecodes::GetOperandOffset(bytecode, i, scale);
-      int size =
-          static_cast<int>(Bytecodes::GetOperandSize(bytecode, i, scale));
-      if (memcmp(&generated[operand], &frame[operand], size)) {
-        return false;
-      }
-    }
-    offset = next;
-  }
-  return true;
-}
-
 // What a recording's abort location comes to in the bytecode of the replaying
 // frame which is at it.
 struct RecordReplayAbortMapping {
@@ -5019,8 +5068,8 @@ struct RecordReplayAbortMapping {
 //
 // A recording's bytecode and a replay's are written from the same operations
 // apart from where their variables are, and a replay's has its sites between
-// them. The function is generated three times, each with a log of what its
-// bytecode was written from:
+// them. The function is generated twice, each with a log of what its bytecode
+// was written from:
 // - As the recording generated it, which says which operation the bytecode at
 //   the abort location is. Its bytecodes have to be the ones the recording
 //   had, by their hash, which makes the one at the abort location's index the
@@ -5030,9 +5079,6 @@ struct RecordReplayAbortMapping {
 //   position and order. The breakpoint and exit sites written before the
 //   abort location's operation are the ones the frame has ahead of whatever
 //   it runs in that operation's place, and all the later ones come after it.
-// - As this replay generates it, which has to be the frame's bytecode: that
-//   is what says that generating the function again gives what it gave when
-//   the function was compiled.
 // Counting the sites is then enough to tell the two groups apart in the
 // frame's bytecode, whose offsets are different.
 //
@@ -5069,12 +5115,6 @@ static bool RecordReplayMapAbortLocation(Isolate* isolate,
       (location >> kRecordReplayAbortLocationIndexBits) &
       ((uint64_t{1} << kRecordReplayAbortLocationHashBits) - 1);
 
-  std::vector<uint8_t> frame_bytes(
-      reinterpret_cast<const uint8_t*>(
-          frame_bytecode->GetFirstBytecodeAddress()),
-      reinterpret_cast<const uint8_t*>(
-          frame_bytecode->GetFirstBytecodeAddress()) +
-          frame_bytecode->length());
   std::vector<int> frame_sites;
   bool block_coverage = false;
   for (interpreter::BytecodeArrayIterator it(frame_bytecode); !it.done();
@@ -5145,10 +5185,7 @@ static bool RecordReplayMapAbortLocation(Isolate* isolate,
     }
   }
 
-  return RecordReplayGenerateBytecode(isolate, shared,
-                                      RecordReplayBytecodeForm::kReplay,
-                                      block_coverage, &bytecodes, nullptr) &&
-         RecordReplayIsFrameBytecode(bytecodes, frame_bytes);
+  return true;
 }
 
 // Set while replaying once the main thread has reached the progress its
@@ -5798,26 +5835,32 @@ static Eternal<Value>* gCommandCallback;
 // and its message, which are put back afterwards and aren't reported to them:
 // the recording never threw it.
 //
-// Only a replay which watches for its abort point or ended at it gets here
-// with an exception, and commands are handled as they are everywhere else.
+// Commands only run in a replay, and only one which ended at its abort point
+// has an exception set when one runs. The message is kept apart from it: a
+// throw sets its message first, and the replay can end in between.
 class V8_NODISCARD RecordReplayAbortPointExceptionScope {
  public:
   explicit RecordReplayAbortPointExceptionScope(Isolate* isolate)
       : isolate_(isolate) {
-    if (!gRecordReplayAbortWatch.load(std::memory_order_relaxed) ||
-        !isolate->has_exception() || isolate->is_execution_terminating()) {
+    if (!recordreplay::IsReplaying()) {
       return;
     }
-    exception_ = Handle<Object>(isolate->exception(), isolate);
-    message_ = Handle<Object>(isolate->pending_message(), isolate);
-    isolate->clear_internal_exception();
-    isolate->clear_pending_message();
+    if (isolate->has_exception() && !isolate->is_execution_terminating()) {
+      exception_ = Handle<Object>(isolate->exception(), isolate);
+      isolate->clear_internal_exception();
+    }
+    if (isolate->has_pending_message()) {
+      message_ = Handle<Object>(isolate->pending_message(), isolate);
+      isolate->clear_pending_message();
+    }
   }
 
   ~RecordReplayAbortPointExceptionScope() {
+    if (!message_.is_null()) {
+      isolate_->set_pending_message(*message_);
+    }
     if (!exception_.is_null()) {
       isolate_->set_exception(*exception_);
-      isolate_->set_pending_message(*message_);
     }
   }
 
