@@ -131,6 +131,7 @@
 #include "src/profiler/profile-generator-inl.h"
 #include "src/profiler/tick-sample.h"
 #include "src/regexp/regexp-utils.h"
+#include "src/replay/abort-point.h"
 #include "src/replay/dependency-graph.h"
 #include "src/replay/wasm-progress.h"
 #include "src/roots/static-roots.h"
@@ -253,11 +254,6 @@ static void (*gRecordReplayFinishRecordingBeforeAbort)(const char* reason,
                                                        int frame_depth,
                                                        uint64_t frame_location);
 
-namespace internal {
-extern void RecordReplayGetAbortFrame(Isolate* isolate, int* depth,
-                                      uint64_t* location);
-}  // namespace internal
-
 // When V8 cannot allocate memory FatalProcessOutOfMemory is called. The default
 // OOM error handler is called and execution is stopped.
 void i::V8::FatalProcessOutOfMemory(i::Isolate* i_isolate, const char* location,
@@ -265,8 +261,9 @@ void i::V8::FatalProcessOutOfMemory(i::Isolate* i_isolate, const char* location,
   gCrashReason = location;
   // Running out of memory ends the program as it would without recording, and
   // the recording ends here rather than being lost to a crash: where the main
-  // thread is, if that is the thread out of heap and its frames are known, and
-  // at the recording's last checkpoint otherwise.
+  // thread is, if that is the thread out of heap and its frames are known,
+  // where its progress counter last got if only that is, and at the
+  // recording's last checkpoint otherwise.
   //
   // Finishing the recording can run out of memory itself, which gets here
   // again. The driver is then left alone, and the abort goes ahead.
@@ -12268,8 +12265,6 @@ extern void ClearPauseDataCallback();
 extern void PossibleBreakpointsCallback(const char* source_id);
 extern int RecordReplayCurrentGeneratorIdRaw();
 extern size_t RecordReplayCountStackFramesCallback();
-extern void RecordReplayAbortWatchCallback(size_t frame_depth,
-                                           uint64_t frame_location);
 
 // Whether execution within node internal scripts should advance the progress counter.
 static bool gRecordReplayInstrumentNodeInternals;
