@@ -5536,6 +5536,21 @@ void FunctionCallbackRecordReplaySetClearPauseDataCallback(const FunctionCallbac
   i::gClearPauseDataCallback = new Eternal<Value>(v8isolate, callArgs[0]);
 }
 
+#if V8_ENABLE_WEBASSEMBLY
+static i::MaybeHandle<i::Script> MaybeGetDebuggedWasmScript(
+    i::Isolate* isolate, Local<Value> script_id) {
+  std::unique_ptr<char[]> id =
+      i::Cast<i::String>(*Utils::OpenHandle(*script_id))->ToCString();
+  i::Handle<i::Script> script;
+  if (i::RecordReplayWasmDebugging() &&
+      i::MaybeGetScript(isolate, atoi(id.get())).ToHandle(&script) &&
+      script->type() == i::Script::Type::kWasm) {
+    return script;
+  }
+  return {};
+}
+#endif  // V8_ENABLE_WEBASSEMBLY
+
 // Returns the location ({ line, column }) of a module byte offset in a wasm
 // script (see RecordReplayWasmLines), or undefined for other and unknown
 // scripts and when wasm isn't debugged.
@@ -5544,14 +5559,10 @@ void FunctionCallbackRecordReplayGetWasmLocation(
   CHECK(recordreplay::IsRecordingOrReplaying());
   CHECK(IsMainThread());
 
-  i::Isolate* isolate = reinterpret_cast<i::Isolate*>(callArgs.GetIsolate());
-  std::unique_ptr<char[]> script_id =
-      i::Cast<i::String>(*Utils::OpenHandle(*callArgs[0]))->ToCString();
-  i::Handle<i::Script> script;
 #if V8_ENABLE_WEBASSEMBLY
-  if (i::RecordReplayWasmDebugging() &&
-      i::MaybeGetScript(isolate, atoi(script_id.get())).ToHandle(&script) &&
-      script->type() == i::Script::Type::kWasm) {
+  i::Isolate* isolate = reinterpret_cast<i::Isolate*>(callArgs.GetIsolate());
+  i::Handle<i::Script> script;
+  if (MaybeGetDebuggedWasmScript(isolate, callArgs[0]).ToHandle(&script)) {
     uint32_t offset = static_cast<uint32_t>(
         i::Object::NumberValue(*Utils::OpenHandle(*callArgs[1])));
     i::RecordReplayWasmLines::Location location =
@@ -5562,6 +5573,19 @@ void FunctionCallbackRecordReplayGetWasmLocation(
     callArgs.GetReturnValue().Set(Utils::ToLocal(obj));
   }
 #endif  // V8_ENABLE_WEBASSEMBLY
+}
+
+void FunctionCallbackRecordReplayIsWasmScript(
+    const FunctionCallbackInfo<Value>& callArgs) {
+  CHECK(recordreplay::IsRecordingOrReplaying());
+  CHECK(IsMainThread());
+
+  bool is_wasm = false;
+#if V8_ENABLE_WEBASSEMBLY
+  i::Isolate* isolate = reinterpret_cast<i::Isolate*>(callArgs.GetIsolate());
+  is_wasm = !MaybeGetDebuggedWasmScript(isolate, callArgs[0]).is_null();
+#endif  // V8_ENABLE_WEBASSEMBLY
+  callArgs.GetReturnValue().Set(is_wasm);
 }
 
 void FunctionCallbackRecordReplayIgnoreScript(const FunctionCallbackInfo<Value>& callArgs) {
