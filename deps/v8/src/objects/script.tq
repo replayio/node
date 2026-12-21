@@ -16,8 +16,8 @@ bitfield struct ScriptFlags extends uint31 {
   deserialized: bool: 1 bit;
   // Replay: whether the script's bytecode has record/replay instrumentation.
   record_replay_instrumented: bool: 1 bit;
-  // Replay: whether a function of the script was compiled after the script.
-  record_replay_compiled_lazily: bool: 1 bit;
+  // Replay: whether the script's functions changed after it was compiled.
+  record_replay_functions_changed: bool: 1 bit;
 }
 
 extern class Script extends Struct {

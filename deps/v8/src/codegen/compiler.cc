@@ -3156,7 +3156,7 @@ bool Compiler::Compile(Isolate* isolate, Handle<SharedFunctionInfo> shared_info,
 
   Handle<Script> script(Cast<Script>(shared_info->script()), isolate);
   if (recordreplay::IsRecording()) {
-    script->set_record_replay_compiled_lazily(true);
+    script->set_record_replay_functions_changed(true);
   }
 
   // Set up parse info.

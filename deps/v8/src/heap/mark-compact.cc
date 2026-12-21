@@ -3599,6 +3599,11 @@ void MarkCompactCollector::FlushBytecodeFromSFI(
     Tagged<SharedFunctionInfo> shared_info) {
   DCHECK(shared_info->HasBytecodeArray());
 
+  if (recordreplay::IsRecording() && IsScript(shared_info->script())) {
+    Cast<Script>(shared_info->script())
+        ->set_record_replay_functions_changed(true);
+  }
+
   // Retain objects required for uncompiled data.
   Tagged<String> inferred_name = shared_info->inferred_name();
   int start_position = shared_info->StartPosition();

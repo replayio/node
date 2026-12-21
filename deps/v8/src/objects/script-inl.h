@@ -172,12 +172,12 @@ void Script::set_record_replay_instrumented(bool value) {
   set_flags(RecordReplayInstrumentedBit::update(flags(), value));
 }
 
-bool Script::record_replay_compiled_lazily() const {
-  return RecordReplayCompiledLazilyBit::decode(flags());
+bool Script::record_replay_functions_changed() const {
+  return RecordReplayFunctionsChangedBit::decode(flags());
 }
 
-void Script::set_record_replay_compiled_lazily(bool value) {
-  set_flags(RecordReplayCompiledLazilyBit::update(flags(), value));
+void Script::set_record_replay_functions_changed(bool value) {
+  set_flags(RecordReplayFunctionsChangedBit::update(flags(), value));
 }
 
 ScriptOriginOptions Script::origin_options() {

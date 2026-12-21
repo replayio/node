@@ -147,11 +147,11 @@ class Script : public TorqueGeneratedScript<Script, Struct> {
   inline bool record_replay_instrumented() const;
   inline void set_record_replay_instrumented(bool value);
 
-  // [record_replay_compiled_lazily]: whether one of the script's functions was
-  // compiled after the script itself, which is only kept track of when
-  // recording.
-  inline bool record_replay_compiled_lazily() const;
-  inline void set_record_replay_compiled_lazily(bool value);
+  // [record_replay_functions_changed]: whether one of the script's functions
+  // was compiled, or had its bytecode flushed, after the script itself was
+  // compiled. Only kept track of when recording.
+  inline bool record_replay_functions_changed() const;
+  inline void set_record_replay_functions_changed(bool value);
 
   // [origin_options]: optional attributes set by the embedder via ScriptOrigin,
   // and used by the embedder to make decisions about the script. V8 just passes
