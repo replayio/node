@@ -21,6 +21,7 @@
 #include "src/compiler/wasm-compiler-definitions.h"
 #include "src/objects/object-list-macros.h"
 #include "src/objects/torque-defined-classes.h"
+#include "src/replay/wasm-progress.h"
 #include "src/trap-handler/trap-handler.h"
 #include "src/wasm/compilation-environment.h"
 #include "src/wasm/function-body-decoder-impl.h"
@@ -272,6 +273,9 @@ class TurboshaftGraphBuildingInterface
             index + 1, RepresentationFor(decoder->sig_->GetParam(index)));
       }
       instance_cache_.Initialize(trusted_instance_data, decoder->module_);
+      if (RecordReplayWasmDebugging()) {
+        RecordReplayLoadProgressAddresses(trusted_instance_data);
+      }
     } else {
       trusted_instance_data = real_parameters_[0];
       for (; index < decoder->sig_->parameter_count(); index++) {
@@ -373,6 +377,9 @@ class TurboshaftGraphBuildingInterface
     if (mode_ == kRegular) {
       StackCheck(WasmStackCheckOp::Kind::kFunctionEntry, decoder);
     }
+    // Inlined functions tick too, so that a function ticks the same in every
+    // tier, inlined or not.
+    RecordReplayProgressTick();
 
     if (v8_flags.trace_wasm) {
       __ SetCurrentOrigin(
@@ -487,6 +494,7 @@ class TurboshaftGraphBuildingInterface
     }
 
     StackCheck(WasmStackCheckOp::Kind::kLoop, decoder);
+    RecordReplayProgressTick();
 
     TSBlock* loop_merge = NewBlockWithPhis(decoder, &block->start_merge);
     block->merge_block = loop_merge;
@@ -3655,6 +3663,7 @@ class TurboshaftGraphBuildingInterface
       __ Bind(if_catch);
       UnpackWasmException(decoder, block->exception, values);
     }
+    RecordReplayProgressTick();
   }
 
   void Delegate(FullDecoder* decoder, uint32_t depth, Control* block) {
@@ -3702,6 +3711,7 @@ class TurboshaftGraphBuildingInterface
 
     BindBlockAndGeneratePhis(decoder, block->false_or_loop_or_catch_block,
                              nullptr, &block->exception);
+    RecordReplayProgressTick();
   }
 
   void TryTable(FullDecoder* decoder, Control* block) { Try(decoder, block); }
@@ -3721,6 +3731,7 @@ class TurboshaftGraphBuildingInterface
         DCHECK_EQ(values.size(), 1);
         values.last().op = block->exception;
       }
+      RecordReplayProgressTick();
       BrOrRet(decoder, catch_case.br_imm.depth);
       return;
     }
@@ -3803,6 +3814,7 @@ class TurboshaftGraphBuildingInterface
       }
     }
 
+    RecordReplayProgressTick();
     BrOrRet(decoder, catch_case.br_imm.depth);
 
     bool is_last = &catch_case == &block->catch_cases.last();
@@ -7982,6 +7994,60 @@ class TurboshaftGraphBuildingInterface
     __ WasmStackCheck(kind);
   }
 
+  // Replay: the instance's progress counter and target progress never change,
+  // so their addresses are loaded once, in the function's first block, and
+  // passed on to inlined callees, which run on the caller's instance.
+  void RecordReplayLoadProgressAddresses(
+      V<WasmTrustedInstanceData> trusted_instance_data) {
+    record_replay_progress_counter_ = LOAD_IMMUTABLE_INSTANCE_FIELD(
+        trusted_instance_data, RecordReplayProgressCounter,
+        MemoryRepresentation::UintPtr());
+    record_replay_target_progress_ = LOAD_IMMUTABLE_INSTANCE_FIELD(
+        trusted_instance_data, RecordReplayTargetProgress,
+        MemoryRepresentation::UintPtr());
+  }
+
+  void RecordReplaySetProgressAddresses(V<WordPtr> progress_counter,
+                                        V<WordPtr> target_progress) {
+    record_replay_progress_counter_ = progress_counter;
+    record_replay_target_progress_ = target_progress;
+  }
+
+  // The tick Liftoff emits (LiftoffAssembler::RecordReplayProgressTick):
+  // increment the instance's progress counter and, at its target progress,
+  // call the stack guard, which tells the record/replay driver.
+  void RecordReplayProgressTick() {
+    if (!RecordReplayWasmDebugging()) return;
+    V<Word64> next = __ Word64Add(
+        __ Load(record_replay_progress_counter_, LoadOp::Kind::RawAligned(),
+                MemoryRepresentation::Uint64()),
+        1);
+    __ Store(record_replay_progress_counter_, next,
+             StoreOp::Kind::RawAligned(), MemoryRepresentation::Uint64(),
+             compiler::kNoWriteBarrier);
+    V<Word64> target =
+        __ Load(record_replay_target_progress_, LoadOp::Kind::RawAligned(),
+                MemoryRepresentation::Uint64());
+    IF (UNLIKELY(__ Word64Equal(next, target))) {
+      // The call the function-entry stack check makes (see
+      // StackCheckLoweringReducer). The driver can run API interrupt
+      // callbacks here, whose JS may write to the module's memory, globals and
+      // tables or grow its memory, so nothing loaded before may be reused
+      // after it: replay runs Liftoff code, which reloads them.
+      const CallDescriptor* call_descriptor =
+          compiler::Linkage::GetStubCallDescriptor(
+              __ graph_zone(), NoContextDescriptor{}, 0,
+              CallDescriptor::kNoFlags, Operator::kNoProperties,
+              StubCallMode::kCallWasmRuntimeStub);
+      const TSCallDescriptor* ts_call_descriptor = TSCallDescriptor::Create(
+          call_descriptor, compiler::CanThrow::kNo,
+          compiler::LazyDeoptOnThrow::kNo, __ graph_zone());
+      __ Call(__ RelocatableWasmBuiltinCallTarget(Builtin::kWasmStackGuard),
+              {}, ts_call_descriptor, OpEffects().CanCallAnything());
+      instance_cache_.ReloadCachedMemory();
+    }
+  }
+
  private:
   std::pair<V<Word32>, V<HeapObject>> BuildImportedFunctionTargetAndImplicitArg(
       FullDecoder* decoder, uint32_t function_index) {
@@ -9075,6 +9141,10 @@ class TurboshaftGraphBuildingInterface
     inlinee_decoder.interface().set_inlining_id(
         static_cast<uint8_t>(inlining_positions_->size() - 1));
     inlinee_decoder.interface().set_parent_position(call_position);
+    if (RecordReplayWasmDebugging()) {
+      inlinee_decoder.interface().RecordReplaySetProgressAddresses(
+          record_replay_progress_counter_, record_replay_target_progress_);
+    }
     // Explicitly disable deopts if it has already been disabled for this
     // function.
     if (!deopts_enabled()) {
@@ -9343,6 +9413,10 @@ class TurboshaftGraphBuildingInterface
 
   // The instance cache to use (may be owned or passed in).
   InstanceCache& instance_cache_;
+
+  // Replay: see RecordReplayLoadProgressAddresses.
+  V<WordPtr> record_replay_progress_counter_ = V<WordPtr>::Invalid();
+  V<WordPtr> record_replay_target_progress_ = V<WordPtr>::Invalid();
 
   // Yes, a *pointer* to a `unique_ptr`. The `unique_ptr` is allocated lazily
   // when adding the first assumption.
