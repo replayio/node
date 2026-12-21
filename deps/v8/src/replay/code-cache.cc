@@ -13,7 +13,6 @@
 #include "src/objects/shared-function-info-inl.h"
 #include "src/objects/string-inl.h"
 #include "src/replay/dependency-graph.h"
-#include "src/replay/replay-isolate-data.h"
 #include "src/replay/replayio.h"
 #include "src/snapshot/code-serializer.h"
 #include "src/snapshot/snapshot-utils.h"
@@ -45,10 +44,10 @@ using internal::Tagged;
 
 namespace {
 
-// What a code cache was compiled from, added to the end of those made while
-// recording. FlagList::Hash() has the recording's build in it, so a cache from
-// another build, where bytecode can be different, is rejected before this is
-// read.
+// What a code cache was compiled from, put after the payload of those made
+// while recording, where V8 ignores it. FlagList::Hash() has the recording's
+// build in it, so a cache from another build, where bytecode can be different,
+// is rejected before this is read.
 struct CodeCacheOrigin {
   static constexpr uint64_t kMagic = 0x6f72696765706c79;
 
@@ -57,16 +56,9 @@ struct CodeCacheOrigin {
   uint64_t source_hash = 0;
   // Whether the bytecode advances the progress counter.
   uint64_t instrumented = 0;
-};
-static_assert(sizeof(CodeCacheOrigin) % internal::kPointerAlignment == 0);
-
-// What became of a code cache in the recording, as the replay sees it.
-enum class CodeCacheUse {
-  kRejected,
-  // Accepted, with code which is the same as the source's.
-  kCompiledFromSource,
-  // Accepted, with code the source may not compile to.
-  kDeserialized,
+  // Whether it refers to instrumentation sites, which only exist in the
+  // process which compiled it.
+  uint64_t has_instrumentation_sites = 0;
 };
 
 uint64_t HashString(Isolate* isolate, DirectHandle<String> string,
@@ -118,35 +110,42 @@ bool BytecodeHasInstrumentationSites() {
          internal::RecordReplayDependencyGraph::AssertsUpdates();
 }
 
-// The cache with its origin added to the payload.
+// Where the origin of a cache starts: after its payload, so that a program
+// can add bytes after it, as V8 allows.
+size_t OriginOffset(const uint8_t* data) {
+  return SerializedCodeData::kHeaderSize +
+         base::ReadLittleEndianValue<uint32_t>(
+             reinterpret_cast<internal::Address>(data) +
+             SerializedCodeData::kPayloadLengthOffset);
+}
+
 std::unique_ptr<ScriptCompiler::CachedData> AppendOrigin(
     const ScriptCompiler::CachedData& data, const CodeCacheOrigin& origin) {
+  CHECK_EQ(OriginOffset(data.data), static_cast<size_t>(data.length));
   int length = data.length + sizeof(origin);
   uint8_t* buffer = internal::NewArray<uint8_t>(length);
   memcpy(buffer, data.data, data.length);
   memcpy(buffer + data.length, &origin, sizeof(origin));
-
-  internal::Address header = reinterpret_cast<internal::Address>(buffer);
-  int payload_length = length - SerializedCodeData::kHeaderSize;
-  base::WriteLittleEndianValue<uint32_t>(
-      header + SerializedCodeData::kPayloadLengthOffset, payload_length);
+  // The checksum covers everything after the header.
   if (internal::v8_flags.verify_snapshot_checksum) {
     base::WriteLittleEndianValue<uint32_t>(
-        header + SerializedCodeData::kChecksumOffset,
+        reinterpret_cast<internal::Address>(buffer) +
+            SerializedCodeData::kChecksumOffset,
         internal::Checksum(base::Vector<const uint8_t>(
-            buffer + SerializedCodeData::kHeaderSize, payload_length)));
+            buffer + SerializedCodeData::kHeaderSize,
+            length - SerializedCodeData::kHeaderSize)));
   }
   return std::make_unique<ScriptCompiler::CachedData>(
       buffer, length, ScriptCompiler::CachedData::BufferOwned);
 }
 
+// Precondition: the cache passed V8's sanity check, so its payload fits.
 bool ReadOrigin(const AlignedCachedData& data, CodeCacheOrigin* origin) {
-  if (data.length() < static_cast<int>(SerializedCodeData::kHeaderSize +
-                                       sizeof(CodeCacheOrigin))) {
+  size_t offset = OriginOffset(data.data());
+  if (static_cast<size_t>(data.length()) < offset + sizeof(CodeCacheOrigin)) {
     return false;
   }
-  memcpy(origin, data.data() + data.length() - sizeof(CodeCacheOrigin),
-         sizeof(CodeCacheOrigin));
+  memcpy(origin, data.data() + offset, sizeof(CodeCacheOrigin));
   return origin->magic == CodeCacheOrigin::kMagic;
 }
 
@@ -155,15 +154,10 @@ std::unique_ptr<ScriptCompiler::CachedData> SerializeWhenRecording(
   // Reading the flag hash would record it, and the replay doesn't read it.
   AutoDisallowEvents disallow("CodeCache.Serialize");
   std::unique_ptr<ScriptCompiler::CachedData> data(
-      internal::CodeSerializer::Serialize(isolate, info));
+      internal::CodeSerializer::SerializeWithoutRecordReplay(isolate, info));
   if (!data) return data;
 
   DirectHandle<Script> script(internal::Cast<Script>(info->script()), isolate);
-  ReplayIsolateData* isolate_data = isolate->replay_data();
-  if (isolate_data &&
-      isolate_data->scripts_with_unknown_code().contains(script->id())) {
-    return data;
-  }
   MaybeHandle<FixedArray> wrapped_arguments;
   if (script->is_wrapped()) {
     wrapped_arguments = handle(script->wrapped_arguments(), isolate);
@@ -173,15 +167,16 @@ std::unique_ptr<ScriptCompiler::CachedData> SerializeWhenRecording(
       isolate, direct_handle(internal::Cast<String>(script->source()), isolate),
       wrapped_arguments, WithScopeCount(*info));
   origin.instrumented = script->record_replay_instrumented();
+  origin.has_instrumentation_sites = BytecodeHasInstrumentationSites();
   return AppendOrigin(*data, origin);
 }
 
-CodeCacheUse CheckWhenRecording(Isolate* isolate,
-                                AlignedCachedData* cached_data,
-                                DirectHandle<String> source,
-                                const ScriptDetails& script_details,
-                                int with_scope_count, bool instrumented,
-                                bool* deserialize) {
+// Whether the recording accepts the cache.
+bool CheckWhenRecording(Isolate* isolate, AlignedCachedData* cached_data,
+                        DirectHandle<String> source,
+                        const ScriptDetails& script_details,
+                        int with_scope_count, bool instrumented,
+                        bool* deserialize) {
   internal::HandleScope scope(isolate);
   AutoDisallowEvents disallow("CodeCache.Check");
   Handle<FixedArray> wrapped_arguments;
@@ -193,21 +188,25 @@ CodeCacheUse CheckWhenRecording(Isolate* isolate,
                                      script_details.origin_options),
       &result);
   if (result != internal::SerializedCodeSanityCheckResult::kSuccess) {
-    return CodeCacheUse::kRejected;
+    return false;
   }
+  // V8 only compares the length of the source with the cache's, so a program
+  // can run cached code which isn't its source's (bytenode does). The replay
+  // compiles the program's scripts from their source, to instrument them.
   CodeCacheOrigin origin;
   if (!ReadOrigin(*cached_data, &origin) ||
       origin.source_hash != HashSource(isolate, source,
                                        script_details.wrapped_arguments,
                                        with_scope_count)) {
-    *deserialize = true;
-    return CodeCacheUse::kDeserialized;
+    return false;
   }
   // The program can use a worker's cache on the main thread or the other way
-  // around, and only the main thread's code is instrumented.
+  // around, and only the main thread's code is instrumented. Instrumentation
+  // sites only exist in the process which compiled the bytecode.
   *deserialize = origin.instrumented == instrumented &&
+                 !origin.has_instrumentation_sites &&
                  !BytecodeHasInstrumentationSites();
-  return CodeCacheUse::kCompiledFromSource;
+  return true;
 }
 
 }  // namespace
@@ -225,15 +224,21 @@ ScriptCompiler::CachedData* RecordReplaySerializeCodeCache(
   }
   int length = static_cast<int>(recordreplay::RecordReplayValue(
       "CodeCache.Serialize.length", data ? data->length : 0));
-  if (!length) return nullptr;
-  if (recordreplay::IsReplaying()) {
+  if (length && recordreplay::IsReplaying()) {
     data = std::make_unique<ScriptCompiler::CachedData>(
         internal::NewArray<uint8_t>(length), length,
         ScriptCompiler::CachedData::BufferOwned);
   }
-  recordreplay::RecordReplayBytes("CodeCache.Serialize.data",
-                                  const_cast<uint8_t*>(data->data), length);
-  return data.release();
+  if (length) {
+    recordreplay::RecordReplayBytes("CodeCache.Serialize.data",
+                                    const_cast<uint8_t*>(data->data), length);
+  }
+  // A replay that diverged, on any thread, may have read nothing.
+  if (recordreplay::IsReplaying() && recordreplay::HasDivergedFromRecording()) {
+    return internal::CodeSerializer::SerializeWithoutRecordReplay(isolate,
+                                                                  info);
+  }
+  return length ? data.release() : nullptr;
 }
 
 MaybeDirectHandle<SharedFunctionInfo> RecordReplayDeserializeCodeCache(
@@ -241,36 +246,28 @@ MaybeDirectHandle<SharedFunctionInfo> RecordReplayDeserializeCodeCache(
     DirectHandle<String> source, const ScriptDetails& script_details,
     MaybeDirectHandle<Script> maybe_cached_script, bool instrumented,
     int with_scope_count) {
-  CodeCacheUse use = CodeCacheUse::kRejected;
+  // Without recording the cache's use, the program's caches are rejected on
+  // both sides.
+  if (!AreCodeCachesRecorded()) {
+    cached_data->Reject();
+    return {};
+  }
+  bool accepted = false;
   bool deserialize = false;
   if (recordreplay::IsRecording()) {
-    use = CheckWhenRecording(isolate, cached_data, source, script_details,
-                             with_scope_count, instrumented, &deserialize);
+    accepted = CheckWhenRecording(isolate, cached_data, source, script_details,
+                                  with_scope_count, instrumented, &deserialize);
   }
-  use = static_cast<CodeCacheUse>(recordreplay::RecordReplayValue(
-      "CodeCache.Deserialize.use", static_cast<uintptr_t>(use)));
-  if (recordreplay::IsReplaying()) {
-    if (use == CodeCacheUse::kRejected) cached_data->Reject();
-    deserialize = use == CodeCacheUse::kDeserialized;
-    if (deserialize) {
-      cached_data->set_record_replay_flag_check(
-          AlignedCachedData::RecordReplayFlagCheck::kNone);
-    }
+  accepted = recordreplay::RecordReplayValue("CodeCache.Deserialize.accepted",
+                                             accepted);
+  if (!accepted) {
+    cached_data->Reject();
+    return {};
   }
   if (!deserialize) return {};
-
-  MaybeDirectHandle<SharedFunctionInfo> maybe_result;
-  {
-    AutoDisallowEvents disallow("CodeCache.Deserialize");
-    maybe_result = internal::CodeSerializer::Deserialize(
-        isolate, cached_data, source, script_details, maybe_cached_script);
-  }
-  DirectHandle<SharedFunctionInfo> result;
-  if (use == CodeCacheUse::kDeserialized && maybe_result.ToHandle(&result)) {
-    isolate->EnsureReplayData()->scripts_with_unknown_code().insert(
-        internal::Cast<Script>(result->script())->id());
-  }
-  return maybe_result;
+  AutoDisallowEvents disallow("CodeCache.Deserialize");
+  return internal::CodeSerializer::Deserialize(
+      isolate, cached_data, source, script_details, maybe_cached_script);
 }
 
 }  // namespace replayio

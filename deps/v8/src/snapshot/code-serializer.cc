@@ -52,9 +52,14 @@ CodeSerializer::CodeSerializer(Isolate* isolate, uint32_t source_hash)
 ScriptCompiler::CachedData* CodeSerializer::Serialize(
     Isolate* isolate, Handle<SharedFunctionInfo> info) {
   if (replayio::AreCodeCachesRecorded()) {
-    // Calls this again when recording, with events disallowed.
     return replayio::RecordReplaySerializeCodeCache(isolate, info);
   }
+  return SerializeWithoutRecordReplay(isolate, info);
+}
+
+// static
+ScriptCompiler::CachedData* CodeSerializer::SerializeWithoutRecordReplay(
+    Isolate* isolate, Handle<SharedFunctionInfo> info) {
   TRACE_EVENT_CALL_STATS_SCOPED(isolate, "v8", "V8.SerializeCode");
   NestedTimedHistogramScope histogram_timer(
       isolate->counters()->compile_serialize());
@@ -860,18 +865,12 @@ base::Vector<const uint8_t> SerializedCodeData::Payload() const {
 
 SerializedCodeData::SerializedCodeData(AlignedCachedData* data)
     : SerializedData(const_cast<uint8_t*>(data->data()), data->length()),
-      record_replay_flag_check_(data->record_replay_flag_check()) {}
+      record_replay_builtin_(data->record_replay_builtin()) {}
 
 bool SerializedCodeData::RecordReplayFlagsMatch(uint32_t flags_hash) const {
-  switch (record_replay_flag_check_) {
-    case AlignedCachedData::RecordReplayFlagCheck::kCurrent:
-      return flags_hash == FlagList::Hash();
-    case AlignedCachedData::RecordReplayFlagCheck::kBuiltin:
-      return flags_hash == FlagList::RecordReplayBuiltinCodeCacheHash();
-    case AlignedCachedData::RecordReplayFlagCheck::kNone:
-      return true;
-  }
-  UNREACHABLE();
+  return flags_hash == (record_replay_builtin_
+                            ? FlagList::RecordReplayBuiltinCodeCacheHash()
+                            : FlagList::Hash());
 }
 
 SerializedCodeData SerializedCodeData::FromCachedData(

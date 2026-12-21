@@ -164,11 +164,10 @@ static bool RecordReplayDeserializesCodeCache(
     const ScriptDetails& script_details, AlignedCachedData* cached_data) {
   if (!recordreplay::IsRecordingOrReplaying()) return false;
   if (RecordReplayIgnoresScriptByName(script_details)) {
-    cached_data->set_record_replay_flag_check(
-        AlignedCachedData::RecordReplayFlagCheck::kBuiltin);
+    cached_data->set_record_replay_builtin();
     return false;
   }
-  return replayio::AreCodeCachesRecorded();
+  return true;
 }
 
 static void SetRecordReplayFlags(UnoptimizedCompileFlags& flags,
@@ -2667,6 +2666,14 @@ Handle<SharedFunctionInfo> BackgroundMergeTask::CompleteMergeInForeground(
 
   HandleScope handle_scope(isolate);
   DirectHandle<Script> old_script = cached_script_.ToHandleChecked();
+  // Replay: functions compiled into new_script move to old_script. A script
+  // deserialized from a code cache has the instrumentation of the compile which
+  // made the cache, and replayio::RecordReplayDeserializeCodeCache only
+  // deserializes one with the instrumentation of the script it merges into.
+  if (recordreplay::IsRecordingOrReplaying()) {
+    CHECK_EQ(old_script->record_replay_instrumented(),
+             new_script->record_replay_instrumented());
+  }
   ConstantPoolPointerForwarder forwarder(
       isolate, isolate->main_thread_local_heap(), old_script);
 

@@ -4,7 +4,6 @@
 #include <atomic>
 #include <memory>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include "include/v8-internal.h"
@@ -141,12 +140,6 @@ class ReplayIsolateData {
     return compilation_cache_scripts_;
   }
 
-  // Ids of the scripts whose code came from a code cache and may not be what
-  // their source compiles to (see src/replay/code-cache.h).
-  std::unordered_set<int>& scripts_with_unknown_code() {
-    return scripts_with_unknown_code_;
-  }
-
  private:
   std::vector<ReplayGCPollParticipant*> gc_poll_participants_;
   std::vector<ReplayGCPollParticipant*> active_gc_poll_participants_;
@@ -199,7 +192,6 @@ class ReplayIsolateData {
   internal::Address* tracked_weak_refs_location_ = nullptr;
 
   std::unordered_map<int, int> compilation_cache_scripts_;
-  std::unordered_set<int> scripts_with_unknown_code_;
 };
 
 }  // namespace replayio
