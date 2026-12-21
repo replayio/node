@@ -4092,9 +4092,13 @@ static const int kRecordReplayNoBytecodeOffset = kMinInt;
 // never got to, with the scope the failed allocation was meant to set up.
 //
 // A generator or async function resuming also starts at the stack check on
-// entry but doesn't increment the progress counter again, so running out of
-// memory there leaves out a frame which already ran. The replay then runs the
-// resumed function until its next increment or return.
+// entry, and increments the progress counter again once it has restored its
+// registers (see BytecodeGenerator::BuildSuspendPoint). Running out of memory
+// in that stack check leaves out a frame which already ran, and the replay
+// then ends at the increment. Nothing else between the stack check and the
+// increment allocates, so every frame which is counted has incremented the
+// counter since it got on the stack, which the driver relies on (see
+// FrameIsOnStackAtAbortPoint).
 static bool RecordReplayIsEnteringFunction(Tagged<BytecodeArray> bytecode_array,
                                            int bytecode_offset) {
   const uint8_t* bytecodes = reinterpret_cast<const uint8_t*>(
@@ -4205,7 +4209,12 @@ static bool RecordReplayGetOptimizedFrameFunctions(
 // An interpreted frame has saved the offset of the bytecode it is running:
 // its handler saves it ahead of every call it makes, the one of an allocation
 // which doesn't fit included (see RecordReplaySaveBytecodeOffset in
-// MemoryOptimizationReducer).
+// MemoryOptimizationReducer). The exception is a handler written with the
+// Turboshaft assembler (interpreter-generator-tsa.cc), which calls a runtime
+// function without saving its offset, so its frame still has the offset of
+// the last bytecode which saved one. BitwiseNot is the only such handler, it
+// makes that call for a BigInt, and it is only built with
+// v8_enable_experimental_tsa_builtins, which node's builds leave off.
 //
 // The heap is out of memory here, so nothing in this allocates on it.
 void RecordReplayGetAbortFrame(Isolate* isolate, int* depth,
@@ -4651,10 +4660,12 @@ void RecordReplayAbortWatchCallback(size_t frame_depth,
   }
 }
 
-// Whether the frame at a breakpoint or exit site is past the abort point: it
-// is below the abort point's frame, which has returned then, or it is that
-// frame at a site the recording didn't get to (RecordReplayMapAbortLocation),
-// which is any of its sites when it is unplaced.
+// Whether the innermost frame RecordReplayCountStackFramesCallback counts is
+// past the abort point, given that it is at a breakpoint or exit site or has
+// a throw above it: it is below the abort point's frame, which has returned
+// then, or it is that frame at a site the recording didn't get to
+// (RecordReplayMapAbortLocation), which is any of its sites when it is
+// unplaced.
 // Between the abort point and such a site, frames are only entered with a
 // progress increment, which ends the replay first. The frame at the abort
 // point's depth is the abort point's for the same reason.
@@ -4683,14 +4694,59 @@ bool RecordReplayIsPastAbortPoint(Isolate* isolate) {
     return true;
   }
   HandleScope scope(isolate);
-  JavaScriptStackFrameIterator it(isolate);
-  FrameSummaries summaries = it.frame()->Summarize();
-  int code_offset = summaries.frames.back().AsJavaScript().code_offset();
+  // The frame is on top at a site. A throw can have frames above it which
+  // aren't counted, of builtins and of node's own scripts.
+  int code_offset = -1;
+  for (JavaScriptStackFrameIterator it(isolate);
+       code_offset < 0 && !it.done(); it.Advance()) {
+    FrameSummaries summaries = it.frame()->Summarize();
+    for (int i = static_cast<int>(summaries.frames.size()) - 1; i >= 0; i--) {
+      const auto& js = summaries.frames[i].AsJavaScript();
+      if (RecordReplayIsInstrumentedFunction(js.function()->shared())) {
+        code_offset = js.code_offset();
+        break;
+      }
+    }
+  }
   size_t sites_before = std::lower_bound(mapping.stop_sites.begin(),
                                          mapping.stop_sites.end(),
                                          code_offset) -
                         mapping.stop_sites.begin();
   return sites_before >= mapping.sites_before_abort;
+}
+
+// Ends the replay at a throw the recording didn't get to: the bytecode it ran
+// out of memory in can go on to throw in a replay, which has the memory to
+// make the error. Called for every throw while watching for the abort point.
+//
+// A throw is past the abort point by where the abort point's frame is, as a
+// site is: once that frame has passed the last site ahead of the bytecode the
+// recording aborted at, nothing separates what ran before that bytecode from
+// what runs after it. A throw the recording did get to is from a frame above
+// that one, which was entered before the watch started, or has that frame
+// innermost while it is at an earlier site. The latter is thrown and caught
+// above the frame, by a builtin or by one of node's own scripts: a handler in
+// the frame or below it leaves the bytecode the frame is at behind.
+//
+// This ends the replay early for one throw the recording got to. That one has
+// the abort point's frame innermost and past its last site ahead of the abort,
+// and is caught above the frame, which then ran on to the bytecode it aborted
+// at. Telling it from a throw by that bytecode needs the frame's position
+// between two sites, which the mapping doesn't have. What the replay leaves
+// out is the rest of what the frame did within one step, none of which is a
+// point: the frame's last step is the same either way.
+//
+// Most throws end the replay without this, at the assertion
+// Isolate::set_exception makes or at the progress increment of the bookmark
+// the driver makes for an exception. Neither is there for every throw: a
+// recording can have its assertions off, and
+// Runtime_UnwindAndFindExceptionHandler doesn't report a throw at the progress
+// of the last one it reported, which it takes for the same exception
+// unwinding further.
+void RecordReplayCheckAbortWatchAtThrow(Isolate* isolate) {
+  if (RecordReplayIsPastAbortPoint(isolate)) {
+    RecordReplayReachAbortPoint();
+  }
 }
 
 static Handle<Object> RecordReplayGetFunctionsInRange(Isolate* isolate,
