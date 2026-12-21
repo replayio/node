@@ -202,12 +202,18 @@ bool CheckWhenRecording(Isolate* isolate, AlignedCachedData* cached_data,
   }
   // The program can use a worker's cache on the main thread or the other way
   // around, and only the main thread's code is instrumented. Instrumentation
-  // sites only exist in the process which compiled the bytecode. Block
-  // coverage counters are only compiled from source, which the replay does.
+  // sites only exist in the process which compiled the bytecode. Precise
+  // coverage changes what a compile from source produces, which the replay
+  // does: block counters, and functions nothing refers to.
+  //
+  // Coverage started after the cache was used isn't seen here: functions the
+  // cache had compiled keep code without it when recording, while the replay
+  // compiles them once they are called. Their coverage then differs, as it
+  // does for functions whose bytecode V8 flushed on one side only.
   *deserialize = origin.instrumented == instrumented &&
                  !origin.has_instrumentation_sites &&
                  !BytecodeHasInstrumentationSites() &&
-                 !isolate->is_block_code_coverage();
+                 isolate->is_best_effort_code_coverage();
   return true;
 }
 
@@ -262,9 +268,11 @@ MaybeDirectHandle<SharedFunctionInfo> RecordReplayDeserializeCodeCache(
 
   if (!AreCodeCachesRecorded()) {
     // A replay which diverged, as in an evaluation at a pause, has nothing to
-    // be faithful to.
+    // be faithful to, but a cache made while recording has code compiled for
+    // that recording, such as the sites of its assertions.
     if (recordreplay::IsReplaying() &&
         recordreplay::HasDivergedFromRecording()) {
+      if (origin.magic == CodeCacheOrigin::kMagic) return {};
       return deserialize_cache();
     }
     // Otherwise the cache's use can't be recorded, so it is rejected on both

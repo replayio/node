@@ -32,7 +32,8 @@ namespace replayio {
 //   compiler.cc).
 
 // Whether code caches are recorded/replayed at the current point. Where they
-// aren't, the program's caches are rejected.
+// aren't, the program's caches are rejected, except in a replay which diverged
+// from its recording.
 bool AreCodeCachesRecorded();
 
 // Takes the place of CodeSerializer::Serialize.
