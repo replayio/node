@@ -4398,18 +4398,6 @@ static bool RecordReplayIsInstrumentedFunction(
   return RecordReplayCountsJavaScriptFrame(Cast<Script>(shared->script()));
 }
 
-// Whether the frame of a wasm function is on any of the isolate's stacks.
-static bool RecordReplayHasWasmFrame(Isolate* isolate) {
-#if V8_ENABLE_WEBASSEMBLY
-  for (StackFrameIterator it(isolate); !it.done(); it.Advance()) {
-    if (it.frame()->type() == StackFrame::WASM) {
-      return true;
-    }
-  }
-#endif  // V8_ENABLE_WEBASSEMBLY
-  return false;
-}
-
 // Where a frame is in a function's bytecode, in a form a recording and its
 // replays agree on: the index of the frame's bytecode among the function's
 // bytecodes and a hash of all of them. The hash is what tells a replay that it
@@ -4548,7 +4536,8 @@ static bool RecordReplayIsEnteringFunction(Tagged<BytecodeArray> bytecode_array,
 // Adds the functions with a frame in an optimized frame, innermost first, each
 // with its bytecode offset. Fails where the code doesn't describe its frames:
 // it only does at the calls it can be deoptimized at, and e.g. a call of its
-// allocation slow path is none of them.
+// allocation slow path is none of them. Fails as well where the frame is in a
+// wasm function inlined into it.
 //
 // This reads the frame translation as OptimizedJSFrame::Summarize does, without
 // the values it makes handles and arrays for.
@@ -4579,6 +4568,13 @@ static bool RecordReplayGetOptimizedFrameFunctions(
        remaining--) {
     TranslationOpcode opcode = it.SeekNextFrame();
     using enum TranslationOpcode;
+#if V8_ENABLE_WEBASSEMBLY
+    if (opcode == WASM_INLINED_INTO_JS_FRAME) {
+      // The frame is in a wasm function which was inlined into it, where it
+      // is as a wasm frame above it would be.
+      return false;
+    }
+#endif  // V8_ENABLE_WEBASSEMBLY
     if (opcode == JAVASCRIPT_BUILTIN_CONTINUATION_FRAME ||
         opcode == JAVASCRIPT_BUILTIN_CONTINUATION_WITH_CATCH_FRAME ||
         !IsTranslationJsFrameOpcode(opcode)) {
@@ -4660,14 +4656,31 @@ static bool RecordReplayGetFrameFunctions(
 // reached would be in it. Recovering such a frame's position needs the code's
 // source positions, which this doesn't read yet.
 //
-// Neither are they known with a wasm function's frame on the stack. A
-// recording which debugs wasm has its functions advance the progress counter,
-// and a replay of it has their frames on the instrumentation's stack and
-// breakpoint sites in them, none of which the watch for an abort point looks
-// at: it would report the sites which follow what ran out of memory in a wasm
-// function, and it counts frames without the wasm ones. A recording which
-// doesn't debug wasm could say where its JavaScript frames are, but ends at
-// its last checkpoint as well, so that there is one rule for wasm.
+// With a wasm function's frame on the stack they are known in one case: the
+// recording doesn't debug wasm (RecordReplayWasmDebugging), and a counted
+// JavaScript frame is above every wasm frame, as when a function which wasm
+// imports runs out of memory. Wasm then has no part in what is counted. Its
+// frames and the stubs which call into and out of it aren't JavaScript
+// frames, and the one wrapper which is, the builtin an exported function
+// runs, has a function of the wasm script, which no count includes. A replay
+// can't get back into the wasm function either: the frame above it ends the
+// replay at its next site, at a throw or at an entry.
+//
+// They aren't known where a wasm frame is innermost, the heap running out in
+// something the wasm function does itself, such as growing a table. Wasm code
+// which isn't debugged has no progress increments and no sites. A replay
+// which got the JavaScript frame below it, at its call into wasm, would run
+// the rest of the wasm function with nothing to end it before it calls
+// JavaScript or returns, however long that takes and whatever it allocates. A
+// wasm function which TurboFan inlined into its JavaScript caller is the same
+// without a frame of its own (see RecordReplayGetOptimizedFrameFunctions).
+//
+// Neither are they known in a recording which debugs wasm, wherever the wasm
+// frame is. Its wasm functions advance the progress counter, and a replay has
+// their frames on the instrumentation's stack and breakpoint sites in them,
+// none of which the watch for an abort point looks at: it counts frames
+// without the wasm ones, and would report the sites which follow what ran out
+// of memory in a wasm function.
 //
 // An interpreted frame has saved the offset of the bytecode it is running:
 // its handler saves it ahead of every call it makes, the one of an allocation
@@ -4684,16 +4697,28 @@ void RecordReplayGetAbortFrame(Isolate* isolate, int* depth,
                                uint64_t* location) {
   *depth = -1;
   *location = 0;
-  if (isolate->heap()->gc_state() != Heap::NOT_IN_GC ||
-      RecordReplayHasWasmFrame(isolate)) {
+  if (isolate->heap()->gc_state() != Heap::NOT_IN_GC) {
     return;
   }
 
   DisallowGarbageCollection no_gc;
   int count = 0;
+  uint64_t innermost_location = 0;
   std::vector<std::pair<Tagged<SharedFunctionInfo>, int>> functions;
-  for (JavaScriptStackFrameIterator it(isolate); !it.done(); it.Advance()) {
-    if (!RecordReplayGetFrameFunctions(isolate, it.frame(), &functions)) {
+  for (StackFrameIterator it(isolate); !it.done(); it.Advance()) {
+#if V8_ENABLE_WEBASSEMBLY
+    if (it.frame()->type() == StackFrame::WASM) {
+      if (RecordReplayWasmDebugging() || !count) {
+        return;
+      }
+      continue;
+    }
+#endif  // V8_ENABLE_WEBASSEMBLY
+    if (!it.frame()->is_javascript()) {
+      continue;
+    }
+    if (!RecordReplayGetFrameFunctions(
+            isolate, JavaScriptFrame::cast(it.frame()), &functions)) {
       return;
     }
     for (auto [shared, bytecode_offset] : functions) {
@@ -4710,7 +4735,7 @@ void RecordReplayGetAbortFrame(Isolate* isolate, int* depth,
           continue;
         }
         if (!RecordReplayAbortLocation(bytecode_array, bytecode_offset,
-                                       location)) {
+                                       &innermost_location)) {
           return;
         }
       }
@@ -4718,6 +4743,7 @@ void RecordReplayGetAbortFrame(Isolate* isolate, int* depth,
     }
   }
   *depth = count;
+  *location = innermost_location;
 }
 
 // How a replay generates a function's bytecode again (see
@@ -5059,6 +5085,11 @@ static bool RecordReplayStartAbortWatch(Isolate* isolate, int frame_depth,
   for (JavaScriptStackFrameIterator it(isolate); !it.done(); it.Advance()) {
     FrameSummaries summaries = it.frame()->Summarize();
     for (int i = static_cast<int>(summaries.frames.size()) - 1; i >= 0; i--) {
+      if (!summaries.frames[i].IsJavaScript()) {
+        // A wasm function inlined into the frame, which isn't one of the
+        // frames counted: where the abort point's frame is can't be told.
+        return false;
+      }
       const auto& js = summaries.frames[i].AsJavaScript();
       Handle<SharedFunctionInfo> shared(js.function()->shared(), isolate);
       if (RecordReplayIsInstrumentedFunction(*shared)) {
