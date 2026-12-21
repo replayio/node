@@ -31,12 +31,6 @@ class V8_EXPORT_PRIVATE AlignedCachedData {
 
   void Reject() { rejected_ = true; }
 
-  // Whether the cache is of one of the embedder's built-in scripts, which is
-  // checked against the flags as they would be without recording or replaying
-  // (see FlagList::RecordReplayBuiltinCodeCacheHash).
-  bool record_replay_builtin() const { return record_replay_builtin_; }
-  void set_record_replay_builtin() { record_replay_builtin_ = true; }
-
   bool HasDataOwnership() const { return owns_data_; }
 
   void AcquireDataOwnership() {
@@ -52,7 +46,6 @@ class V8_EXPORT_PRIVATE AlignedCachedData {
  private:
   bool owns_data_ : 1;
   bool rejected_ : 1;
-  bool record_replay_builtin_ = false;
   const uint8_t* data_;
   int length_;
 };
@@ -82,10 +75,6 @@ class CodeSerializer : public Serializer {
   CodeSerializer(const CodeSerializer&) = delete;
   CodeSerializer& operator=(const CodeSerializer&) = delete;
   V8_EXPORT_PRIVATE static ScriptCompiler::CachedData* Serialize(
-      Isolate* isolate, Handle<SharedFunctionInfo> info);
-  // Serialize without the record/replay handling in
-  // replayio::RecordReplaySerializeCodeCache.
-  static ScriptCompiler::CachedData* SerializeWithoutRecordReplay(
       Isolate* isolate, Handle<SharedFunctionInfo> info);
 
   AlignedCachedData* SerializeSharedFunctionInfo(
@@ -172,8 +161,6 @@ class SerializedCodeData : public SerializedData {
   SerializedCodeData(const uint8_t* data, int size)
       : SerializedData(const_cast<uint8_t*>(data), size) {}
 
-  bool RecordReplayFlagsMatch(uint32_t flags_hash) const;
-
   base::Vector<const uint8_t> ChecksummedContent() const {
     return base::Vector<const uint8_t>(data_ + kHeaderSize,
                                        size_ - kHeaderSize);
@@ -186,8 +173,6 @@ class SerializedCodeData : public SerializedData {
       uint32_t expected_source_hash) const;
   SerializedCodeSanityCheckResult SanityCheckWithoutSource(
       uint32_t expected_ro_snapshot_checksum) const;
-
-  bool record_replay_builtin_ = false;
 };
 
 }  // namespace internal

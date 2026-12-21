@@ -93,6 +93,7 @@
 #include "src/objects/visitors.h"
 #include "src/sandbox/indirect-pointer-tag.h"
 #include "src/replay/weak-refs.h"
+#include "src/replay/code-cache.h"
 #include "src/snapshot/shared-heap-serializer.h"
 #include "src/tasks/cancelable-task.h"
 #include "src/tracing/tracing-category-observer.h"
@@ -3598,13 +3599,8 @@ bool MarkCompactCollector::SpecialClearMapSlot(Tagged<HeapObject> host,
 void MarkCompactCollector::FlushBytecodeFromSFI(
     Tagged<SharedFunctionInfo> shared_info) {
   DCHECK(shared_info->HasBytecodeArray());
-
-  // Replay: a cache made from the script now lacks code which a compile from
-  // its source has.
-  if (recordreplay::IsRecording() && IsScript(shared_info->script())) {
-    Cast<Script>(shared_info->script())
-        ->set_record_replay_functions_changed(true);
-  }
+  replayio::RecordReplayNoteFunctionsChanged(heap_->isolate(),
+                                             shared_info->script());
 
   // Retain objects required for uncompiled data.
   Tagged<String> inferred_name = shared_info->inferred_name();

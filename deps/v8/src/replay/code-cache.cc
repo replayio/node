@@ -7,12 +7,15 @@
 #include "src/base/memory.h"
 #include "src/codegen/script-details.h"
 #include "src/execution/isolate.h"
+#include "src/flags/flags-impl.h"
 #include "src/flags/flags.h"
+#include "src/objects/contexts-inl.h"
 #include "src/objects/objects-inl.h"
 #include "src/objects/script-inl.h"
 #include "src/objects/shared-function-info-inl.h"
 #include "src/objects/string-inl.h"
 #include "src/replay/dependency-graph.h"
+#include "src/replay/replay-isolate-data.h"
 #include "src/replay/replayio.h"
 #include "src/snapshot/code-serializer.h"
 #include "src/snapshot/snapshot-utils.h"
@@ -24,17 +27,20 @@ namespace v8 {
 
 namespace internal {
 extern bool gRecordReplayAssertValues;
+extern bool RecordReplayIgnoreScriptByURL(const char* url);
 }  // namespace internal
 
 namespace replayio {
 
 using internal::AlignedCachedData;
+using internal::Context;
 using internal::DirectHandle;
 using internal::FixedArray;
 using internal::Handle;
 using internal::Isolate;
 using internal::MaybeDirectHandle;
 using internal::MaybeHandle;
+using internal::Object;
 using internal::Script;
 using internal::ScriptDetails;
 using internal::SerializedCodeData;
@@ -43,6 +49,30 @@ using internal::String;
 using internal::Tagged;
 
 namespace {
+
+// V8's and the embedder's built-in scripts, whichever thread compiles them.
+bool IgnoresScriptByName(const ScriptDetails& script_details) {
+  Handle<Object> script_name;
+  if (script_details.name_obj.ToHandle(&script_name)) {
+    std::unique_ptr<char[]> name_cstr =
+        internal::Cast<String>(*script_name)->ToCString();
+    return internal::RecordReplayIgnoreScriptByURL(name_cstr.get());
+  }
+  return false;
+}
+
+thread_local bool gSerializingWithoutRecordReplay = false;
+thread_local bool gDeserializingBuiltinCodeCache = false;
+
+ScriptCompiler::CachedData* SerializeWithoutRecordReplay(
+    Isolate* isolate, Handle<SharedFunctionInfo> info) {
+  CHECK(!gSerializingWithoutRecordReplay);
+  gSerializingWithoutRecordReplay = true;
+  ScriptCompiler::CachedData* data =
+      internal::CodeSerializer::Serialize(isolate, info);
+  gSerializingWithoutRecordReplay = false;
+  return data;
+}
 
 // What a code cache was compiled from, put right after the payload of those
 // made while recording, and of those made by a replay which diverged, so that
@@ -156,7 +186,7 @@ std::unique_ptr<ScriptCompiler::CachedData> SerializeWithOrigin(
   // Reading the flag hash would record it, and the replay doesn't read it.
   AutoDisallowEvents disallow("CodeCache.Serialize");
   std::unique_ptr<ScriptCompiler::CachedData> data(
-      internal::CodeSerializer::SerializeWithoutRecordReplay(isolate, info));
+      SerializeWithoutRecordReplay(isolate, info));
   if (!data) return data;
 
   DirectHandle<Script> script(internal::Cast<Script>(info->script()), isolate);
@@ -170,7 +200,11 @@ std::unique_ptr<ScriptCompiler::CachedData> SerializeWithOrigin(
       wrapped_arguments, WithScopeCount(*info));
   origin.instrumented = script->record_replay_instrumented();
   origin.has_instrumentation_sites = BytecodeHasInstrumentationSites();
-  origin.functions_changed = script->record_replay_functions_changed();
+  if (ReplayIsolateData* data = isolate->replay_data()) {
+    base::MutexGuard guard(&data->scripts_with_changed_functions_mutex());
+    origin.functions_changed =
+        data->scripts_with_changed_functions().contains(script->id());
+  }
   // Bytecode flushing stays off once coverage left best-effort mode, so any
   // function compiled since may have been compiled with it.
   origin.has_coverage = !isolate->is_best_effort_code_coverage() ||
@@ -240,17 +274,54 @@ bool HasReplayDiverged() {
          recordreplay::HasDivergedFromRecording();
 }
 
-}  // namespace
-
+// Whether code caches are recorded/replayed at the current point. Where they
+// aren't, the program's caches are rejected, except in a replay which diverged
+// from its recording.
 bool AreCodeCachesRecorded() {
   return recordreplay::IsRecordingOrReplaying() && AreEventsAvailable();
+}
+
+}  // namespace
+
+bool RecordReplayIgnoresScript(const ScriptDetails& script_details) {
+  return !IsMainThread() ||
+         recordreplay::AreEventsDisallowed("CompileFlags") ||
+         recordreplay::IsInReplayCode("CompileFlags") ||
+         IgnoresScriptByName(script_details);
+}
+
+// Those set by RecordReplayApplyFlagOverrides in api.cc, some of them only when
+// replaying, and by the embedder (ApplyRecordReplayCpuFeatures in
+// node_recordreplay.cc), which are part of the flag hash. None of them changes
+// the bytecode a function compiles to. A flag missing here only means that the
+// built-in scripts' caches are rejected.
+bool RecordReplayChangesFlag(const internal::Flag& flag) {
+  using internal::v8_flags;
+  return flag.PointsTo(&v8_flags.memory_pool_timeout) ||
+         flag.PointsTo(&v8_flags.compilation_cache) ||
+         flag.PointsTo(&v8_flags.reuse_scope_infos) ||
+         flag.PointsTo(&v8_flags.minor_gc_task) ||
+         flag.PointsTo(&v8_flags.incremental_marking) ||
+         flag.PointsTo(&v8_flags.incremental_marking_task) ||
+         flag.PointsTo(&v8_flags.enable_avx_vnni) ||
+         flag.PointsTo(&v8_flags.enable_avx_vnni_int8);
+}
+
+uint32_t CodeCacheFlagHash() {
+  return gDeserializingBuiltinCodeCache
+             ? internal::FlagList::RecordReplayBuiltinCodeCacheHash()
+             : internal::FlagList::Hash();
+}
+
+bool RecordReplayInterceptsSerializeCodeCache() {
+  return recordreplay::IsRecordingOrReplaying() &&
+         !gSerializingWithoutRecordReplay;
 }
 
 ScriptCompiler::CachedData* RecordReplaySerializeCodeCache(
     Isolate* isolate, Handle<SharedFunctionInfo> info) {
   if (!AreCodeCachesRecorded() && !HasReplayDiverged()) {
-    return internal::CodeSerializer::SerializeWithoutRecordReplay(isolate,
-                                                                  info);
+    return SerializeWithoutRecordReplay(isolate, info);
   }
   internal::HandleScope scope(isolate);
   std::unique_ptr<ScriptCompiler::CachedData> data;
@@ -280,8 +351,39 @@ ScriptCompiler::CachedData* RecordReplaySerializeCodeCache(
 MaybeDirectHandle<SharedFunctionInfo> RecordReplayDeserializeCodeCache(
     Isolate* isolate, AlignedCachedData* cached_data,
     DirectHandle<String> source, const ScriptDetails& script_details,
-    MaybeDirectHandle<Script> maybe_cached_script, bool instrumented,
-    int with_scope_count) {
+    MaybeDirectHandle<Script> maybe_cached_script,
+    DirectHandle<Context> wrapped_context) {
+  // The embedder's built-in scripts compile to the same bytecode with and
+  // without recording.
+  //
+  // The program's own scripts with such names get the same treatment. One given
+  // a cache made without recording whose code isn't its source's runs that code
+  // on both sides, but if V8 flushes the bytecode, or the in-memory compilation
+  // cache hands the script out again, the replay compiles it from source.
+  // Caches they make while recording are made for the recording's flags, so
+  // they are rejected.
+  if (IgnoresScriptByName(script_details)) {
+    CHECK(!gDeserializingBuiltinCodeCache);
+    gDeserializingBuiltinCodeCache = true;
+    MaybeDirectHandle<SharedFunctionInfo> result =
+        internal::CodeSerializer::Deserialize(
+            isolate, cached_data, source, script_details, maybe_cached_script);
+    gDeserializingBuiltinCodeCache = false;
+    return result;
+  }
+
+  DirectHandle<Script> cached_script;
+  bool instrumented = maybe_cached_script.ToHandle(&cached_script)
+                          ? cached_script->record_replay_instrumented()
+                          : !RecordReplayIgnoresScript(script_details);
+  int with_scope_count = 0;
+  if (!wrapped_context.is_null()) {
+    for (Tagged<Context> scope = *wrapped_context;
+         internal::IsWithContext(scope); scope = scope->previous()) {
+      with_scope_count++;
+    }
+  }
+
   CodeCacheOrigin origin;
   origin.magic = 0;
   AlignedCachedData v8_data(cached_data->data(),
@@ -322,6 +424,20 @@ MaybeDirectHandle<SharedFunctionInfo> RecordReplayDeserializeCodeCache(
           isolate, &v8_data, source, script_details, maybe_cached_script);
   if (v8_data.rejected()) cached_data->Reject();
   return result;
+}
+
+void RecordReplayNoteFunctionsChanged(Isolate* isolate,
+                                      Tagged<Object> script) {
+  if (!recordreplay::IsRecording() || !internal::IsScript(script)) return;
+  // The data isn't made here, as a GC job thread can get here. Node makes it
+  // for every isolate it runs an Environment on, before the program's scripts
+  // compile, so only built-in scripts are missed, which the program can't make
+  // caches of.
+  ReplayIsolateData* data = isolate->replay_data();
+  if (!data) return;
+  base::MutexGuard guard(&data->scripts_with_changed_functions_mutex());
+  data->scripts_with_changed_functions().insert(
+      internal::Cast<Script>(script)->id());
 }
 
 }  // namespace replayio

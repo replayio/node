@@ -25,6 +25,7 @@
 #include "src/codegen/cpu-features.h"
 #include "src/flags/flags-impl.h"
 #include "src/logging/tracing-flags.h"
+#include "src/replay/code-cache.h"
 #include "src/replay/replayio.h"
 #include "src/tracing/tracing-category-observer.h"
 #include "src/utils/allocation.h"
@@ -482,22 +483,6 @@ static std::atomic<bool> flags_frozen{false};
 static bool flag_hash_recorded = false;
 static std::atomic<uint32_t> record_replay_builtin_code_cache_hash{0};
 
-// Whether recording or replaying changes this flag and the flag is part of the
-// hash: those set by RecordReplayApplyFlagOverrides in api.cc, some of them
-// only when replaying, and by the embedder (ApplyRecordReplayCpuFeatures in
-// node_recordreplay.cc). None of them changes the bytecode a function compiles
-// to. A flag missing here only means that the caches are rejected.
-static bool RecordReplayChangesFlag(const Flag& flag) {
-  return flag.PointsTo(&v8_flags.memory_pool_timeout) ||
-         flag.PointsTo(&v8_flags.compilation_cache) ||
-         flag.PointsTo(&v8_flags.reuse_scope_infos) ||
-         flag.PointsTo(&v8_flags.minor_gc_task) ||
-         flag.PointsTo(&v8_flags.incremental_marking) ||
-         flag.PointsTo(&v8_flags.incremental_marking_task) ||
-         flag.PointsTo(&v8_flags.enable_avx_vnni) ||
-         flag.PointsTo(&v8_flags.enable_avx_vnni_int8);
-}
-
 uint32_t ComputeFlagListHash(bool record_replay_builtin_code_cache = false) {
   std::ostringstream modified_args_as_string;
   if (COMPRESS_POINTERS_BOOL) modified_args_as_string << "ptr-compr";
@@ -521,7 +506,8 @@ uint32_t ComputeFlagListHash(bool record_replay_builtin_code_cache = false) {
 
   for (const Flag& flag : flags) {
     if (flag.IsDefault()) continue;
-    if (record_replay_builtin_code_cache && RecordReplayChangesFlag(flag)) {
+    if (record_replay_builtin_code_cache &&
+        replayio::RecordReplayChangesFlag(flag)) {
       continue;
     }
 #ifdef DEBUG

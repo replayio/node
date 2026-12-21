@@ -4,6 +4,7 @@
 #include <atomic>
 #include <memory>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "include/v8-internal.h"
@@ -140,6 +141,17 @@ class ReplayIsolateData {
     return compilation_cache_scripts_;
   }
 
+  // While recording, the ids of scripts which had a function compiled, or its
+  // bytecode flushed, after the script itself was compiled (see
+  // src/replay/code-cache.h). Guarded by the mutex, as a GC job thread can add
+  // one.
+  base::Mutex& scripts_with_changed_functions_mutex() {
+    return scripts_with_changed_functions_mutex_;
+  }
+  std::unordered_set<int>& scripts_with_changed_functions() {
+    return scripts_with_changed_functions_;
+  }
+
  private:
   std::vector<ReplayGCPollParticipant*> gc_poll_participants_;
   std::vector<ReplayGCPollParticipant*> active_gc_poll_participants_;
@@ -192,6 +204,9 @@ class ReplayIsolateData {
   internal::Address* tracked_weak_refs_location_ = nullptr;
 
   std::unordered_map<int, int> compilation_cache_scripts_;
+
+  base::Mutex scripts_with_changed_functions_mutex_;
+  std::unordered_set<int> scripts_with_changed_functions_;
 };
 
 }  // namespace replayio
