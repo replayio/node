@@ -2684,6 +2684,10 @@ Tagged<Object> Isolate::ReThrow(Tagged<Object> exception,
                                 Tagged<Object> message) {
   DCHECK(!has_exception());
   DCHECK(!has_pending_message());
+  // Ahead of the message, which a replay that ends here doesn't have set.
+  if (V8_UNLIKELY(gRecordReplayAbortWatch.load(std::memory_order_relaxed))) {
+    RecordReplayCheckAbortWatchAtThrow(this);
+  }
 
   set_pending_message(message);
   return ReThrow(exception);
