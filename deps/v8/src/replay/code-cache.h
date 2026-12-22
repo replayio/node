@@ -33,7 +33,9 @@ namespace replayio {
 //   they were compiled from, and other caches are rejected.
 // - The embedder's built-in scripts aren't instrumented on either side, so
 //   their caches are used as without recording, checked against the flags as
-//   they would be without recording.
+//   they would be without recording. Their bytecode then lacks what replaying
+//   adds to uninstrumented scripts, such as activity reports, so a thread
+//   looping in a built-in without calling the runtime reports no activity.
 //
 // Known limitation: caches consumed off the main thread
 // (ScriptCompiler::StartConsumingCodeCache), and streaming compiles merged into
