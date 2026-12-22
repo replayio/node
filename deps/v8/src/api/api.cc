@@ -265,16 +265,21 @@ void i::V8::FatalProcessOutOfMemory(i::Isolate* i_isolate, const char* location,
   // where its progress counter last got if only that is, and at the
   // recording's last checkpoint otherwise.
   //
-  // Any other allocation failure, such as a zone's or an address space
-  // reservation's, can be the recorder's own doing. The driver only reports a
-  // crash of a recording it hasn't finished, so those keep their crash report
-  // and the recording is not finished.
+  // Recording makes the heap fill up sooner, so a program can get here which
+  // wouldn't have without it. That is no longer reported as a crash, and the
+  // recording's metadata says why it ended.
   //
-  // Finishing the recording can run out of memory itself, which gets here
-  // again. The driver is then left alone, and the abort goes ahead.
-  static std::atomic<bool> finishing_recording{false};
+  // Any other allocation failure, such as a zone's or an address space
+  // reservation's, keeps its crash report and its recording is not finished.
+  //
+  // Looking at the main thread's frames can run out of heap itself, which gets
+  // here again on the same thread. The driver is then left alone, and the
+  // abort goes ahead. A second thread running out of heap meanwhile does call
+  // the driver, where it waits for the first one's finish.
+  static thread_local bool finishing_recording = false;
   if (recordreplay::IsRecording() && details.is_heap_oom &&
-      !finishing_recording.exchange(true)) {
+      !finishing_recording) {
+    finishing_recording = true;
     int frame_depth = -1;
     uint64_t frame_location = 0;
     i::Isolate* current = i::Isolate::TryGetCurrent();
