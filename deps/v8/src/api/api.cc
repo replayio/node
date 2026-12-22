@@ -258,15 +258,21 @@ static void (*gRecordReplayFinishRecordingBeforeAbort)(const char* reason,
 void i::V8::FatalProcessOutOfMemory(i::Isolate* i_isolate, const char* location,
                                     const OOMDetails& details) {
   gCrashReason = location;
-  // Running out of memory ends the program as it would without recording, and
+  // Running out of JS heap ends the program as it would without recording, and
   // the recording ends at its last checkpoint rather than being lost to a
   // crash. The driver takes where the main thread is as a frame depth and a
   // location, and a negative depth says that isn't known.
   //
+  // Any other allocation failure, such as a zone's or an address space
+  // reservation's, can be the recorder's own doing. The driver only reports a
+  // crash of a recording it hasn't finished, so those keep their crash report
+  // and the recording is not finished.
+  //
   // Finishing the recording can run out of memory itself, which gets here
   // again. The driver is then left alone, and the abort goes ahead.
   static std::atomic<bool> finishing_recording{false};
-  if (recordreplay::IsRecording() && !finishing_recording.exchange(true)) {
+  if (recordreplay::IsRecording() && details.is_heap_oom &&
+      !finishing_recording.exchange(true)) {
     gRecordReplayFinishRecordingBeforeAbort(location, -1, 0);
   }
   if (getenv("RECORD_REPLAY_WAIT_AT_FATAL_ERROR")) {
