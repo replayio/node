@@ -77,7 +77,7 @@ RecordReplayDeserializeCodeCache(
 // Notes, when recording, that a function of |script| was compiled, or had its
 // bytecode flushed, after the script itself was compiled.
 void RecordReplayNoteFunctionsChanged(
-    internal::Isolate* isolate, internal::Tagged<internal::Object> script);
+    internal::Tagged<internal::Object> script);
 
 }  // namespace replayio
 }  // namespace v8

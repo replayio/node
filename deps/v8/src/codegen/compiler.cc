@@ -3103,7 +3103,7 @@ bool Compiler::Compile(Isolate* isolate, Handle<SharedFunctionInfo> shared_info,
   AggregatedHistogramTimerScope timer(isolate->counters()->compile_lazy());
 
   Handle<Script> script(Cast<Script>(shared_info->script()), isolate);
-  replayio::RecordReplayNoteFunctionsChanged(isolate, *script);
+  replayio::RecordReplayNoteFunctionsChanged(*script);
 
   // Set up parse info.
   UnoptimizedCompileFlags flags =

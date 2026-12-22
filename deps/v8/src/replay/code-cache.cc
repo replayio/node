@@ -15,7 +15,6 @@
 #include "src/objects/shared-function-info-inl.h"
 #include "src/objects/string-inl.h"
 #include "src/replay/dependency-graph.h"
-#include "src/replay/replay-isolate-data.h"
 #include "src/replay/replayio.h"
 #include "src/snapshot/code-serializer.h"
 #include "src/snapshot/snapshot-utils.h"
@@ -200,11 +199,7 @@ std::unique_ptr<ScriptCompiler::CachedData> SerializeWithOrigin(
       wrapped_arguments, WithScopeCount(*info));
   origin.instrumented = script->record_replay_instrumented();
   origin.has_instrumentation_sites = BytecodeHasInstrumentationSites();
-  if (ReplayIsolateData* data = isolate->replay_data()) {
-    base::MutexGuard guard(&data->scripts_with_changed_functions_mutex());
-    origin.functions_changed =
-        data->scripts_with_changed_functions().contains(script->id());
-  }
+  origin.functions_changed = script->record_replay_functions_changed();
   // Bytecode flushing stays off once coverage left best-effort mode, so any
   // function compiled since may have been compiled with it.
   origin.has_coverage = !isolate->is_best_effort_code_coverage() ||
@@ -426,18 +421,14 @@ MaybeDirectHandle<SharedFunctionInfo> RecordReplayDeserializeCodeCache(
   return result;
 }
 
-void RecordReplayNoteFunctionsChanged(Isolate* isolate,
-                                      Tagged<Object> script) {
+void RecordReplayNoteFunctionsChanged(Tagged<Object> script) {
   if (!recordreplay::IsRecording() || !internal::IsScript(script)) return;
-  // The data isn't made here, as a GC job thread can get here. Node makes it
-  // for every isolate it runs an Environment on, before the program's scripts
-  // compile, so only built-in scripts are missed, which the program can't make
-  // caches of.
-  ReplayIsolateData* data = isolate->replay_data();
-  if (!data) return;
-  base::MutexGuard guard(&data->scripts_with_changed_functions_mutex());
-  data->scripts_with_changed_functions().insert(
-      internal::Cast<Script>(script)->id());
+  // Bytecode flushing calls this from whichever thread runs the GC's
+  // ProcessOldCodeCandidates item, which may be a job thread. That one item
+  // flushes every function, and the atomic pause it runs in keeps the
+  // isolate's other threads from touching the heap, so nothing else updates
+  // the script's flags at the same time and an unlocked update is safe.
+  internal::Cast<Script>(script)->set_record_replay_functions_changed(true);
 }
 
 }  // namespace replayio

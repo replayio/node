@@ -172,6 +172,14 @@ void Script::set_record_replay_instrumented(bool value) {
   set_flags(RecordReplayInstrumentedBit::update(flags(), value));
 }
 
+bool Script::record_replay_functions_changed() const {
+  return RecordReplayFunctionsChangedBit::decode(flags());
+}
+
+void Script::set_record_replay_functions_changed(bool value) {
+  set_flags(RecordReplayFunctionsChangedBit::update(flags(), value));
+}
+
 ScriptOriginOptions Script::origin_options() {
   return ScriptOriginOptions(OriginOptionsBits::decode(flags()));
 }

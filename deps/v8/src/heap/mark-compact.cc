@@ -3599,8 +3599,7 @@ bool MarkCompactCollector::SpecialClearMapSlot(Tagged<HeapObject> host,
 void MarkCompactCollector::FlushBytecodeFromSFI(
     Tagged<SharedFunctionInfo> shared_info) {
   DCHECK(shared_info->HasBytecodeArray());
-  replayio::RecordReplayNoteFunctionsChanged(heap_->isolate(),
-                                             shared_info->script());
+  replayio::RecordReplayNoteFunctionsChanged(shared_info->script());
 
   // Retain objects required for uncompiled data.
   Tagged<String> inferred_name = shared_info->inferred_name();
