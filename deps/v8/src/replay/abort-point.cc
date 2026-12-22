@@ -582,11 +582,19 @@ static bool RecordReplayIsStopSite(const char* kind) {
 // bytecode's operation does runs, and so does what follows it up to the next
 // site. A call into instrumented code, a loop's next iteration or a recorded
 // event in there still end it.
+//
+// A frame which ends the replay at one of the later sites is at that site's
+// bytecode, whose position a pause would show for it. The position given is
+// the one of the last breakpoint or exit site written before the abort
+// location's operation, which is the step the recording ended in, or -1 where
+// there is none. With a branch between the two it can be a site of the same
+// statement which the frame didn't take.
 static bool RecordReplayMapAbortLocation(Isolate* isolate,
                                          Handle<SharedFunctionInfo> shared,
                                          Handle<BytecodeArray> frame_bytecode,
                                          uint64_t location,
-                                         int* first_later_site) {
+                                         int* first_later_site,
+                                         int* last_site_position) {
   using interpreter::Bytecode;
   using interpreter::RecordReplayBytecodeLog;
   replayio::AutoDisallowEvents disallow("RecordReplayMapAbortLocation");
@@ -646,6 +654,7 @@ static bool RecordReplayMapAbortLocation(Isolate* isolate,
        abort_index + 1 < generated.size() &&
        generated[abort_index + 1] == Bytecode::kJumpLoop);
   size_t sites_before_abort = 0;
+  *last_site_position = -1;
 
   RecordReplayBytecodeLog with_sites;
   if (!RecordReplayGenerateBytecode(
@@ -666,10 +675,12 @@ static bool RecordReplayMapAbortLocation(Isolate* isolate,
     if (site.operations_before <= abort_operation &&
         RecordReplayIsStopSite(kind)) {
       sites_before_abort++;
+      *last_site_position = InstrumentationSiteSourcePosition(site.index);
     }
   }
 
   if (at_loop_end) {
+    *last_site_position = -1;
     *first_later_site = 0;
   } else if (sites_before_abort < stop_sites.size()) {
     *first_later_site = stop_sites[sites_before_abort];
@@ -693,6 +704,10 @@ static int gRecordReplayAbortFrameDepth;
 // didn't get to (see RecordReplayMapAbortLocation), which is zero when where
 // the recording aborted in the frame isn't known.
 static int gRecordReplayAbortSiteOffset;
+// The source position of the step the recording ended in, or -1, and the frame
+// which ended the replay at a later site (see RecordReplayMapAbortLocation).
+static int gRecordReplayAbortSitePosition = -1;
+static Address gRecordReplayAbortEndFrame = kNullAddress;
 
 extern bool gRecordReplayInstrumentationEnabled;
 extern void RecordReplayReachAbortPoint();
@@ -721,21 +736,26 @@ static bool RecordReplayStartAbortWatch(Isolate* isolate, int frame_depth,
   HandleScope scope(isolate);
 
   // The frames RecordReplayCountStackFramesCallback counts, innermost first.
+  // A region with events disallowed can also end where optimized code doesn't
+  // describe its frames, or is in a wasm function inlined into it. Where the
+  // abort point's frame is can't be told then, and summarizing such a frame
+  // is fatal.
   std::vector<std::pair<Handle<SharedFunctionInfo>, Handle<BytecodeArray>>>
       frames;
+  std::vector<std::pair<Tagged<SharedFunctionInfo>, int>> functions;
   for (JavaScriptStackFrameIterator it(isolate); !it.done(); it.Advance()) {
-    FrameSummaries summaries = it.frame()->Summarize();
-    for (int i = static_cast<int>(summaries.frames.size()) - 1; i >= 0; i--) {
-      if (!summaries.frames[i].IsJavaScript()) {
-        // A wasm function inlined into the frame, which isn't one of the
-        // frames counted: where the abort point's frame is can't be told.
-        return false;
-      }
-      const auto& js = summaries.frames[i].AsJavaScript();
-      Handle<SharedFunctionInfo> shared(js.function()->shared(), isolate);
-      if (RecordReplayIsInstrumentedFunction(*shared)) {
+    if (!RecordReplayGetFrameFunctions(isolate, it.frame(), &functions)) {
+      return false;
+    }
+    for (auto [shared, offset] : functions) {
+      if (RecordReplayIsInstrumentedFunction(shared)) {
+        // The bytecode a frame summary has for the function.
+        Tagged<BytecodeArray> bytecode_array =
+            it.frame()->is_unoptimized_js()
+                ? UnoptimizedJSFrame::cast(it.frame())->GetBytecodeArray()
+                : shared->GetBytecodeArray(isolate);
         frames.push_back(
-            {shared, handle(js.abstract_code()->GetBytecodeArray(), isolate)});
+            {handle(shared, isolate), handle(bytecode_array, isolate)});
       }
     }
   }
@@ -747,8 +767,10 @@ static bool RecordReplayStartAbortWatch(Isolate* isolate, int frame_depth,
   const auto& [shared, bytecode_array] = frames[depth - frame_depth];
   if (!RecordReplayMapAbortLocation(isolate, shared, bytecode_array,
                                     frame_location,
-                                    &gRecordReplayAbortSiteOffset)) {
+                                    &gRecordReplayAbortSiteOffset,
+                                    &gRecordReplayAbortSitePosition)) {
     gRecordReplayAbortSiteOffset = 0;
+    gRecordReplayAbortSitePosition = -1;
   }
   return true;
 }
@@ -773,8 +795,10 @@ void RecordReplayAbortWatchCallback(size_t frame_depth,
   gRecordReplayAbortWatch.store(true, std::memory_order_relaxed);
 
   // Optimized code has no instrumentation sites unless it was compiled with
-  // instrumentation enabled, as in RecordReplayChangeInstrument.
-  if (!gRecordReplayInstrumentationEnabled) {
+  // instrumentation enabled, as in RecordReplayChangeInstrument. Without
+  // frames no site is asked, and the thread can be in optimized code which
+  // can't be deoptimized where it is.
+  if (frame_depth && !gRecordReplayInstrumentationEnabled) {
     replayio::AutoDisallowEvents disallow("RecordReplayAbortWatchCallback");
     Deoptimizer::DeoptimizeAll(isolate);
   }
@@ -809,6 +833,7 @@ bool RecordReplayIsPastAbortPoint(Isolate* isolate) {
   DisallowGarbageCollection no_gc;
   int depth = 0;
   int bytecode_offset = 0;
+  Address frame_pointer = kNullAddress;
   std::vector<std::pair<Tagged<SharedFunctionInfo>, int>> functions;
   for (JavaScriptStackFrameIterator it(isolate); !it.done(); it.Advance()) {
     if (!RecordReplayGetFrameFunctions(isolate, it.frame(), &functions)) {
@@ -822,14 +847,38 @@ bool RecordReplayIsPastAbortPoint(Isolate* isolate) {
       }
       if (!depth) {
         bytecode_offset = offset;
+        if (it.frame()->is_unoptimized_js()) {
+          frame_pointer = it.frame()->fp();
+        }
       }
       depth++;
     }
+    // A frame above the abort point's, which the rest of the stack doesn't
+    // change. Every site asks, so a deep recursion would otherwise walk its
+    // whole stack at each of them.
+    if (depth > gRecordReplayAbortFrameDepth) {
+      return false;
+    }
   }
 
-  return depth < gRecordReplayAbortFrameDepth ||
-         (depth == gRecordReplayAbortFrameDepth &&
-          bytecode_offset >= gRecordReplayAbortSiteOffset);
+  if (depth == gRecordReplayAbortFrameDepth &&
+      bytecode_offset >= gRecordReplayAbortSiteOffset) {
+    // The frame the recording aborted in, at a site it didn't get to.
+    gRecordReplayAbortEndFrame = frame_pointer;
+    return true;
+  }
+  return depth < gRecordReplayAbortFrameDepth;
+}
+
+bool RecordReplayAbortFrameSourcePosition(Address frame_pointer,
+                                          int* position) {
+  if (gRecordReplayAbortEndFrame == kNullAddress ||
+      frame_pointer != gRecordReplayAbortEndFrame ||
+      gRecordReplayAbortSitePosition < 0) {
+    return false;
+  }
+  *position = gRecordReplayAbortSitePosition;
+  return true;
 }
 
 RecordReplayAbortPointExceptionScope::RecordReplayAbortPointExceptionScope(

@@ -12,6 +12,7 @@
 #include "src/execution/frames-inl.h"
 #include "src/execution/frames.h"
 #include "src/execution/isolate.h"
+#include "src/replay/abort-point.h"
 
 #if V8_ENABLE_WEBASSEMBLY
 #include "src/debug/debug-wasm-objects.h"
@@ -156,7 +157,11 @@ debug::Location DebugStackTraceIterator::GetSourceLocation() const {
   DCHECK(!Done());
   v8::Local<v8::debug::Script> script = GetScript();
   if (script.IsEmpty()) return v8::debug::Location();
-  return script->GetSourceLocation(frame_inspector_->GetSourcePosition());
+  int position = frame_inspector_->GetSourcePosition();
+  if (iterator_.frame()->is_javascript()) {
+    RecordReplayAbortFrameSourcePosition(iterator_.frame()->fp(), &position);
+  }
+  return script->GetSourceLocation(position);
 }
 
 debug::Location DebugStackTraceIterator::GetFunctionLocation() const {

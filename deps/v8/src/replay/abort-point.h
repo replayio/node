@@ -8,6 +8,7 @@
 #include <cstdint>
 
 #include "src/base/macros.h"
+#include "src/common/globals.h"
 #include "src/handles/handles.h"
 
 namespace v8 {
@@ -28,6 +29,12 @@ extern std::atomic<bool> gRecordReplayAbortWatch;
 void RecordReplayAbortWatchCallback(size_t frame_depth,
                                     uint64_t frame_location);
 bool RecordReplayIsPastAbortPoint(Isolate* isolate);
+
+// A replay which ends at a site its recording didn't get to leaves that site's
+// frame at a position the recording was never at. Gives the position of the
+// step the recording ended in instead, if the frame at the frame pointer is
+// that frame.
+bool RecordReplayAbortFrameSourcePosition(Address frame_pointer, int* position);
 
 // A replay can end with an exception set and on its way to its handler, at an
 // event the recording didn't get to between a throw and its handler: the
