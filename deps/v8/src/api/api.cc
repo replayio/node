@@ -259,23 +259,26 @@ static void (*gRecordReplayFinishRecordingBeforeAbort)(const char* reason,
 void i::V8::FatalProcessOutOfMemory(i::Isolate* i_isolate, const char* location,
                                     const OOMDetails& details) {
   gCrashReason = location;
-  // Running out of memory ends the program as it would without recording, and
+  // Running out of JS heap ends the program as it would without recording, and
   // the recording ends here rather than being lost to a crash: where the main
   // thread is, if that is the thread out of heap and its frames are known,
   // where its progress counter last got if only that is, and at the
   // recording's last checkpoint otherwise.
   //
+  // Any other allocation failure, such as a zone's or an address space
+  // reservation's, can be the recorder's own doing. The driver only reports a
+  // crash of a recording it hasn't finished, so those keep their crash report
+  // and the recording is not finished.
+  //
   // Finishing the recording can run out of memory itself, which gets here
   // again. The driver is then left alone, and the abort goes ahead.
   static std::atomic<bool> finishing_recording{false};
-  if (recordreplay::IsRecording() && !finishing_recording.exchange(true)) {
+  if (recordreplay::IsRecording() && details.is_heap_oom &&
+      !finishing_recording.exchange(true)) {
     int frame_depth = -1;
     uint64_t frame_location = 0;
     i::Isolate* current = i::Isolate::TryGetCurrent();
-    // Only the heap's limit is something a replay doesn't run into. Where
-    // another allocation failed the thread can be anywhere.
-    if (details.is_heap_oom && current && IsMainThread() &&
-        current->heap()->HasBeenSetUp()) {
+    if (current && IsMainThread() && current->heap()->HasBeenSetUp()) {
       i::RecordReplayGetAbortFrame(current, &frame_depth, &frame_location);
     }
     gRecordReplayFinishRecordingBeforeAbort(location, frame_depth,
