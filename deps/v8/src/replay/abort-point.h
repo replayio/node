@@ -53,8 +53,23 @@ bool RecordReplayIsPastAbortPoint(Isolate* isolate);
 // A replay which ends the moment it reaches its recording's last progress
 // value (see kRecordReplayAbortFramesUnknown) isn't watching, and keeps the
 // frame whose increment it ended at: the recording was in that function.
+//
+// The frame's own position doesn't say whether its increment is the one which
+// reached that value or one which would pass it. A recording which ran out of
+// memory in an interrupt its function's entry increment ran, such as a
+// callback near the heap limit which allocates, was in the function, and the
+// replay leaves it out all the same.
+//
+// A pause asks this for every frame, because its own commands' frames are
+// above the program's. A frame further down which is at its entry increment
+// with JavaScript above it, which an interrupt ran there, is then left out of
+// the pause's frames while the driver, which only asks for the innermost
+// frame, counted it.
 bool RecordReplayAbortWatchLeavesOutInnermostFunction(Isolate* isolate,
                                                       JavaScriptFrame* frame);
+
+// The sites a replay which is past its recording's abort point can end at.
+bool RecordReplayIsStopSite(const char* kind);
 
 // A replay which ends at a site its recording didn't get to leaves that site's
 // frame at a position the recording was never at. Gives the position the

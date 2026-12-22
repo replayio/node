@@ -1610,8 +1610,7 @@ extern void RecordReplayReachAbortPoint();
 // already.
 static void CheckAbortWatch(Isolate* isolate, int32_t index) {
   const char* kind = GetInstrumentationSite("AbortWatch", index).kind_;
-  if ((!strcmp(kind, "exit") || !strcmp(kind, "breakpoint")) &&
-      RecordReplayIsPastAbortPoint(isolate)) {
+  if (RecordReplayIsStopSite(kind) && RecordReplayIsPastAbortPoint(isolate)) {
     RecordReplayReachAbortPoint();
     RecordReplayAbortPointNotReached();
   }
