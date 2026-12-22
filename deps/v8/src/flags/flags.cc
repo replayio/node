@@ -480,6 +480,8 @@ std::ostream& operator<<(std::ostream& os, const Flag& flag) {
 static std::atomic<uint32_t> flag_hash{0};
 static std::atomic<bool> flags_frozen{false};
 
+static std::atomic<uint32_t> record_replay_builtin_code_cache_hash{0};
+
 // Replay: see src/replay/code-cache.h.
 uint32_t ComputeFlagListHash(bool record_replay_build_id = true) {
   std::ostringstream modified_args_as_string;
@@ -1347,11 +1349,24 @@ uint32_t FlagList::Hash() {
 }
 
 // static
+uint32_t FlagList::RecordReplayBuiltinCodeCacheHash() {
+  uint32_t hash =
+      record_replay_builtin_code_cache_hash.load(std::memory_order_relaxed);
+  if (hash == 0) {
+    hash = ComputeFlagListHash(/* record_replay_build_id */ false);
+    record_replay_builtin_code_cache_hash.store(hash,
+                                                std::memory_order_relaxed);
+  }
+  return hash;
+}
+
+// static
 void FlagList::ResetFlagHash() {
   // If flags are frozen, we should not need to reset the hash since we cannot
   // change flag values anyway.
   CHECK(!IsFrozen());
   flag_hash = 0;
+  record_replay_builtin_code_cache_hash = 0;
 }
 
 }  // namespace v8::internal
