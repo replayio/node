@@ -204,7 +204,7 @@ void BytecodeArrayBuilder::WriteJump(BytecodeNode* node, BytecodeLabel* label) {
 
 void BytecodeArrayBuilder::WriteJumpLoop(BytecodeNode* node,
                                          BytecodeLoopHeader* loop_header) {
-  RecordReplayIncExecutionProgressCounter();
+  RecordReplayOnProgress();
   AttachOrEmitDeferredSourceInfo(node);
   bytecode_array_writer_.WriteJumpLoop(node, loop_header);
 }
@@ -1513,10 +1513,23 @@ BytecodeArrayBuilder& BytecodeArrayBuilder::IncBlockCounter(
   return *this;
 }
 
-BytecodeArrayBuilder&
-BytecodeArrayBuilder::RecordReplayIncExecutionProgressCounter() {
+BytecodeArrayBuilder& BytecodeArrayBuilder::RecordReplayOnProgress() {
   if (emit_record_replay_opcodes_) {
     OutputRecordReplayIncExecutionProgressCounter();
+  } else if (recordreplay::IsReplaying() &&
+             !omit_record_replay_activity_reports_) {
+    // Scripts without progress counters still let the replay notice that the
+    // thread is busy and give it a place to stop for a fork. Node's built-ins
+    // and V8's own scripts don't, as their bytecode can come from the startup
+    // snapshot, which has no such reports, and every compile of a script has to
+    // agree with it (RecordReplayScriptReportsNoActivity).
+    //
+    // Code caches made while replaying carry the reports, as those of
+    // instrumented scripts carry replay-only instrumentation. A function of
+    // another script deserialized from a code cache made while recording has
+    // none, so the source positions collected for it later, from bytecode
+    // generated again with reports, don't match its offsets.
+    OutputRecordReplayNotifyActivity();
   }
   return *this;
 }

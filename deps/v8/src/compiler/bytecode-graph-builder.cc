@@ -3862,6 +3862,21 @@ void BytecodeGraphBuilder::VisitRecordReplayIncExecutionProgressCounter() {
   CHECK(needs_eager_checkpoint());
 }
 
+void BytecodeGraphBuilder::VisitRecordReplayNotifyActivity() {
+  PrepareEagerCheckpoint();
+  const int offset = bytecode_iterator().current_offset();
+  Node* frame_state = environment()->Checkpoint(
+      BytecodeOffset(offset), OutputFrameStateCombine::Ignore(),
+      bytecode_analysis().GetOutLivenessFor(offset));
+  // The runtime call doesn't use the function's context, and escape analysis
+  // treats a context passed here as escaping: the block contexts of loops,
+  // into which replaying forces every variable, would then be allocated on
+  // every iteration instead of being elided.
+  Node* node = NewNode(simplified()->RecordReplayCheckActivity(), frame_state,
+                       native_context_node());
+  environment()->RecordAfterState(node, Environment::kAttachFrameState);
+}
+
 void BytecodeGraphBuilder::VisitRecordReplayInstrumentation() {
   // If instrumentation is disabled then calls can be skipped entirely.
   // The optimized code will be discarded if instrumentation is enabled/disabled,

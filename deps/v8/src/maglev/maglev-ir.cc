@@ -8175,6 +8175,39 @@ void RecordReplayIncrementAndCheckProgressCounter::GenerateCode(
   __ bind(*done);
 }
 
+void RecordReplayCheckActivity::SetValueLocationConstraints() {
+  set_temporaries_needed(1);
+}
+
+void RecordReplayCheckActivity::GenerateCode(MaglevAssembler* masm,
+                                             const ProcessingState& state) {
+  ZoneLabelRef done(masm);
+  Label* call_runtime = __ MakeDeferredCode(
+      [](MaglevAssembler* masm, ZoneLabelRef done,
+         RecordReplayCheckActivity* node) {
+        {
+          SaveRegisterStateForCall save_register_state(
+              masm, node->register_snapshot());
+          __ Move(kContextRegister, masm->native_context().object());
+          __ CallRuntime(Runtime::kRecordReplayNotifyActivity, 0);
+          save_register_state.DefineSafepointWithLazyDeopt(
+              node->lazy_deopt_info());
+        }
+        __ Jump(*done);
+      },
+      done, this);
+
+  MaglevAssembler::TemporaryRegisterScope temps(masm);
+  Register scratch = temps.AcquireScratch();
+  Register requests = temps.Acquire();
+  __ LoadInt32(requests,
+               __ ExternalReferenceAsOperand(
+                   ExternalReference::record_replay_activity_requests(),
+                   scratch));
+  __ CompareInt32AndJumpIf(requests, 0, kNotEqual, call_runtime);
+  __ bind(*done);
+}
+
 #endif  // V8_ENABLE_MAGLEV
 
 // ---

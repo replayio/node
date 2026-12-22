@@ -2833,6 +2833,11 @@ OpIndex GraphBuilder::Process(
       // The bytecode's handler has no value to bind.
       return OpIndex::Invalid();
     }
+    case IrOpcode::kRecordReplayCheckActivity:
+      __ RecordReplayCheckActivity(
+          V<Context>::Cast(Map(node->InputAt(1))),
+          V<turboshaft::FrameState>::Cast(Map(node->InputAt(0))));
+      return OpIndex::Invalid();
     default:
       std::cerr << "unsupported node type: " << *node->op() << "\n";
       node->Print(std::cerr);

@@ -2551,6 +2551,14 @@ const Operator* SimplifiedOperatorBuilder::IncrementAndCheckProgressCounter() {
                                2, 1, 0, 1, 1, 0);
 }
 
+const Operator* SimplifiedOperatorBuilder::RecordReplayCheckActivity() {
+  // The same inputs as IncrementAndCheckProgressCounter: the runtime call made
+  // when the driver has a pending request can lazily deoptimize this code.
+  return zone()->New<Operator>(IrOpcode::kRecordReplayCheckActivity,
+                               Operator::kNoThrow, "RecordReplayCheckActivity",
+                               2, 1, 0, 1, 1, 0);
+}
+
 const Operator* SimplifiedOperatorBuilder::TransitionAndStoreNonNumberElement(
     MapRef fast_map, Type value_type) {
   TransitionAndStoreNonNumberElementParameters parameters(fast_map, value_type);

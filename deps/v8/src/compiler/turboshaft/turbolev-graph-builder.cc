@@ -5411,6 +5411,12 @@ class GraphBuildingNodeProcessor {
     // Not emitted by Maglev when it is used as a frontend for Turboshaft.
     UNREACHABLE();
   }
+  maglev::ProcessResult Process(maglev::RecordReplayCheckActivity* node,
+                                const maglev::ProcessingState&) {
+    GET_FRAME_STATE_MAYBE_ABORT(frame_state, node->lazy_deopt_info());
+    __ RecordReplayCheckActivity(native_context(), frame_state);
+    return maglev::ProcessResult::kContinue;
+  }
   maglev::ProcessResult Process(maglev::HandleNoHeapWritesInterrupt* node,
                                 const maglev::ProcessingState&) {
     GET_FRAME_STATE_MAYBE_ABORT(frame_state, node->lazy_deopt_info());

@@ -46,6 +46,7 @@ class Zone;
   V(is_eval, bool, 1, _)                                        \
   V(is_reparse, bool, 1, _)                                     \
   V(record_replay_ignore, bool, 1, _)                           \
+  V(record_replay_no_activity_reports, bool, 1, _)              \
   V(outer_language_mode, LanguageMode, 1, _)                    \
   V(parse_restriction, ParseRestriction, 1, _)                  \
   V(is_module, bool, 1, _)                                      \
@@ -412,6 +413,10 @@ class V8_EXPORT_PRIVATE ParseInfo {
 // into, as decided when that script was created.
 void RecordReplayInheritCompileFlags(UnoptimizedCompileFlags& flags,
                                      Tagged<Script> script);
+
+// Replay: whether bytecode of the script with this name omits activity
+// reports.
+bool RecordReplayScriptReportsNoActivity(Tagged<Object> name);
 
 }  // namespace internal
 }  // namespace v8

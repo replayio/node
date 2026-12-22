@@ -139,6 +139,12 @@ static void SetRecordReplayFlags(UnoptimizedCompileFlags& flags,
     return;
   }
 
+  Handle<Object> name;
+  if (script_details.name_obj.ToHandle(&name) &&
+      RecordReplayScriptReportsNoActivity(*name)) {
+    flags.set_record_replay_no_activity_reports(true);
+  }
+
   if (!IsMainThread() ||
       recordreplay::AreEventsDisallowed("CompileFlags") ||
       recordreplay::IsInReplayCode("CompileFlags")) {
