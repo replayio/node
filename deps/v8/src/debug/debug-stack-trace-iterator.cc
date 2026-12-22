@@ -29,6 +29,22 @@ std::unique_ptr<debug::StackTraceIterator> debug::StackTraceIterator::Create(
 
 namespace internal {
 
+// Replay: whether the function at this index of the frame's summaries is one
+// a pause leaves out (see RecordReplayAbortWatchLeavesOutInnermostFunction).
+// The frames of the pause's own commands are above it, so every frame is
+// asked.
+static bool RecordReplayLeavesOutFunction(Isolate* isolate, CommonFrame* frame,
+                                          int inlined_frame_index) {
+  if (!frame->is_javascript() ||
+      !RecordReplayAbortWatchLeavesOutInnermostFunction(
+          isolate, JavaScriptFrame::cast(frame))) {
+    return false;
+  }
+  FrameSummaries summaries = frame->Summarize(/* never_allocate */ false,
+                                              /* allow_invalid */ true);
+  return inlined_frame_index == static_cast<int>(summaries.size()) - 1;
+}
+
 DebugStackTraceIterator::DebugStackTraceIterator(Isolate* isolate, int index)
     : isolate_(isolate),
       iterator_(isolate, isolate->debug()->break_frame_id()),
@@ -54,7 +70,9 @@ void DebugStackTraceIterator::Advance() {
     for (; inlined_frame_index_ >= 0; --inlined_frame_index_) {
       // Omit functions from native and extension scripts.
       if (FrameSummary::Get(iterator_.frame(), inlined_frame_index_)
-              .is_subject_to_debugging()) {
+              .is_subject_to_debugging() &&
+          !RecordReplayLeavesOutFunction(isolate_, iterator_.frame(),
+                                         inlined_frame_index_)) {
         break;
       }
       is_top_frame_ = false;
@@ -159,7 +177,8 @@ debug::Location DebugStackTraceIterator::GetSourceLocation() const {
   if (script.IsEmpty()) return v8::debug::Location();
   int position = frame_inspector_->GetSourcePosition();
   if (iterator_.frame()->is_javascript()) {
-    RecordReplayAbortFrameSourcePosition(iterator_.frame()->fp(), &position);
+    RecordReplayAbortFrameSourcePosition(
+        isolate_, JavaScriptFrame::cast(iterator_.frame()), &position);
   }
   return script->GetSourceLocation(position);
 }

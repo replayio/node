@@ -1613,6 +1613,7 @@ static void CheckAbortWatch(Isolate* isolate, int32_t index) {
   if ((!strcmp(kind, "exit") || !strcmp(kind, "breakpoint")) &&
       RecordReplayIsPastAbortPoint(isolate)) {
     RecordReplayReachAbortPoint();
+    RecordReplayAbortPointNotReached();
   }
 }
 
