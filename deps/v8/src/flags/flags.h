@@ -150,9 +150,9 @@ class V8_EXPORT_PRIVATE FlagList {
   // This hash is calculated during V8::Initialize and cached.
   static uint32_t Hash();
 
-  // The hash of the flags as they would be without recording or replaying,
-  // which the code caches of the embedder's built-in scripts are checked
-  // against when recording or replaying.
+  // Hash() without the build id it has when recording or replaying, which is
+  // the hash without recording. The code caches of the embedder's built-in
+  // scripts are checked against it when recording or replaying.
   static uint32_t RecordReplayBuiltinCodeCacheHash();
 
  private:

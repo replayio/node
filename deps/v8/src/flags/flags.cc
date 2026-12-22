@@ -480,20 +480,17 @@ std::ostream& operator<<(std::ostream& os, const Flag& flag) {
 static std::atomic<uint32_t> flag_hash{0};
 static std::atomic<bool> flags_frozen{false};
 
-static bool flag_hash_recorded = false;
 static std::atomic<uint32_t> record_replay_builtin_code_cache_hash{0};
 
-uint32_t ComputeFlagListHash(bool record_replay_builtin_code_cache = false) {
+// Replay: see src/replay/code-cache.h.
+uint32_t ComputeFlagListHash(bool record_replay_build_id = true) {
   std::ostringstream modified_args_as_string;
   if (COMPRESS_POINTERS_BOOL) modified_args_as_string << "ptr-compr";
   if (DEBUG_BOOL) modified_args_as_string << "debug";
   if (base::FPU::GetFlushDenormals()) {
     modified_args_as_string << "flush-denormals";
   }
-  if (recordreplay::IsRecordingOrReplaying() &&
-      !record_replay_builtin_code_cache) {
-    // Builds with the same V8 version can differ in the bytecode they compile
-    // when recording, so they don't take each other's code caches.
+  if (recordreplay::IsRecordingOrReplaying() && record_replay_build_id) {
     modified_args_as_string << replayio::BuildId();
   }
 
@@ -506,7 +503,7 @@ uint32_t ComputeFlagListHash(bool record_replay_builtin_code_cache = false) {
 
   for (const Flag& flag : flags) {
     if (flag.IsDefault()) continue;
-    if (record_replay_builtin_code_cache &&
+    if (recordreplay::IsRecordingOrReplaying() &&
         replayio::RecordReplayChangesFlag(flag)) {
       continue;
     }
@@ -1345,37 +1342,10 @@ void FlagList::EnforceFlagImplications() {
 
 // static
 uint32_t FlagList::Hash() {
-  if (flag_hash.load(std::memory_order_relaxed) == 0) {
-    flag_hash.store(ComputeFlagListHash(), std::memory_order_relaxed);
-    flag_hash_recorded = false;
-  }
-
-  // Some flags are set differently when recording and when replaying, e.g. by
-  // recordreplay::SetRecordingOrReplaying and the heap limit the driver gives
-  // each side, and the hash covers every non-default flag. Use the hash from
-  // the recording when replaying, so that everything derived from it (code
-  // cache checks, v8.cachedDataVersionTag()) behaves the same.
-  //
-  // The hash is recorded when it is read, not when it is computed: the driver
-  // applies its heap limit on one side only, which recomputes it on that side
-  // only, while reads come from the program and happen the same on both.
-  //
-  // Other threads can't tell when the main thread recorded it, so they record
-  // every read.
-  if (recordreplay::IsRecordingOrReplaying() && !IsMainThread() &&
-      replayio::AreEventsAvailable()) {
-    return static_cast<uint32_t>(recordreplay::RecordReplayValue(
-        "FlagList::Hash.OtherThread",
-        flag_hash.load(std::memory_order_relaxed)));
-  }
-  if (!flag_hash_recorded && recordreplay::IsRecordingOrReplaying() &&
-      IsMainThread() && !recordreplay::AreEventsDisallowed("FlagList::Hash") &&
-      !recordreplay::AreEventsPassedThrough("FlagList::Hash")) {
-    flag_hash.store(static_cast<uint32_t>(recordreplay::RecordReplayValue(
-        "FlagList::Hash", flag_hash.load())));
-    flag_hash_recorded = true;
-  }
-  return flag_hash.load(std::memory_order_relaxed);
+  if (uint32_t hash = flag_hash.load(std::memory_order_relaxed)) return hash;
+  uint32_t hash = ComputeFlagListHash();
+  flag_hash.store(hash, std::memory_order_relaxed);
+  return hash;
 }
 
 // static
@@ -1383,7 +1353,7 @@ uint32_t FlagList::RecordReplayBuiltinCodeCacheHash() {
   uint32_t hash =
       record_replay_builtin_code_cache_hash.load(std::memory_order_relaxed);
   if (hash == 0) {
-    hash = ComputeFlagListHash(/* record_replay_builtin_code_cache */ true);
+    hash = ComputeFlagListHash(/* record_replay_build_id */ false);
     record_replay_builtin_code_cache_hash.store(hash,
                                                 std::memory_order_relaxed);
   }

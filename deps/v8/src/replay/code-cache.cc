@@ -182,7 +182,7 @@ int ReadOrigin(const AlignedCachedData& data, CodeCacheOrigin* origin) {
 
 std::unique_ptr<ScriptCompiler::CachedData> SerializeWithOrigin(
     Isolate* isolate, Handle<SharedFunctionInfo> info) {
-  // Reading the flag hash would record it, and the replay doesn't read it.
+  // The replay doesn't serialize the cache.
   AutoDisallowEvents disallow("CodeCache.Serialize");
   std::unique_ptr<ScriptCompiler::CachedData> data(
       SerializeWithoutRecordReplay(isolate, info));
@@ -216,7 +216,7 @@ bool CheckCache(Isolate* isolate, AlignedCachedData* cached_data,
                 bool instrumented, bool* deserialize) {
   internal::HandleScope scope(isolate);
   {
-    // Reading the flag hash would record it, and the replay doesn't read it.
+    // The replay doesn't check the cache.
     AutoDisallowEvents disallow("CodeCache.Check");
     Handle<FixedArray> wrapped_arguments;
     USE(script_details.wrapped_arguments.ToHandle(&wrapped_arguments));
@@ -286,10 +286,18 @@ bool RecordReplayIgnoresScript(const ScriptDetails& script_details) {
 }
 
 // Those set by RecordReplayApplyFlagOverrides in api.cc, some of them only when
-// replaying, and by the embedder (ApplyRecordReplayCpuFeatures in
-// node_recordreplay.cc), which are part of the flag hash. None of them changes
-// the bytecode a function compiles to. A flag missing here only means that the
-// built-in scripts' caches are rejected.
+// replaying or depending on a feature, and by the embedder
+// (ApplyRecordReplayCpuFeatures in node_recordreplay.cc), which upstream's flag
+// hash would include. The others it sets, and the heap limit the driver gives
+// each side, are left out upstream already. A flag one side changes that is
+// missing here makes the replay see another hash than the recording did.
+//
+// None of them changes the bytecode a function compiles to: they tune the GC,
+// the in-memory compilation cache and the memory pool, or decide whether a
+// recompile reuses scope infos equal to those it would make. The two CPU
+// features change machine code, which wasm's serialized modules hold, but
+// recording and replaying always turn them off, and caches and modules made
+// without recording don't have the build id in their hash.
 bool RecordReplayChangesFlag(const internal::Flag& flag) {
   using internal::v8_flags;
   return flag.PointsTo(&v8_flags.memory_pool_timeout) ||
