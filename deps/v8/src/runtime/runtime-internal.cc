@@ -224,8 +224,10 @@ RUNTIME_FUNCTION(Runtime_UnwindAndFindExceptionHandler) {
   // driver's progress increment and with the throwing frame still on the
   // stack. A second throw at the progress of a reported one would otherwise
   // unwind the frame the recording aborted in. It can be a throw the recording
-  // made as well, ahead of the bytecode it aborted at: the replay then ends
-  // within the step the recording ended in.
+  // made as well, ahead of the bytecode it aborted at, which the replay then
+  // ends at. That can be several steps ahead of the abort: the throw can be
+  // caught where the progress doesn't advance, such as by the Promise
+  // constructor running its executor, and the statements after it are lost.
   //
   // A termination is never reported. It unwinds to the embedder's call that
   // entered JS, and what follows is either a regular throw, which is reported,
