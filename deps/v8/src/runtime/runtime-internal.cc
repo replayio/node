@@ -226,6 +226,11 @@ RUNTIME_FUNCTION(Runtime_UnwindAndFindExceptionHandler) {
   // unwind the frame the recording aborted in. It can be a throw the recording
   // made as well, ahead of the bytecode it aborted at: the replay then ends
   // within the step the recording ended in.
+  //
+  // A termination is never reported. It unwinds to the embedder's call that
+  // entered JS, and what follows is either a regular throw, which is reported,
+  // or a return to a frame below the abort point's, whose next site ends the
+  // replay.
   if (recordreplay::IsRecordingOrReplaying() &&
       !recordreplay::AreEventsDisallowed() &&
       IsMainThread() &&

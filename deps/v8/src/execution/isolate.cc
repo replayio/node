@@ -120,6 +120,7 @@
 #include "src/roots/roots.h"
 #include "src/roots/static-roots.h"
 #include "src/sandbox/js-dispatch-table-inl.h"
+#include "src/replay/abort-point.h"
 #include "src/replay/dependency-graph.h"
 #include "src/replay/replay-isolate-data.h"
 #include "src/snapshot/embedded/embedded-data-inl.h"
@@ -2515,6 +2516,8 @@ void ReportBootstrappingException(DirectHandle<Object> exception,
 
 }  // anonymous namespace
 
+extern void RecordReplayReachAbortPoint();
+
 DirectHandle<JSMessageObject> Isolate::CreateMessageOrAbort(
     DirectHandle<Object> exception, MessageLocation* location) {
   DirectHandle<JSMessageObject> message_obj =
@@ -2534,6 +2537,14 @@ DirectHandle<JSMessageObject> Isolate::CreateMessageOrAbort(
         (!abort_on_uncaught_exception_callback_ ||
          abort_on_uncaught_exception_callback_(
              reinterpret_cast<v8::Isolate*>(this)))) {
+      // A replay which watches for its recording's abort point ends here.
+      // The recording ran out of memory before it got to this abort, e.g.
+      // making the exception, and a replay has the memory to get here ahead of
+      // the unwind which would end it.
+      if (V8_UNLIKELY(gRecordReplayAbortWatch.load(std::memory_order_relaxed)) &&
+          IsMainThread()) {
+        RecordReplayReachAbortPoint();
+      }
       // Prevent endless recursion.
       abort_on_uncaught_exception = false;
       // This flag is intended for use by JavaScript developers, so
