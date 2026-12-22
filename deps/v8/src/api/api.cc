@@ -254,6 +254,10 @@ static void (*gRecordReplayFinishRecordingBeforeAbort)(const char* reason,
                                                        int frame_depth,
                                                        uint64_t frame_location);
 
+namespace internal {
+extern void RecordReplayReachAbortPoint();
+}  // namespace internal
+
 // When V8 cannot allocate memory FatalProcessOutOfMemory is called. The default
 // OOM error handler is called and execution is stopped.
 void i::V8::FatalProcessOutOfMemory(i::Isolate* i_isolate, const char* location,
@@ -288,6 +292,19 @@ void i::V8::FatalProcessOutOfMemory(i::Isolate* i_isolate, const char* location,
     }
     gRecordReplayFinishRecordingBeforeAbort(location, frame_depth,
                                             frame_location);
+  }
+  // A replay runs out of heap where its recording did when the allocation
+  // fails whatever the heap's size, such as an array with more elements than
+  // one can have. It ends here, as its recording did, if it is watching for
+  // its recording's abort point. A replay which isn't watching ran out of
+  // heap where its recording didn't, and aborts.
+  //
+  // The driver can't end the replay while events are disallowed, and the call
+  // returns then. The replay goes on to abort, which is a crash.
+  if (recordreplay::IsReplaying() && details.is_heap_oom &&
+      i::gRecordReplayAbortWatch.load(std::memory_order_relaxed) &&
+      IsMainThread()) {
+    i::RecordReplayReachAbortPoint();
   }
   if (getenv("RECORD_REPLAY_WAIT_AT_FATAL_ERROR")) {
     BusyWait();

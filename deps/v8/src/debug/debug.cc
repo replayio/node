@@ -4106,9 +4106,20 @@ static Handle<Object> RecordReplayGetPossibleBreakpoints(Isolate* isolate,
   return rv;
 }
 
-// Make sure that the isolate has a context by switching to the default
-// context if necessary.
+// Make sure that the isolate has a context.
+//
+// A replay which ends at its recording's abort point can end where there is
+// none: inside a runtime function a builtin called without one, such as the
+// one which reports an array as too long for the heap. The commands of a pause
+// there run in the context of the innermost function.
 void EnsureIsolateContext(Isolate* isolate, std::optional<SaveAndSwitchContext>& ssc) {
+  if (isolate->context().is_null() &&
+      gRecordReplayAbortWatch.load(std::memory_order_relaxed)) {
+    JavaScriptStackFrameIterator it(isolate);
+    if (!it.done()) {
+      ssc.emplace(isolate, it.frame()->function()->native_context());
+    }
+  }
   CHECK(!isolate->context().is_null());
 }
 
