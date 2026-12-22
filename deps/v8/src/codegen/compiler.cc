@@ -69,6 +69,7 @@
 #include "src/parsing/parsing.h"
 #include "src/parsing/pending-compilation-error-handler.h"
 #include "src/parsing/scanner-character-streams.h"
+#include "src/replay/code-cache.h"
 #include "src/replay/replay-isolate-data.h"
 #include "src/snapshot/code-serializer.h"
 #include "src/tracing/traced-value.h"
@@ -83,7 +84,6 @@
 namespace v8 {
 namespace internal {
 
-extern bool RecordReplayIgnoreScriptByURL(const char* url);
 extern MaybeHandle<Script> MaybeGetScript(Isolate* isolate, int script_id);
 extern void RecordReplaySetScriptCompileDetails(
     Isolate* isolate, int script_id, LanguageMode language_mode,
@@ -139,19 +139,8 @@ static void SetRecordReplayFlags(UnoptimizedCompileFlags& flags,
     return;
   }
 
-  if (!IsMainThread() ||
-      recordreplay::AreEventsDisallowed("CompileFlags") ||
-      recordreplay::IsInReplayCode("CompileFlags")) {
+  if (replayio::RecordReplayIgnoresScript(script_details)) {
     flags.set_record_replay_ignore(true);
-    return;
-  }
-
-  Handle<Object> script_name;
-  if (script_details.name_obj.ToHandle(&script_name)) {
-    std::unique_ptr<char[]> name_cstr = Cast<String>(*script_name)->ToCString();
-    if (RecordReplayIgnoreScriptByURL(name_cstr.get())) {
-      flags.set_record_replay_ignore(true);
-    }
   }
 }
 
@@ -3121,6 +3110,7 @@ bool Compiler::Compile(Isolate* isolate, Handle<SharedFunctionInfo> shared_info,
   AggregatedHistogramTimerScope timer(isolate->counters()->compile_lazy());
 
   Handle<Script> script(Cast<Script>(shared_info->script()), isolate);
+  replayio::RecordReplayNoteFunctionsChanged(*script);
 
   // Set up parse info.
   UnoptimizedCompileFlags flags =
@@ -4235,6 +4225,10 @@ MaybeDirectHandle<SharedFunctionInfo> GetSharedFunctionInfoForScriptImpl(
         // indefinitely, causing increased memory usage, but these cases are
         // sufficiently unlikely, and ensuring a correct merge in the third case
         // would be non-trivial.
+      } else if (recordreplay::IsRecordingOrReplaying()) {
+        // Replay: see src/replay/code-cache.h.
+        maybe_result = replayio::RecordReplayDeserializeCodeCache(
+            isolate, cached_data, source, script_details, maybe_script);
       } else {
         maybe_result = CodeSerializer::Deserialize(
             isolate, cached_data, source, script_details, maybe_script);
@@ -4443,8 +4437,14 @@ MaybeDirectHandle<JSFunction> Compiler::GetWrappedFunction(
     RCS_SCOPE(isolate, RuntimeCallCounterId::kCompileDeserialize);
     TRACE_EVENT0(TRACE_DISABLED_BY_DEFAULT("v8.compile"),
                  "V8.CompileDeserialize");
-    maybe_result = CodeSerializer::Deserialize(isolate, cached_data, source,
-                                               script_details);
+    if (recordreplay::IsRecordingOrReplaying()) {
+      // Replay: see src/replay/code-cache.h.
+      maybe_result = replayio::RecordReplayDeserializeCodeCache(
+          isolate, cached_data, source, script_details, {}, context);
+    } else {
+      maybe_result = CodeSerializer::Deserialize(isolate, cached_data, source,
+                                                 script_details);
+    }
     bool consuming_code_cache_succeeded = false;
     if (maybe_result.ToHandle(&result)) {
       is_compiled_scope = result->is_compiled_scope(isolate);

@@ -24,6 +24,7 @@
 #include "src/objects/shared-function-info.h"
 #include "src/objects/slots.h"
 #include "src/objects/visitors.h"
+#include "src/replay/code-cache.h"
 #include "src/snapshot/object-deserializer.h"
 #include "src/snapshot/snapshot-utils.h"
 #include "src/snapshot/snapshot.h"
@@ -50,6 +51,10 @@ CodeSerializer::CodeSerializer(Isolate* isolate, uint32_t source_hash)
 // static
 ScriptCompiler::CachedData* CodeSerializer::Serialize(
     Isolate* isolate, Handle<SharedFunctionInfo> info) {
+  // Replay: see src/replay/code-cache.h.
+  if (replayio::RecordReplayInterceptsSerializeCodeCache()) {
+    return replayio::RecordReplaySerializeCodeCache(isolate, info);
+  }
   TRACE_EVENT_CALL_STATS_SCOPED(isolate, "v8", "V8.SerializeCode");
   NestedTimedHistogramScope histogram_timer(
       isolate->counters()->compile_serialize());
@@ -797,7 +802,8 @@ SerializedCodeSanityCheckResult SerializedCodeData::SanityCheckWithoutSource(
     return SerializedCodeSanityCheckResult::kVersionMismatch;
   }
   uint32_t flags_hash = GetHeaderValue(kFlagHashOffset);
-  if (flags_hash != FlagList::Hash()) {
+  // Replay: see src/replay/code-cache.h.
+  if (flags_hash != replayio::CodeCacheFlagHash()) {
     return SerializedCodeSanityCheckResult::kFlagsMismatch;
   }
   uint32_t ro_snapshot_checksum =

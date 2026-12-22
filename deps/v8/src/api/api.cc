@@ -131,6 +131,7 @@
 #include "src/profiler/profile-generator-inl.h"
 #include "src/profiler/tick-sample.h"
 #include "src/regexp/regexp-utils.h"
+#include "src/replay/code-cache.h"
 #include "src/replay/dependency-graph.h"
 #include "src/replay/wasm-progress.h"
 #include "src/roots/static-roots.h"
@@ -2883,8 +2884,10 @@ MaybeLocal<Module> ScriptCompiler::CompileModule(
 }
 
 uint32_t ScriptCompiler::CachedDataVersionTag() {
-  return static_cast<uint32_t>(base::hash_combine(internal::Version::Hash(),
-                                                  internal::FlagList::Hash()));
+  // Replay: see src/replay/code-cache.h.
+  return replayio::RecordReplayCachedDataVersionTag(
+      static_cast<uint32_t>(base::hash_combine(internal::Version::Hash(),
+                                               internal::FlagList::Hash())));
 }
 
 ScriptCompiler::CachedData* ScriptCompiler::CreateCodeCache(
@@ -12984,6 +12987,10 @@ static pthread_t gMainThread;
 // exposes as v8.setFlagsFromString()). The heap is set up with these flags
 // off, and V8 cannot switch e.g. concurrent marking on afterwards: the
 // marking worklists it would use were never created.
+//
+// A flag set here or by the embedder must be listed in
+// replayio::RecordReplayChangesFlag (src/replay/code-cache.cc), unless it is
+// left out of the flag hash already. Otherwise code caches are rejected.
 static void RecordReplayApplyFlagOverrides() {
   // Concurrent, parallel and incremental GC are used when recording and
   // replaying by default but can be disabled via a feature, which runs every

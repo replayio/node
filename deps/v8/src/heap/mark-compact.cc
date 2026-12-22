@@ -92,6 +92,7 @@
 #include "src/objects/transitions-inl.h"
 #include "src/objects/visitors.h"
 #include "src/sandbox/indirect-pointer-tag.h"
+#include "src/replay/code-cache.h"
 #include "src/replay/weak-refs.h"
 #include "src/snapshot/shared-heap-serializer.h"
 #include "src/tasks/cancelable-task.h"
@@ -3598,6 +3599,7 @@ bool MarkCompactCollector::SpecialClearMapSlot(Tagged<HeapObject> host,
 void MarkCompactCollector::FlushBytecodeFromSFI(
     Tagged<SharedFunctionInfo> shared_info) {
   DCHECK(shared_info->HasBytecodeArray());
+  replayio::RecordReplayNoteFunctionsChanged(shared_info->script());
 
   // Retain objects required for uncompiled data.
   Tagged<String> inferred_name = shared_info->inferred_name();
