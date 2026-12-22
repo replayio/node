@@ -1519,14 +1519,16 @@ BytecodeArrayBuilder& BytecodeArrayBuilder::RecordReplayOnProgress() {
   } else if (recordreplay::IsReplaying() &&
              !omit_record_replay_activity_reports_) {
     // Scripts without progress counters still let the replay notice that the
-    // thread is busy and give it a place to stop for a fork.
+    // thread is busy and give it a place to stop for a fork. Node's built-ins
+    // and V8's own scripts don't, as their bytecode can come from the startup
+    // snapshot, which has no such reports, and every compile of a script has to
+    // agree with it (RecordReplayScriptReportsNoActivity).
     //
-    // Bytecode that doesn't come from here has no such reports: functions
-    // deserialized from a code cache or a startup snapshot made while
-    // recording, whose source positions are then also collected without them
-    // (Compiler::CollectSourcePositions). Code caches made while replaying
-    // carry the extra bytecodes, as those of instrumented scripts carry
-    // replay-only instrumentation.
+    // Code caches made while replaying carry the reports, as those of
+    // instrumented scripts carry replay-only instrumentation. A function of
+    // another script deserialized from a code cache made while recording has
+    // none, so the source positions collected for it later, from bytecode
+    // generated again with reports, don't match its offsets.
     OutputRecordReplayNotifyActivity();
   }
   return *this;

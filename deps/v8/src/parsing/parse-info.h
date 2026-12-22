@@ -414,6 +414,10 @@ class V8_EXPORT_PRIVATE ParseInfo {
 void RecordReplayInheritCompileFlags(UnoptimizedCompileFlags& flags,
                                      Tagged<Script> script);
 
+// Replay: whether bytecode of the script with this name omits activity
+// reports.
+bool RecordReplayScriptReportsNoActivity(Tagged<Object> name);
+
 }  // namespace internal
 }  // namespace v8
 

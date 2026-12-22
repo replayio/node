@@ -516,8 +516,8 @@ bool BytecodeHasNoSideEffect(interpreter::Bytecode bytecode) {
     case Bytecode::kToBoolean:
     // Misc.
     case Bytecode::kIncBlockCounter:  // Coverage counters.
-    // Replay: the activity reports of uninstrumented scripts, such as node's
-    // internals, only let the driver see that the thread is busy.
+    // Replay: the activity reports of uninstrumented scripts only let the
+    // driver see that the thread is busy.
     case Bytecode::kRecordReplayNotifyActivity:
     case Bytecode::kForInEnumerate:
     case Bytecode::kForInPrepare:

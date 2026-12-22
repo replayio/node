@@ -5754,17 +5754,7 @@ bool Function::Experimental_IsNopFunction() const {
   i::Handle<i::BytecodeArray> bytecode_array(sfi->GetBytecodeArray(i_isolate),
                                              i_isolate);
   i::interpreter::BytecodeArrayIterator it(bytecode_array, 0);
-  // Replay: functions without instrumentation start with an activity report
-  // when replaying (BytecodeArrayBuilder::RecordReplayOnProgress), which the
-  // recording's bytecode doesn't have. It isn't part of what the function
-  // does, and the answer has to be the same on both sides.
-  while (!it.done() &&
-         it.current_bytecode() ==
-             i::interpreter::Bytecode::kRecordReplayNotifyActivity) {
-    it.Advance();
-  }
-  if (it.done() ||
-      it.current_bytecode() != i::interpreter::Bytecode::kLdaUndefined) {
+  if (it.current_bytecode() != i::interpreter::Bytecode::kLdaUndefined) {
     return false;
   }
   it.Advance();

@@ -161,6 +161,24 @@ void UnoptimizedCompileFlags::SetFlagsForFunctionFromScript(
 void RecordReplayInheritCompileFlags(UnoptimizedCompileFlags& flags,
                                      Tagged<Script> script) {
   flags.set_record_replay_ignore(!script->record_replay_instrumented());
+  flags.set_record_replay_no_activity_reports(
+      RecordReplayScriptReportsNoActivity(script->name()));
+}
+
+// Node's built-ins and V8's own scripts never report activity when replaying
+// (BytecodeArrayBuilder::RecordReplayOnProgress), so that bytecode made while
+// recording, which has no reports, can be generated again when replaying. The
+// script's name decides it, on every thread and whether or not node's
+// internals are instrumented.
+bool RecordReplayScriptReportsNoActivity(Tagged<Object> name) {
+  if (!recordreplay::IsReplaying() || !IsString(name)) {
+    return false;
+  }
+  Tagged<String> str = Cast<String>(name);
+  return str->IsEqualTo<String::EqualityType::kPrefix>(
+             base::StaticCharVector("node:")) ||
+         str->IsEqualTo(base::StaticCharVector("v8/externalize")) ||
+         str->IsEqualTo(base::StaticCharVector("v8/gc"));
 }
 
 ReusableUnoptimizedCompileState::ReusableUnoptimizedCompileState(
