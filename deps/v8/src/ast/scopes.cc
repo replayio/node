@@ -19,6 +19,7 @@
 #include "src/parsing/parse-info.h"
 #include "src/parsing/parser.h"
 #include "src/parsing/preparse-data.h"
+#include "src/replay/abort-point.h"
 #include "src/zone/zone.h"
 
 namespace v8 {
@@ -1062,7 +1063,7 @@ Variable* DeclarationScope::DeclareParameter(const AstRawString* name,
   // Ideally we'd only do this for non-leaf functions, but it's not
   // immediately obvious how to do that at this level.
   // (RUN-2604)
-  if (recordreplay::IsReplaying() &&
+  if (RecordReplayMovesVariablesForReplay() &&
       recordreplay::FeatureEnabled("force-variable-context-allocation")) {
     var->RecordReplaySetForced();
   }
@@ -1202,7 +1203,7 @@ Variable* Scope::DeclareVariable(
   // Ideally we'd only do this for non-leaf functions, but it's not
   // immediately obvious how to do that at this level.
   // (RUN-2604)
-  if (recordreplay::IsReplaying() &&
+  if (RecordReplayMovesVariablesForReplay() &&
       recordreplay::FeatureEnabled("force-variable-context-allocation") &&
       (kind == VariableKind::NORMAL_VARIABLE ||
        kind == VariableKind::SLOPPY_BLOCK_FUNCTION_VARIABLE) &&

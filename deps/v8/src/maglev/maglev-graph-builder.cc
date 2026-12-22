@@ -81,6 +81,7 @@
 #include "src/objects/shared-function-info.h"
 #include "src/objects/slots-inl.h"
 #include "src/objects/type-hints.h"
+#include "src/replay/abort-point.h"
 #include "src/roots/roots.h"
 #include "src/utils/utils.h"
 #include "src/zone/zone.h"
@@ -16919,7 +16920,8 @@ ReduceResult MaglevGraphBuilder::VisitRecordReplayIncExecutionProgressCounter() 
 // so they are left out then, as TurboFan does. The generator's call always
 // runs, see Runtime_RecordReplayInstrumentationGenerator.
 ReduceResult MaglevGraphBuilder::VisitRecordReplayInstrumentation() {
-  if (!gRecordReplayInstrumentationEnabled) {
+  if (!gRecordReplayInstrumentationEnabled &&
+      !gRecordReplayAbortWatch.load(std::memory_order_relaxed)) {
     return ReduceResult::Done();
   }
   ValueNode* index = GetSmiConstant(iterator_.GetConstantPoolIndexOperand(0));

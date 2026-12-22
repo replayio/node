@@ -12,6 +12,7 @@
 #include "src/execution/frames-inl.h"
 #include "src/execution/frames.h"
 #include "src/execution/isolate.h"
+#include "src/replay/abort-point.h"
 
 #if V8_ENABLE_WEBASSEMBLY
 #include "src/debug/debug-wasm-objects.h"
@@ -27,6 +28,22 @@ std::unique_ptr<debug::StackTraceIterator> debug::StackTraceIterator::Create(
 }
 
 namespace internal {
+
+// Replay: whether the function at this index of the frame's summaries is one
+// a pause leaves out (see RecordReplayAbortWatchLeavesOutInnermostFunction).
+// The frames of the pause's own commands are above it, so every frame is
+// asked.
+static bool RecordReplayLeavesOutFunction(Isolate* isolate, CommonFrame* frame,
+                                          int inlined_frame_index) {
+  if (!frame->is_javascript() ||
+      !RecordReplayAbortWatchLeavesOutInnermostFunction(
+          isolate, JavaScriptFrame::cast(frame))) {
+    return false;
+  }
+  FrameSummaries summaries = frame->Summarize(/* never_allocate */ false,
+                                              /* allow_invalid */ true);
+  return inlined_frame_index == static_cast<int>(summaries.size()) - 1;
+}
 
 DebugStackTraceIterator::DebugStackTraceIterator(Isolate* isolate, int index)
     : isolate_(isolate),
@@ -53,7 +70,9 @@ void DebugStackTraceIterator::Advance() {
     for (; inlined_frame_index_ >= 0; --inlined_frame_index_) {
       // Omit functions from native and extension scripts.
       if (FrameSummary::Get(iterator_.frame(), inlined_frame_index_)
-              .is_subject_to_debugging()) {
+              .is_subject_to_debugging() &&
+          !RecordReplayLeavesOutFunction(isolate_, iterator_.frame(),
+                                         inlined_frame_index_)) {
         break;
       }
       is_top_frame_ = false;
@@ -156,7 +175,12 @@ debug::Location DebugStackTraceIterator::GetSourceLocation() const {
   DCHECK(!Done());
   v8::Local<v8::debug::Script> script = GetScript();
   if (script.IsEmpty()) return v8::debug::Location();
-  return script->GetSourceLocation(frame_inspector_->GetSourcePosition());
+  int position = frame_inspector_->GetSourcePosition();
+  if (iterator_.frame()->is_javascript()) {
+    RecordReplayAbortFrameSourcePosition(
+        isolate_, JavaScriptFrame::cast(iterator_.frame()), &position);
+  }
+  return script->GetSourceLocation(position);
 }
 
 debug::Location DebugStackTraceIterator::GetFunctionLocation() const {

@@ -18,6 +18,7 @@
 #include "src/numbers/conversions.h"
 #include "src/objects/contexts.h"
 #include "src/objects/template-objects-inl.h"
+#include "src/replay/abort-point.h"
 #include "src/runtime/runtime-utils.h"
 #include "src/utils/ostreams.h"
 
@@ -216,10 +217,27 @@ RUNTIME_FUNCTION(Runtime_UnwindAndFindExceptionHandler) {
   // a script, try/catch block, or try/finally block. If the progress counter
   // when unwinding is the same as the last time when unwinding, this is a
   // frame unwind instead of an initial throw and we can ignore it.
+  //
+  // A replay which watches for its recording's abort point reports every
+  // unwind. The recording's main thread reported none from there on, as a
+  // report advances the progress, so the replay ends at the first one, in the
+  // driver's progress increment and with the throwing frame still on the
+  // stack. A second throw at the progress of a reported one would otherwise
+  // unwind the frame the recording aborted in. It can be a throw the recording
+  // made as well, ahead of the bytecode it aborted at, which the replay then
+  // ends at. That can be several steps ahead of the abort: the throw can be
+  // caught where the progress doesn't advance, such as by the Promise
+  // constructor running its executor, and the statements after it are lost.
+  //
+  // A termination is never reported. It unwinds to the embedder's call that
+  // entered JS, and what follows is either a regular throw, which is reported,
+  // or a return to a frame below the abort point's, whose next site ends the
+  // replay.
   if (recordreplay::IsRecordingOrReplaying() &&
       !recordreplay::AreEventsDisallowed() &&
       IsMainThread() &&
-      *gProgressCounter != gLastExceptionUnwindProgress) {
+      (*gProgressCounter != gLastExceptionUnwindProgress ||
+       gRecordReplayAbortWatch.load(std::memory_order_relaxed))) {
     RecordReplayOnExceptionUnwind(isolate);
     gLastExceptionUnwindProgress = *gProgressCounter;
   }

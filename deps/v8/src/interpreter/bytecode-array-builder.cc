@@ -20,6 +20,7 @@
 #include "src/interpreter/interpreter-intrinsics.h"
 #include "src/objects/feedback-vector-inl.h"
 #include "src/objects/smi.h"
+#include "src/replay/abort-point.h"
 #include "src/replay/dependency-graph.h"
 
 namespace v8 {
@@ -152,6 +153,18 @@ template EXPORT_TEMPLATE_DEFINE(V8_EXPORT_PRIVATE)
 template EXPORT_TEMPLATE_DEFINE(V8_EXPORT_PRIVATE)
     DirectHandle<TrustedByteArray> BytecodeArrayBuilder::ToSourcePositionTable(
         LocalIsolate* isolate);
+
+int BytecodeArrayBuilder::RecordReplayNextBytecodeOffset(
+    const uint8_t* bytecodes, int offset, Bytecode* bytecode_at_offset) {
+  Bytecode bytecode = Bytecodes::FromByte(bytecodes[offset]);
+  OperandScale scale = OperandScale::kSingle;
+  if (Bytecodes::IsPrefixScalingBytecode(bytecode)) {
+    scale = Bytecodes::PrefixBytecodeToOperandScale(bytecode);
+    bytecode = Bytecodes::FromByte(bytecodes[++offset]);
+  }
+  if (bytecode_at_offset) *bytecode_at_offset = bytecode;
+  return offset + Bytecodes::Size(bytecode, scale);
+}
 
 BytecodeSourceInfo BytecodeArrayBuilder::CurrentSourcePosition(
     Bytecode bytecode) {
@@ -1549,7 +1562,8 @@ int BytecodeArrayBuilder::RecordReplayRegisterInstrumentationSite(
 
 bool BytecodeArrayBuilder::EmitRecordReplayInstrumentationOpcodes() const {
   // Instrumentation opcodes aren't needed when recording.
-  return emit_record_replay_opcodes_ && recordreplay::IsReplaying();
+  return emit_record_replay_opcodes_ &&
+         RecordReplayInstrumentsBytecodeForReplay();
 }
 
 BytecodeArrayBuilder& BytecodeArrayBuilder::RecordReplayInstrumentation(
@@ -1638,7 +1652,8 @@ BytecodeArrayBuilder::RecordReplayInstrumentationGenerator(
   // recording, and assigning them costs most of what recording adds to hot
   // generator and async function calls.
   if (emit_record_replay_opcodes_ &&
-      (recordreplay::IsReplaying() || gRecordReplayAssertValues ||
+      (RecordReplayInstrumentsBytecodeForReplay() ||
+       gRecordReplayAssertValues ||
        RecordReplayDependencyGraph::AssertsUpdates())) {
     int index =
         RecordReplayRegisterInstrumentationSite(kind, kNoSourcePosition);

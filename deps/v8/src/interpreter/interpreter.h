@@ -10,6 +10,8 @@
 // Clients of this interface shouldn't depend on lots of interpreter internals.
 // Do not include anything from src/interpreter other than
 // src/interpreter/bytecodes.h here!
+#include <vector>
+
 #include "src/base/macros.h"
 #include "src/builtins/builtins.h"
 #include "src/interpreter/bytecodes.h"
@@ -34,6 +36,7 @@ class ZoneVector;
 namespace interpreter {
 
 class InterpreterAssembler;
+struct RecordReplayBytecodeLog;
 
 struct BytecodeHandlerData {
   BytecodeHandlerData(Bytecode bytecode, OperandScale operand_scale)
@@ -71,6 +74,14 @@ class Interpreter {
                                  Handle<BytecodeArray> existing_bytecode,
                                  AccountingAllocator* allocator,
                                  LocalIsolate* local_isolate);
+
+  // Replay: generates |literal|'s bytecode without keeping it, and gives its
+  // bytes and what they were written from.
+  static bool RecordReplayGenerateBytecode(ParseInfo* parse_info,
+                                           FunctionLiteral* literal,
+                                           Isolate* isolate,
+                                           std::vector<uint8_t>* bytecodes,
+                                           RecordReplayBytecodeLog* log);
 
   // If the bytecode handler for |bytecode| and |operand_scale| has not yet
   // been loaded, deserialize it. Then return the handler.

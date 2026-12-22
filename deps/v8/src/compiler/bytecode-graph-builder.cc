@@ -32,6 +32,7 @@
 #include "src/objects/literal-objects-inl.h"
 #include "src/objects/scope-info.h"
 #include "src/objects/template-objects-inl.h"
+#include "src/replay/abort-point.h"
 
 namespace v8 {
 namespace internal {
@@ -3866,7 +3867,8 @@ void BytecodeGraphBuilder::VisitRecordReplayInstrumentation() {
   // If instrumentation is disabled then calls can be skipped entirely.
   // The optimized code will be discarded if instrumentation is enabled/disabled,
   // see RecordReplayChangeInstrument.
-  if (!gRecordReplayInstrumentationEnabled) {
+  if (!gRecordReplayInstrumentationEnabled &&
+      !gRecordReplayAbortWatch.load(std::memory_order_relaxed)) {
     return;
   }
 

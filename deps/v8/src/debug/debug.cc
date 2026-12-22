@@ -48,6 +48,7 @@
 #include "src/objects/js-promise-inl.h"
 #include "src/objects/promise-inl.h"
 #include "src/objects/slots.h"
+#include "src/replay/abort-point.h"
 #include "src/replay/dependency-graph.h"
 #include "src/snapshot/embedded/embedded-data.h"
 #include "src/tasks/task-utils.h"
@@ -4105,9 +4106,20 @@ static Handle<Object> RecordReplayGetPossibleBreakpoints(Isolate* isolate,
   return rv;
 }
 
-// Make sure that the isolate has a context by switching to the default
-// context if necessary.
-static void EnsureIsolateContext(Isolate* isolate, std::optional<SaveAndSwitchContext>& ssc) {
+// Make sure that the isolate has a context.
+//
+// A replay which ends at its recording's abort point can end where there is
+// none: inside a runtime function a builtin called without one, such as the
+// one which reports an array as too long for the heap. The commands of a pause
+// there run in the context of the innermost function.
+void EnsureIsolateContext(Isolate* isolate, std::optional<SaveAndSwitchContext>& ssc) {
+  if (isolate->context().is_null() &&
+      gRecordReplayAbortWatch.load(std::memory_order_relaxed)) {
+    JavaScriptStackFrameIterator it(isolate);
+    if (!it.done()) {
+      ssc.emplace(isolate, it.frame()->function()->native_context());
+    }
+  }
   CHECK(!isolate->context().is_null());
 }
 
@@ -4307,7 +4319,7 @@ static std::string RecordReplayWasmFunctionId(StackFrame*) { UNREACHABLE(); }
 // Whether a JS frame's function is on the instrumentation's stack. A JS frame
 // can summarize to a function of a wasm script, the export a JS-to-wasm
 // wrapper calls, which isn't: the wasm frame it calls is counted on its own.
-static bool RecordReplayCountsJavaScriptFrame(Tagged<Script> script) {
+bool RecordReplayCountsJavaScriptFrame(Tagged<Script> script) {
   return script->id() && script->type() != Script::Type::kWasm &&
          !RecordReplayIgnoreScript(script);
 }
@@ -4327,8 +4339,10 @@ size_t RecordReplayCountStackFramesCallback() {
 
   size_t count = 0;
   size_t hidden_wasm_frames = RecordReplayHiddenWasmFrames();
+  bool innermost = true;
   for (StackFrameIterator it(isolate); !it.done(); it.Advance()) {
     if (RecordReplayIsInstrumentedWasmFrame(it.frame())) {
+      innermost = false;
       if (hidden_wasm_frames) {
         hidden_wasm_frames--;
       } else {
@@ -4340,7 +4354,18 @@ size_t RecordReplayCountStackFramesCallback() {
     JavaScriptFrame* frame = JavaScriptFrame::cast(it.frame());
     // Summarize() returns the summaries in this V8; passing a vector to fill
     // would silently convert the pointer to its allow_invalid argument.
-    FrameSummaries summaries = frame->Summarize();
+    //
+    // A replay which ends at its recording's abort point counts the frames
+    // wherever that is, which can be where optimized code doesn't describe its
+    // frames. Those are left out there instead of ending the process.
+    bool leave_out_innermost =
+        innermost &&
+        RecordReplayAbortWatchLeavesOutInnermostFunction(isolate, frame);
+    innermost = false;
+    FrameSummaries summaries = frame->Summarize(
+        /* never_allocate */ false,
+        /* allow_invalid */ gRecordReplayAbortWatch.load(
+            std::memory_order_relaxed));
     const std::vector<FrameSummary>& frames = summaries.frames;
 
     // We don't strictly need to iterate the frames in reverse order, but it
@@ -4349,6 +4374,7 @@ size_t RecordReplayCountStackFramesCallback() {
       const auto& summary = frames[i];
       CHECK(summary.IsJavaScript());
       const auto& js = summary.AsJavaScript();
+      if (leave_out_innermost && i == (int)frames.size() - 1) continue;
 
       Handle<SharedFunctionInfo> shared(js.function()->shared(), isolate);
 
@@ -4396,8 +4422,10 @@ static Handle<Object> RecordReplayGetFunctionsInRange(Isolate* isolate,
 static Handle<Object> RecordReplayGetStackFunctionIds(Isolate* isolate, Handle<Object> params) {
   std::vector<std::string> functions;
   size_t hidden_wasm_frames = RecordReplayHiddenWasmFrames();
+  bool innermost = true;
   for (StackFrameIterator it(isolate); !it.done(); it.Advance()) {
     if (RecordReplayIsInstrumentedWasmFrame(it.frame())) {
+      innermost = false;
       if (hidden_wasm_frames) {
         hidden_wasm_frames--;
       } else {
@@ -4409,13 +4437,25 @@ static Handle<Object> RecordReplayGetStackFunctionIds(Isolate* isolate, Handle<O
     JavaScriptFrame* frame = JavaScriptFrame::cast(it.frame());
     // Summarize() returns the summaries in this V8; passing a vector to fill
     // would silently convert the pointer to its allow_invalid argument.
-    FrameSummaries summaries = frame->Summarize();
+    //
+    // A replay which ends at its recording's abort point counts the frames
+    // wherever that is, which can be where optimized code doesn't describe its
+    // frames. Those are left out there instead of ending the process.
+    bool leave_out_innermost =
+        innermost &&
+        RecordReplayAbortWatchLeavesOutInnermostFunction(isolate, frame);
+    innermost = false;
+    FrameSummaries summaries = frame->Summarize(
+        /* never_allocate */ false,
+        /* allow_invalid */ gRecordReplayAbortWatch.load(
+            std::memory_order_relaxed));
     const std::vector<FrameSummary>& frames = summaries.frames;
 
     for (int i = (int)frames.size() - 1; i >= 0; i--) {
       const auto& summary = frames[i];
       CHECK(summary.IsJavaScript());
       const auto& js = summary.AsJavaScript();
+      if (leave_out_innermost && i == (int)frames.size() - 1) continue;
 
       Handle<SharedFunctionInfo> shared(js.function()->shared(), isolate);
 
@@ -4719,6 +4759,8 @@ char* CommandCallback(const char* command, const char* params) {
 
   HandleScope scope(isolate);
 
+  RecordReplayAbortPointExceptionScope exception_scope(isolate);
+
   Handle<Object> undefined = isolate->factory()->undefined_value();
   Handle<String> paramsStr = CStringToHandle(isolate, params);
 
@@ -4776,6 +4818,8 @@ void ClearPauseDataCallback() {
   RecordReplayEnterOwnJSScope enter_own_js(isolate);
 
   HandleScope scope(isolate);
+
+  RecordReplayAbortPointExceptionScope exception_scope(isolate);
 
   Local<v8::Value> callbackValue = gClearPauseDataCallback->Get((v8::Isolate*)isolate);
   Handle<Object> callback = Utils::OpenHandle(*callbackValue);

@@ -55,6 +55,22 @@ class V8_EXPORT_PRIVATE BytecodeArrayBuilder final {
   EXPORT_TEMPLATE_DECLARE(V8_EXPORT_PRIVATE)
   DirectHandle<TrustedByteArray> ToSourcePositionTable(IsolateT* isolate);
 
+  // The offset of the bytecode after the one at |offset|, and optionally
+  // which bytecode that one is.
+  static int RecordReplayNextBytecodeOffset(
+      const uint8_t* bytecodes, int offset,
+      Bytecode* bytecode_at_offset = nullptr);
+
+  const ZoneVector<uint8_t>& RecordReplayBytecodes() const {
+    return bytecode_array_writer_.RecordReplayBytecodes();
+  }
+  void RecordReplaySetBytecodeLog(RecordReplayBytecodeLog* log) {
+    bytecode_array_writer_.RecordReplaySetBytecodeLog(log);
+  }
+  void RecordReplayFinishBytecodeLog() {
+    bytecode_array_writer_.RecordReplayFinishBytecodeLog();
+  }
+
 #ifdef DEBUG
   int CheckBytecodeMatches(Handle<BytecodeArray> bytecode);
 #endif

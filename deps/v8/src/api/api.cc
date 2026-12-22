@@ -131,6 +131,7 @@
 #include "src/profiler/profile-generator-inl.h"
 #include "src/profiler/tick-sample.h"
 #include "src/regexp/regexp-utils.h"
+#include "src/replay/abort-point.h"
 #include "src/replay/dependency-graph.h"
 #include "src/replay/wasm-progress.h"
 #include "src/roots/static-roots.h"
@@ -253,16 +254,20 @@ static void (*gRecordReplayFinishRecordingBeforeAbort)(const char* reason,
                                                        int frame_depth,
                                                        uint64_t frame_location);
 
+namespace internal {
+extern void RecordReplayReachAbortPoint();
+}  // namespace internal
+
 // When V8 cannot allocate memory FatalProcessOutOfMemory is called. The default
 // OOM error handler is called and execution is stopped.
 void i::V8::FatalProcessOutOfMemory(i::Isolate* i_isolate, const char* location,
                                     const OOMDetails& details) {
   gCrashReason = location;
   // Running out of JS heap ends the program as it would without recording, and
-  // the recording ends at its last checkpoint rather than being lost to a
-  // crash. The driver takes where the main thread is as a frame depth and a
-  // location, which aren't known here. A second thread running out of heap
-  // meanwhile waits in the driver for the first one's finish.
+  // the recording ends here rather than being lost to a crash: where the main
+  // thread is, if that is the thread out of heap and its frames are known,
+  // where its progress counter last got if only that is, and at the
+  // recording's last checkpoint otherwise.
   //
   // Recording makes the heap fill up sooner, so a program can get here which
   // wouldn't have without it. That is no longer reported as a crash, and the
@@ -270,8 +275,36 @@ void i::V8::FatalProcessOutOfMemory(i::Isolate* i_isolate, const char* location,
   //
   // Any other allocation failure, such as a zone's or an address space
   // reservation's, keeps its crash report and its recording is not finished.
-  if (recordreplay::IsRecording() && details.is_heap_oom) {
-    gRecordReplayFinishRecordingBeforeAbort(location, -1, 0);
+  //
+  // Looking at the main thread's frames can run out of heap itself, which gets
+  // here again on the same thread. The driver is then left alone, and the
+  // abort goes ahead. A second thread running out of heap meanwhile does call
+  // the driver, where it waits for the first one's finish.
+  static thread_local bool finishing_recording = false;
+  if (recordreplay::IsRecording() && details.is_heap_oom &&
+      !finishing_recording) {
+    finishing_recording = true;
+    int frame_depth = -1;
+    uint64_t frame_location = 0;
+    i::Isolate* current = i::Isolate::TryGetCurrent();
+    if (current && IsMainThread() && current->heap()->HasBeenSetUp()) {
+      i::RecordReplayGetAbortFrame(current, &frame_depth, &frame_location);
+    }
+    gRecordReplayFinishRecordingBeforeAbort(location, frame_depth,
+                                            frame_location);
+  }
+  // A replay runs out of heap where its recording did when the allocation
+  // fails whatever the heap's size, such as an array with more elements than
+  // one can have. It ends here, as its recording did, if it is watching for
+  // its recording's abort point. A replay which isn't watching ran out of
+  // heap where its recording didn't, and aborts.
+  //
+  // The driver can't end the replay while events are disallowed, and the call
+  // returns then. The replay goes on to abort, which is a crash.
+  if (recordreplay::IsReplaying() && details.is_heap_oom &&
+      i::gRecordReplayAbortWatch.load(std::memory_order_relaxed) &&
+      IsMainThread()) {
+    i::RecordReplayReachAbortPoint();
   }
   if (getenv("RECORD_REPLAY_WAIT_AT_FATAL_ERROR")) {
     BusyWait();
@@ -12241,6 +12274,12 @@ static void RecordReplayProgressInterruptCallback() {
   }
 }
 
+void (*gRecordReplayReachAbortPoint)();
+
+void RecordReplayReachAbortPoint() {
+  gRecordReplayReachAbortPoint();
+}
+
 void RecordReplayInstrument(const char* kind, const char* function, int function_index) {
   gRecordReplayOnInstrument(kind, function, function_index);
 }
@@ -13105,6 +13144,7 @@ void recordreplay::SetRecordingOrReplaying(void* handle) {
   RecordReplayLoadSymbol(handle, "RecordReplayProgressReached", gRecordReplayProgressReached);
   RecordReplayLoadSymbol(handle, "RecordReplayTriggerProgressInterrupt", gRecordReplayTriggerProgressInterrupt);
   RecordReplayLoadSymbol(handle, "RecordReplayFinishRecordingBeforeAbort", gRecordReplayFinishRecordingBeforeAbort);
+  RecordReplayLoadSymbol(handle, "RecordReplayReachAbortPoint", i::gRecordReplayReachAbortPoint);
   RecordReplayLoadSymbol(handle, "RecordReplayBeginPassThroughEvents", gRecordReplayBeginPassThroughEvents);
   RecordReplayLoadSymbol(handle, "RecordReplayEndPassThroughEvents", gRecordReplayEndPassThroughEvents);
   RecordReplayLoadSymbol(handle, "RecordReplayBeginDisallowEvents", gRecordReplayBeginDisallowEvents);
@@ -13167,6 +13207,10 @@ void recordreplay::SetRecordingOrReplaying(void* handle) {
   void (*setCountStackFramesCallback)(size_t (*callback)());
   RecordReplayLoadSymbol(handle, "RecordReplaySetCountStackFramesCallback", setCountStackFramesCallback);
   setCountStackFramesCallback(i::RecordReplayCountStackFramesCallback);
+
+  void (*setAbortWatchCallback)(void (*callback)(size_t, uint64_t));
+  RecordReplayLoadSymbol(handle, "RecordReplaySetAbortWatchCallback", setAbortWatchCallback);
+  setAbortWatchCallback(i::RecordReplayAbortWatchCallback);
 
   void (*setClearPauseDataCallback)(void (*callback)());
   RecordReplayLoadSymbol(handle, "RecordReplaySetClearPauseDataCallback", setClearPauseDataCallback);
