@@ -67,6 +67,9 @@ class V8_EXPORT_PRIVATE BytecodeArrayBuilder final {
   void RecordReplaySetBytecodeLog(RecordReplayBytecodeLog* log) {
     bytecode_array_writer_.RecordReplaySetBytecodeLog(log);
   }
+  void RecordReplayFinishBytecodeLog() {
+    bytecode_array_writer_.RecordReplayFinishBytecodeLog();
+  }
 
 #ifdef DEBUG
   int CheckBytecodeMatches(Handle<BytecodeArray> bytecode);

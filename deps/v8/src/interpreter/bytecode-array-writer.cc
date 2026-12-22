@@ -37,7 +37,7 @@ BytecodeArrayWriter::BytecodeArrayWriter(
       last_bytecode_had_source_info_(false),
       elide_noneffectful_bytecodes_(
           v8_flags.ignition_elide_noneffectful_bytecodes),
-      exit_seen_in_block_(false) {
+      block_{false, false} {
   bytecodes_.reserve(512);  // Derived via experimentation.
 }
 
@@ -129,10 +129,12 @@ int BytecodeArrayWriter::CheckBytecodeMatches(Handle<BytecodeArray> bytecode) {
 void BytecodeArrayWriter::Write(BytecodeNode* node) {
   DCHECK(!Bytecodes::IsJump(node->bytecode()));
 
-  if (exit_seen_in_block_) return;  // Don't emit dead code.
+  if (V8_UNLIKELY(ExitSeenInBlockOrRecordReplayLogging())) {
+    if (block_.exit_seen) return;  // Don't emit dead code.
+    RecordReplayLogBytecode(node);
+  }
   UpdateExitSeenInBlock(node->bytecode());
   MaybeElideLastBytecode(node->bytecode(), node->source_info().is_valid());
-  if (V8_UNLIKELY(record_replay_log_)) RecordReplayLogBytecode(node);
 
   UpdateSourcePositionTable(node);
   EmitBytecode(node);
@@ -141,10 +143,12 @@ void BytecodeArrayWriter::Write(BytecodeNode* node) {
 void BytecodeArrayWriter::WriteJump(BytecodeNode* node, BytecodeLabel* label) {
   DCHECK(Bytecodes::IsForwardJump(node->bytecode()));
 
-  if (exit_seen_in_block_) return;  // Don't emit dead code.
+  if (V8_UNLIKELY(ExitSeenInBlockOrRecordReplayLogging())) {
+    if (block_.exit_seen) return;  // Don't emit dead code.
+    RecordReplayLogBytecode(node);
+  }
   UpdateExitSeenInBlock(node->bytecode());
   MaybeElideLastBytecode(node->bytecode(), node->source_info().is_valid());
-  if (V8_UNLIKELY(record_replay_log_)) RecordReplayLogBytecode(node);
 
   UpdateSourcePositionTable(node);
   EmitJump(node, label);
@@ -154,10 +158,12 @@ void BytecodeArrayWriter::WriteJumpLoop(BytecodeNode* node,
                                         BytecodeLoopHeader* loop_header) {
   DCHECK_EQ(node->bytecode(), Bytecode::kJumpLoop);
 
-  if (exit_seen_in_block_) return;  // Don't emit dead code.
+  if (V8_UNLIKELY(ExitSeenInBlockOrRecordReplayLogging())) {
+    if (block_.exit_seen) return;  // Don't emit dead code.
+    RecordReplayLogBytecode(node);
+  }
   UpdateExitSeenInBlock(node->bytecode());
   MaybeElideLastBytecode(node->bytecode(), node->source_info().is_valid());
-  if (V8_UNLIKELY(record_replay_log_)) RecordReplayLogBytecode(node);
 
   UpdateSourcePositionTable(node);
   EmitJumpLoop(node, loop_header);
@@ -167,10 +173,12 @@ void BytecodeArrayWriter::WriteSwitch(BytecodeNode* node,
                                       BytecodeJumpTable* jump_table) {
   DCHECK(Bytecodes::IsSwitch(node->bytecode()));
 
-  if (exit_seen_in_block_) return;  // Don't emit dead code.
+  if (V8_UNLIKELY(ExitSeenInBlockOrRecordReplayLogging())) {
+    if (block_.exit_seen) return;  // Don't emit dead code.
+    RecordReplayLogBytecode(node);
+  }
   UpdateExitSeenInBlock(node->bytecode());
   MaybeElideLastBytecode(node->bytecode(), node->source_info().is_valid());
-  if (V8_UNLIKELY(record_replay_log_)) RecordReplayLogBytecode(node);
 
   UpdateSourcePositionTable(node);
   EmitSwitch(node, jump_table);
@@ -189,7 +197,7 @@ void BytecodeArrayWriter::BindLoopHeader(BytecodeLoopHeader* loop_header) {
   size_t current_offset = bytecodes()->size();
   loop_header->bind_to(current_offset);
   // Don't start a basic block when the entire loop is dead.
-  if (exit_seen_in_block_) return;
+  if (block_.exit_seen) return;
   StartBasicBlock();
 }
 
@@ -241,7 +249,7 @@ void BytecodeArrayWriter::SetFunctionEntrySourcePosition(int position) {
 
 void BytecodeArrayWriter::StartBasicBlock() {
   InvalidateLastBytecode();
-  exit_seen_in_block_ = false;
+  block_.exit_seen = false;
 }
 
 void BytecodeArrayWriter::UpdateSourcePositionTable(
@@ -265,7 +273,7 @@ void BytecodeArrayWriter::UpdateExitSeenInBlock(Bytecode bytecode) {
     case Bytecode::kJumpLoop:
     case Bytecode::kJumpConstant:
     case Bytecode::kSuspendGenerator:
-      exit_seen_in_block_ = true;
+      block_.exit_seen = true;
       break;
     default:
       break;
@@ -285,7 +293,6 @@ void BytecodeArrayWriter::MaybeElideLastBytecode(Bytecode next_bytecode,
       (!last_bytecode_had_source_info_ || !has_source_info)) {
     DCHECK_GT(bytecodes()->size(), last_bytecode_offset_);
     bytecodes()->resize(last_bytecode_offset_);
-    if (V8_UNLIKELY(record_replay_log_)) record_replay_log_->written.pop_back();
     // If the last bytecode had source info we will transfer the source info
     // to this bytecode.
     has_source_info |= last_bytecode_had_source_info_;
@@ -295,8 +302,23 @@ void BytecodeArrayWriter::MaybeElideLastBytecode(Bytecode next_bytecode,
   last_bytecode_offset_ = bytecodes()->size();
 }
 
+void BytecodeArrayWriter::RecordReplaySetBytecodeLog(
+    RecordReplayBytecodeLog* log) {
+  record_replay_log_ = log;
+  block_.record_replay_logging = log != nullptr;
+}
+
+// Called ahead of the node's bytecode being written, and ahead of the last
+// bytecode being left out for it. Where the last one starts is known by now,
+// and a bytecode which starts where the one before it did replaced it.
 void BytecodeArrayWriter::RecordReplayLogBytecode(const BytecodeNode* node) {
   RecordReplayBytecodeLog* log = record_replay_log_;
+  if (!elide_noneffectful_bytecodes_) {
+    log->starts.push_back(bytecodes()->size());
+  } else {
+    if (!log->starts.empty()) log->starts.back() = last_bytecode_offset_;
+    log->starts.push_back(0);
+  }
   int operations = static_cast<int>(log->operations.size());
   if (node->bytecode() == Bytecode::kRecordReplayInstrumentation ||
       node->bytecode() == Bytecode::kRecordReplayInstrumentationGenerator) {
@@ -306,6 +328,23 @@ void BytecodeArrayWriter::RecordReplayLogBytecode(const BytecodeNode* node) {
     log->operations.push_back(node->bytecode());
     log->written.push_back(operations);
   }
+}
+
+void BytecodeArrayWriter::RecordReplayFinishBytecodeLog() {
+  RecordReplayBytecodeLog* log = record_replay_log_;
+  if (!log) return;
+  if (elide_noneffectful_bytecodes_ && !log->starts.empty()) {
+    log->starts.back() = last_bytecode_offset_;
+  }
+  size_t kept = 0;
+  for (size_t i = 0; i < log->written.size(); i++) {
+    if (i + 1 < log->written.size() && log->starts[i + 1] == log->starts[i]) {
+      continue;
+    }
+    log->written[kept++] = log->written[i];
+  }
+  log->written.resize(kept);
+  log->starts.clear();
 }
 
 void BytecodeArrayWriter::InvalidateLastBytecode() {

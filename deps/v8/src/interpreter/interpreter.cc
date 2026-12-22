@@ -362,6 +362,7 @@ bool Interpreter::RecordReplayGenerateBytecode(
   if (job.ExecuteJob() != CompilationJob::SUCCEEDED) {
     return false;
   }
+  builder->RecordReplayFinishBytecodeLog();
   bytecodes->assign(builder->RecordReplayBytecodes().begin(),
                     builder->RecordReplayBytecodes().end());
   return true;

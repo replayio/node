@@ -462,16 +462,12 @@ enum class RecordReplayBytecodeForm {
 static thread_local RecordReplayBytecodeForm gRecordReplayBytecodeForm =
     RecordReplayBytecodeForm::kReplay;
 
-// Whether bytecode is generated with a replay's variables in contexts.
-bool RecordReplayMovesVariablesForReplay() {
-  return recordreplay::IsReplaying() &&
-         gRecordReplayBytecodeForm == RecordReplayBytecodeForm::kReplay;
+bool RecordReplayBytecodeFormMovesVariables() {
+  return gRecordReplayBytecodeForm == RecordReplayBytecodeForm::kReplay;
 }
 
-// Whether bytecode is generated with a replay's instrumentation sites.
-bool RecordReplayInstrumentsBytecodeForReplay() {
-  return recordreplay::IsReplaying() &&
-         gRecordReplayBytecodeForm != RecordReplayBytecodeForm::kRecording;
+bool RecordReplayBytecodeFormHasSites() {
+  return gRecordReplayBytecodeForm != RecordReplayBytecodeForm::kRecording;
 }
 
 // Generates a function's bytecode again without keeping it, and gives its

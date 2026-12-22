@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "include/v8.h"
 #include "src/base/macros.h"
 #include "src/common/globals.h"
 #include "src/handles/handles.h"
@@ -22,8 +23,18 @@ class Isolate;
 void RecordReplayGetAbortFrame(Isolate* isolate, int* depth,
                                uint64_t* location);
 
-bool RecordReplayMovesVariablesForReplay();
-bool RecordReplayInstrumentsBytecodeForReplay();
+// Whether bytecode is generated with a replay's variables in contexts, and
+// whether it is generated with a replay's instrumentation sites. These are
+// inline so that compiling costs what it did when nothing is replaying.
+bool RecordReplayBytecodeFormMovesVariables();
+bool RecordReplayBytecodeFormHasSites();
+inline bool RecordReplayMovesVariablesForReplay() {
+  return recordreplay::IsReplaying() &&
+         RecordReplayBytecodeFormMovesVariables();
+}
+inline bool RecordReplayInstrumentsBytecodeForReplay() {
+  return recordreplay::IsReplaying() && RecordReplayBytecodeFormHasSites();
+}
 
 extern std::atomic<bool> gRecordReplayAbortWatch;
 void RecordReplayAbortWatchCallback(size_t frame_depth,

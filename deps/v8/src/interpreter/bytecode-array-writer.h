@@ -5,6 +5,7 @@
 #ifndef V8_INTERPRETER_BYTECODE_ARRAY_WRITER_H_
 #define V8_INTERPRETER_BYTECODE_ARRAY_WRITER_H_
 
+#include <cstring>
 #include <vector>
 
 #include "src/codegen/source-position-table.h"
@@ -49,6 +50,9 @@ struct RecordReplayBytecodeLog {
   // For each bytecode which was written and not left out afterwards, which of
   // the operations it is, or -1 for a site.
   std::vector<int> written;
+  // While the bytecode is being generated, |written| has the bytecodes which
+  // were left out as well, and this has the offset each one started at.
+  std::vector<size_t> starts;
 };
 
 // Class for emitting bytecode as the final stage of the bytecode
@@ -92,16 +96,16 @@ class V8_EXPORT_PRIVATE BytecodeArrayWriter final {
   const ZoneVector<uint8_t>& RecordReplayBytecodes() const {
     return bytecodes_;
   }
-  void RecordReplaySetBytecodeLog(RecordReplayBytecodeLog* log) {
-    record_replay_log_ = log;
-  }
+  void RecordReplaySetBytecodeLog(RecordReplayBytecodeLog* log);
+  // Call this once the bytecode is generated, before reading the log.
+  void RecordReplayFinishBytecodeLog();
 
 #ifdef DEBUG
   // Returns -1 if they match or the offset of the first mismatching byte.
   int CheckBytecodeMatches(Handle<BytecodeArray> bytecode);
 #endif
 
-  bool RemainderOfBlockIsDead() const { return exit_seen_in_block_; }
+  bool RemainderOfBlockIsDead() const { return block_.exit_seen; }
 
   size_t current_bytecode_size() const { return bytecodes_.size(); }
   int size() const { return bytecodes_.size(); }
@@ -159,7 +163,19 @@ class V8_EXPORT_PRIVATE BytecodeArrayWriter final {
   bool last_bytecode_had_source_info_;
   bool elide_noneffectful_bytecodes_;
 
-  bool exit_seen_in_block_;
+  // Replay: whether the rest of the block is dead sits next to whether the
+  // bytecodes are logged, so that writing a bytecode tests both with the one
+  // read it tested the first with.
+  struct {
+    bool exit_seen;
+    bool record_replay_logging;
+  } block_;
+  bool ExitSeenInBlockOrRecordReplayLogging() const {
+    static_assert(sizeof(block_) == sizeof(uint16_t));
+    uint16_t both;
+    memcpy(&both, &block_, sizeof(both));
+    return both != 0;
+  }
 
   RecordReplayBytecodeLog* record_replay_log_ = nullptr;
   void RecordReplayLogBytecode(const BytecodeNode* node);
