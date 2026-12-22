@@ -36,10 +36,10 @@ namespace replayio {
 //   they would be without recording. Their bytecode then lacks what replaying
 //   adds to uninstrumented scripts, such as activity reports, so a thread
 //   looping in a built-in without calling the runtime reports no activity.
-// - The flag hash caches are checked against, which the program also sees
-//   through v8.cachedDataVersionTag(), leaves out the flags recording and
-//   replaying change, so it is the same on both sides without being recorded.
-//   It has the build id in it, except for the built-in scripts' caches.
+// - The flag hash caches are checked against leaves out the flags recording
+//   and replaying change, so it is the same on both sides without being
+//   recorded. It has the build id in it, except for the built-in scripts'
+//   caches.
 //
 // Known limitation: caches consumed off the main thread
 // (ScriptCompiler::StartConsumingCodeCache), and streaming compiles merged into
@@ -57,6 +57,10 @@ bool RecordReplayChangesFlag(const internal::Flag& flag);
 // of the embedder's built-in scripts when recording or replaying, the same hash
 // without the build id, which is the hash without recording.
 uint32_t CodeCacheFlagHash();
+
+// The tag ScriptCompiler::CachedDataVersionTag() gives the program, which is
+// recorded.
+uint32_t RecordReplayCachedDataVersionTag(uint32_t tag);
 
 // Whether CodeSerializer::Serialize hands over to
 // RecordReplaySerializeCodeCache.

@@ -131,6 +131,7 @@
 #include "src/profiler/profile-generator-inl.h"
 #include "src/profiler/tick-sample.h"
 #include "src/regexp/regexp-utils.h"
+#include "src/replay/code-cache.h"
 #include "src/replay/dependency-graph.h"
 #include "src/roots/static-roots.h"
 #include "src/runtime/runtime.h"
@@ -2863,8 +2864,10 @@ MaybeLocal<Module> ScriptCompiler::CompileModule(
 }
 
 uint32_t ScriptCompiler::CachedDataVersionTag() {
-  return static_cast<uint32_t>(base::hash_combine(internal::Version::Hash(),
-                                                  internal::FlagList::Hash()));
+  // Replay: see src/replay/code-cache.h.
+  return replayio::RecordReplayCachedDataVersionTag(
+      static_cast<uint32_t>(base::hash_combine(internal::Version::Hash(),
+                                               internal::FlagList::Hash())));
 }
 
 ScriptCompiler::CachedData* ScriptCompiler::CreateCodeCache(

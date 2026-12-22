@@ -290,7 +290,8 @@ bool RecordReplayIgnoresScript(const ScriptDetails& script_details) {
 // (ApplyRecordReplayCpuFeatures in node_recordreplay.cc), which upstream's flag
 // hash would include. The others it sets, and the heap limit the driver gives
 // each side, are left out upstream already. A flag one side changes that is
-// missing here makes the replay see another hash than the recording did.
+// missing here makes the two sides compute other hashes, which a replay that
+// diverged, or a wasm module serialized by the program, would see.
 //
 // None of them changes the bytecode a function compiles to: they tune the GC,
 // the in-memory compilation cache and the memory pool, or decide whether a
@@ -314,6 +315,18 @@ uint32_t CodeCacheFlagHash() {
   return gDeserializingBuiltinCodeCache
              ? internal::FlagList::RecordReplayBuiltinCodeCacheHash()
              : internal::FlagList::Hash();
+}
+
+// The flag hash can still differ between the two sides: a worker which reads it
+// while the main thread changes a flag can get the old or the new hash, and
+// keep the old one cached, and it depends on the floating point mode of the
+// thread computing it, which an addon the replay doesn't run may have changed.
+// The program's caches don't depend on that, since whether one is accepted and
+// the bytes of one it makes are recorded.
+uint32_t RecordReplayCachedDataVersionTag(uint32_t tag) {
+  if (!AreCodeCachesRecorded()) return tag;
+  return static_cast<uint32_t>(
+      recordreplay::RecordReplayValue("CachedDataVersionTag", tag));
 }
 
 bool RecordReplayInterceptsSerializeCodeCache() {
