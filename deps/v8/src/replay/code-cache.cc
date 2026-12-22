@@ -1,5 +1,6 @@
 #include "src/replay/code-cache.h"
 
+#include <atomic>
 #include <cstring>
 #include <memory>
 
@@ -27,6 +28,7 @@ namespace v8 {
 namespace internal {
 extern bool gRecordReplayAssertValues;
 extern bool RecordReplayIgnoreScriptByURL(const char* url);
+uint32_t ComputeFlagListHash(bool record_replay_build_id);
 }  // namespace internal
 
 namespace replayio {
@@ -312,9 +314,19 @@ bool RecordReplayChangesFlag(const internal::Flag& flag) {
 }
 
 uint32_t CodeCacheFlagHash() {
-  return gDeserializingBuiltinCodeCache
-             ? internal::FlagList::RecordReplayBuiltinCodeCacheHash()
-             : internal::FlagList::Hash();
+  uint32_t flag_hash = internal::FlagList::Hash();
+  if (!gDeserializingBuiltinCodeCache) return flag_hash;
+  // The hash without the build id, kept with the FlagList::Hash() it was
+  // computed alongside. Both change together, as they only differ by the build
+  // id.
+  static std::atomic<uint64_t> builtin_hash{0};
+  uint64_t entry = builtin_hash.load(std::memory_order_relaxed);
+  if (static_cast<uint32_t>(entry >> 32) != flag_hash) {
+    entry = (uint64_t{flag_hash} << 32) |
+            internal::ComputeFlagListHash(/* record_replay_build_id */ false);
+    builtin_hash.store(entry, std::memory_order_relaxed);
+  }
+  return static_cast<uint32_t>(entry);
 }
 
 // The flag hash can still differ between the two sides: a worker which reads it
@@ -435,11 +447,11 @@ MaybeDirectHandle<SharedFunctionInfo> RecordReplayDeserializeCodeCache(
   }
   if (!deserialize) return {};
   AutoDisallowEvents disallow("CodeCache.Deserialize");
-  MaybeDirectHandle<SharedFunctionInfo> result =
-      internal::CodeSerializer::Deserialize(
-          isolate, &v8_data, source, script_details, maybe_cached_script);
-  if (v8_data.rejected()) cached_data->Reject();
-  return result;
+  // V8 checks the cache again, and a flag another thread changed since the
+  // check above can make it reject the cache. The program was told it was
+  // accepted, as in the replay, so the script is compiled from its source.
+  return internal::CodeSerializer::Deserialize(
+      isolate, &v8_data, source, script_details, maybe_cached_script);
 }
 
 void RecordReplayNoteFunctionsChanged(Tagged<Object> script) {

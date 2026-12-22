@@ -12964,6 +12964,10 @@ static pthread_t gMainThread;
 // exposes as v8.setFlagsFromString()). The heap is set up with these flags
 // off, and V8 cannot switch e.g. concurrent marking on afterwards: the
 // marking worklists it would use were never created.
+//
+// A flag set here or by the embedder must be listed in
+// replayio::RecordReplayChangesFlag (src/replay/code-cache.cc), unless it is
+// left out of the flag hash already. Otherwise code caches are rejected.
 static void RecordReplayApplyFlagOverrides() {
   // Concurrent, parallel and incremental GC are used when recording and
   // replaying by default but can be disabled via a feature, which runs every

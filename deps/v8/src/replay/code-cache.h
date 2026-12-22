@@ -33,9 +33,7 @@ namespace replayio {
 //   they were compiled from, and other caches are rejected.
 // - The embedder's built-in scripts aren't instrumented on either side, so
 //   their caches are used as without recording, checked against the flags as
-//   they would be without recording. Their bytecode then lacks what replaying
-//   adds to uninstrumented scripts, such as activity reports, so a thread
-//   looping in a built-in without calling the runtime reports no activity.
+//   they would be without recording.
 // - The flag hash caches are checked against leaves out the flags recording
 //   and replaying change, so it is the same on both sides without being
 //   recorded. It has the build id in it, except for the built-in scripts'
